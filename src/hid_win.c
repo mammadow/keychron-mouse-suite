@@ -996,6 +996,7 @@ static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
         return KC_HID_IO_ERROR;
     }
 
+    HANDLE bus_mtx = kc_hid_lock_vendor_bus(2000U);
     kc_hid_status_t final_status = KC_HID_TIMEOUT;
     for (uint32_t attempt = 0; attempt < retries; ++attempt) {
         if (kc_is_cancelled(cancel_event)) {
@@ -1048,6 +1049,7 @@ static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
         }
     }
 
+    kc_hid_unlock_vendor_bus(bus_mtx);
     CloseHandle(io_event);
     return final_status;
 }
@@ -1190,5 +1192,25 @@ const char *kc_hid_link_label_a(kc_hid_link_t link) {
         case KC_LINK_USB: return "USB";
         case KC_LINK_BLE: return "BLE";
         default:          return "";
+    }
+}
+
+HANDLE kc_hid_lock_vendor_bus(DWORD timeout_ms) {
+    HANDLE mtx = CreateMutexW(NULL, FALSE, L"Local\\KeychronVendorHidIoMutex");
+    if (!mtx) {
+        return NULL;
+    }
+    DWORD w = WaitForSingleObject(mtx, timeout_ms);
+    if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) {
+        CloseHandle(mtx);
+        return NULL;
+    }
+    return mtx;
+}
+
+void kc_hid_unlock_vendor_bus(HANDLE mtx) {
+    if (mtx) {
+        ReleaseMutex(mtx);
+        CloseHandle(mtx);
     }
 }

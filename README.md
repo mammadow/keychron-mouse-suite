@@ -1,14 +1,35 @@
-# Keychron Battery Tray
+# Keychron Mouse Suite
 
-[![Windows CI](https://github.com/mammadow/keychron-battery-tray/actions/workflows/ci.yml/badge.svg)](https://github.com/mammadow/keychron-battery-tray/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/mammadow/keychron-battery-tray)](https://github.com/mammadow/keychron-battery-tray/releases)
+[![Windows CI](https://github.com/mammadow/keychron-mouse-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/mammadow/keychron-mouse-suite/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/mammadow/keychron-mouse-suite)](https://github.com/mammadow/keychron-mouse-suite/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Native Windows system tray battery indicator and CLI diagnostic utility for Keychron wireless mice using the vendor HID protocol (confirmed with the Keychron Ultra-Link 8K receiver `VID 0x3434 / PID 0xD028` and Keychron M7 8K `0xD056`, USB interface `4`, Usage Page `0xFFC1`), with automatic fallbacks for standard HID Battery Strength (`0x06`/`0x20`) and Bluetooth LE Battery Service (`0x180F`/`0x2A19`).
+Native C17/Win32 Windows utilities for Keychron wireless mice using the vendor HID protocol (verified with the Keychron Ultra-Link 8K receiver `VID 0x3434 / PID 0xD028` and Keychron M7 8K `0xD056`, USB interface `4`, Usage Page `0xFFC1`), with fallbacks for standard HID Battery Strength (`0x06`/`0x20`) and Bluetooth LE Battery Service (`0x180F`/`0x2A19`).
 
-Written in C17 directly against Win32, Windows HID, and CfgMgr32 APIs (`hid.dll`, `cfgmgr32.dll`, `shell32.dll`, `gdi32.dll`, `advapi32.dll`, loading `BluetoothApis.dll`, `winhttp.dll`, and `bcrypt.dll` on demand only when BLE fallback or updates are used) for zero external runtime dependencies, compact binaries (`86.0 KB` tray / `43.5 KB` CLI), ~4.6 MB private memory footprint (~12.7 MB working set), and zero idle CPU wakeups.
+Built directly against Win32, ComCtl32 v6, Windows HID, Raw Input, and CfgMgr32 APIs (`hid.dll`, `cfgmgr32.dll`, `shell32.dll`, `gdi32.dll`, `advapi32.dll`, lazy-loading `BluetoothApis.dll`, `winhttp.dll`, and `bcrypt.dll` on demand) with zero external runtime dependencies.
 
-## Tray Icon States
+## Suite Components
+
+| Binary | Size (Release x64) | Role |
+|---|---|---|
+| `keychron-battery-tray.exe` | `89.5 KB` | System tray battery monitor, Battery Protector, and launcher |
+| `keychron-mouse-gui.exe` | `290.0 KB` | Native 5-tab Keychron M7 8K configurator and Raw Input Aim Lab |
+| `keychron-battery.exe` | `44.0 KB` | Console/scripting utility (`--raw`, `--json`, `--watch`, `--list`) |
+
+## Mouse Configurator & Aim Lab (`keychron-mouse-gui.exe`)
+
+Launch `keychron-mouse-gui.exe` directly or right-click the tray icon and choose **Configure Mouse...**. All vendor HID reads and writes share the named bus mutex `Local\KeychronVendorHidIoMutex` so the tray and GUI never collide on the receiver pipe.
+
+- **Profiles (`P1`–`P5`)**: switch active onboard profiles (`0x0E`), rename profiles locally, import/export JSON snapshots (`keychron-m7-8k-profile.json`), or dump live state cleanly from the command line with `--dump-json`.
+- **DPI & Polling**: configure 1–6 active DPI stages (split X/Y or locked, per-stage RGB indicator color, sensor preset reset) and independent wired/wireless polling rates (`125 Hz`–`8000 Hz`).
+- **Performance & Power**: Lift-Off Distance (`Low` / `Med` / `High`), Motion Sync, Angle Snap, Ripple Control, `20k` FPS sensor mode, debounce time (`0–50 ms` plus per-key debounce), wireless sleep timer (`0.5–30 min`), and Ultra-Link pair-key hold timing.
+- **Buttons**: full remap matrix with mouse, keyboard (`HidUsage` + 8-bit Left/Right modifier flags), DPI, profile cycle, macro slot, and disabled bindings, plus **Left-Click lock** confirmation before overwriting Button 1.
+- **Macros**: live keyboard/mouse recorder, step editor, Fixed Interval vs Recorded Delay transmission handling, short (`0x54`) and multi-chunk long (`0x71`/`0x72`) macro upload/readback (`0x64`), and local macro library persistence.
+- **Aim Lab**: 8,000 Hz `WM_INPUT` 360-degree horizontal & directional sweep trainer that measures wrist-tilt angle, polar bias/skew, speed curve fit, blind A/B testing, and optional signed RawAccel v1.7.0 `settings.json` generation and `writer.exe` deployment scoped strictly to Keychron M7 8K / Ultra-Link 8K hardware IDs (`HID\VID_3434&PID_D028&MI_00`, `HID\VID_3434&PID_D056&MI_00`).
+
+## Battery Tray & Protector (`keychron-battery-tray.exe`)
+
+### Tray Icon States
 
 | Display | Meaning |
 |---|---|
@@ -20,7 +41,7 @@ Written in C17 directly against Win32, Windows HID, and CfgMgr32 APIs (`hid.dll`
 | `45` (Muted gray) | Mouse asleep (`KC_HID_TIMEOUT`); keeps last known percentage until movement wakes it |
 | `--` / `!` | Initial startup check (`--`) or device disconnected / I/O error (`!`) |
 
-## CPU & RAM Usage
+### Tray CPU & RAM Footprint
 
 Measured live on Windows x64 (`keychron-battery-tray.exe`, Ultra-Link 8K `2.4GHz` session):
 
@@ -32,67 +53,20 @@ Measured live on Windows x64 (`keychron-battery-tray.exe`, Ultra-Link 8K `2.4GHz
 | **Working Set** | **`~12.7 MB`** (`12.66 MB`) | Includes shared Windows `SHELL32.dll` / `GDI32` / `CfgMgr32` pages |
 | **Handles & GDI** | **`128` handles** | `17` GDI objects / `9` USER objects (`16`-slot MRU icon cache caps GDI growth) |
 | **Loaded DLLs** | **`29` DLLs** | Uses `CfgMgr32`; avoids `SETUPAPI.dll`, `CRYPT32.dll`, lazy-loads `BluetoothApis.dll`, `winhttp.dll`, `bcrypt.dll` |
-| **Binary Size** | **`86.0 KB` / `43.5 KB`** | `keychron-battery-tray.exe` (`86.0 KB`) + `keychron-battery.exe` (`43.5 KB`) |
 
-## Features
+### Tray Features
 
 - **Native Windows 11 typography**: renders `Segoe UI Variable Text` Regular at `0.75×` tray icon size (`12 DIPs`, falling back to `Segoe UI` on Windows 10) into a `16`-slot MRU in-memory `CreateIconIndirect` `HICON` cache (zero temp `.ico` files, bounded GDI handles).
 - **Charging & Battery Protector (Charge Cycle Manager)**: decodes byte `20` charging status (`0x80`), polls every `2m` while charging, and helps extend Li-ion lifespan with:
-  - **Recommended charge bands**: `Longevity (25%–80%)` (default) or `Balanced (20%–90%)` or `Off`. Turns the tray number **yellow/amber** at the recommended plug-in floor (`25%`) and **cyan/blue** with an unplug notification at the charge ceiling (`80%`). *(Note: neither Keychron mouse firmware nor standard Windows USB host ports provide a software command to cut 5V VBUS power per port without disconnecting USB data, so capping uses visual/toast unplug protection.)*
-  - **Laptop battery guard**: uses Windows `GetSystemPowerStatus` and `PBT_APMPOWERSTATUSCHANGE` to detect laptop battery vs AC power, warning earlier when charging the mouse drains a low laptop battery (`<= 25%` while mouse `>= 50%`) and reminding you at `80%`.
-  - **Calibration cycle manager**: tracks cumulative `%` charged (with trickle-wobble deadband) and calendar days in Registry; recommends a `100%` fuel-gauge calibration every `10` equivalent cycles (for high-drain 8K use) or `90` days quarterly (`>= 1` cycle used; `180`-day max idle fallback), lifting the `80%` alert until `100%` is reached and resetting counters automatically.
+  - **Recommended charge bands**: `Longevity (25%–80%)` (default), `Balanced (20%–90%)`, or `Off`. Turns the tray number yellow/amber at the plug-in floor (`25%`) and cyan/blue with an unplug notification at the ceiling (`80%`). *(Neither Keychron mouse firmware nor standard Windows USB ports expose a software VBUS cutoff without disconnecting data, so capping uses visual/toast alerts.)*
+  - **Laptop battery guard**: uses `GetSystemPowerStatus` and `PBT_APMPOWERSTATUSCHANGE` to warn earlier when charging the mouse drains a low laptop battery (`<= 25%` while mouse `>= 50%`) and reminds you at `80%`.
+  - **Calibration cycle manager**: tracks cumulative `%` charged (with trickle-wobble deadband) and calendar days in Registry; recommends a `100%` fuel-gauge calibration every `10` equivalent cycles or `90` days quarterly (`>= 1` cycle used; `180`-day max idle fallback), lifting the `80%` alert until `100%` is reached and resetting counters automatically.
 - **Active drain estimator**: tracks discharging usage across connected intervals (excluding idle sleep and offline gaps) to estimate `%/h` drain rate and remaining active hours in the tray menu.
 - **Event-driven wakeups & instant exit**: uses `WM_POWERBROADCAST` resume, `GUID_CONSOLE_DISPLAY_STATE` Modern Standby wake (60s cooldown), VID-filtered `WM_DEVICECHANGE` hotplug (`1.5s` settle on USB unplug), on-demand Raw Input mouse wake (`VID_3434` only — ignores touchpads and other mice, and scales prolonged sleep backoff up to your `Poll interval` while armed), `TaskbarCreated` recovery, and `CancelIoEx` cancellation on quit.
 - **Per-Monitor V2 DPI & theme aware**: adapts live to `WM_DPICHANGED`, `WM_DISPLAYCHANGE`, and `ImmersiveColorSet` (`SystemUsesLightTheme`).
-- **Lightweight `CfgMgr32` enumeration & caching**: avoids loading `SETUPAPI.dll` or `BluetoothApis.dll` in USB/2.4GHz sessions and caches both vendor HID interfaces and BLE GATT `0x180F` paths across polls and `--watch` runs.
-- **Persisted tray preferences & self-update**: stores settings (`PollMinutes`, `LowAlertPct`, `NotifyFull`, `TargetPid`, `TargetInterface`) and Battery Protector state (`ProtectorMode`, `ProtectorLaptopGuard`, `ProtectorCalibrating`, `ProtectorCumChargedPct`, `ProtectorLastCalUnix`, `ProtectorSnoozeUntil`) under `HKCU\Software\KeychronBatteryTray`, optional auto-start under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and lazy-loads `winhttp.dll` + `bcrypt.dll` on demand when clicking **Check for updates...** to download, SHA-256-verify, and apply GitHub Releases cleanly.
+- **Persisted state & self-update**: stores tray settings and Battery Protector counters under `HKCU\Software\KeychronMouseSuite`, GUI/Aim Lab configs (`m7_config.json`, `m7_aim_calib.json`, `rawaccel_m7_settings.json`) under `%APPDATA%\KeychronMouseSuite`, and auto-start under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\KeychronMouseSuite` (with automatic one-time migration from `KeychronBatteryTray`). Clicking **Check for updates...** lazy-loads `winhttp.dll` + `bcrypt.dll` to verify SHA-256 and update all suite binaries from GitHub Releases.
 
-## Layout
-
-| Path | Purpose |
-|---|---|
-| `src/` | Native C17 implementation (`protocol`, `glyph_blit`, `hid_win`, `icon_render`, `settings_win`, `tray_main`, `cli_main`) |
-| `assets/` | Windows PerMonitorV2 DPI manifest, application `.ico`, and `.rc` version resources |
-| `tests/` | CTest suites (`test_core.c`, `test_win.c`) |
-| `packaging/scoop/` | Scoop package manifest template |
-| `.github/workflows/` | MinGW (Release/Debug) + MSVC CI and automated tag-release workflows |
-| `legacy/` | Original Python scripts (`keychron_battery.py`, `keychron_battery_tray_native.pyw`, `requirements.txt`) |
-
-## Download & Install
-
-Grab the latest `keychron-battery-win64-v*.zip` from [GitHub Releases](https://github.com/mammadow/keychron-battery-tray/releases) (built by CI with `SHA256SUMS.txt`), extract it, and run `keychron-battery-tray.exe`.
-
-Or install directly via [Scoop](https://scoop.sh) using the auto-generated release manifest (populated with each release's exact SHA-256):
-
-```powershell
-scoop install https://github.com/mammadow/keychron-battery-tray/releases/latest/download/keychron-battery-tray.json
-```
-
-## Build & Test (MinGW-W64 or MSVC)
-
-### MinGW-W64 + Ninja (CMake Presets)
-
-```powershell
-cmake --preset release
-cmake --build --preset release --parallel
-ctest --preset release --verbose
-```
-
-### Visual Studio / MSVC (x64 Native Tools Command Prompt)
-
-```powershell
-cmake -B build-msvc -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build-msvc --parallel
-ctest --test-dir build-msvc --output-on-failure --verbose
-```
-
-Artifacts produced:
-- `keychron-battery-tray.exe` — GUI tray app (no console window)
-- `keychron-battery.exe` — CLI diagnostic & scripting utility
-
-## Usage
-
-### Tray Icon (Windows)
+### Tray Menu
 
 Run `.\build\keychron-battery-tray.exe` (CLI target overrides `--vid`, `--pid`, `--interface` take runtime precedence and are preserved when enabling startup).
 
@@ -100,6 +74,7 @@ Run `.\build\keychron-battery-tray.exe` (CLI target overrides `--vid`, `--pid`, 
 - **Right-click**:
   - View device name, percentage, active link (`2.4GHz` / `USB` / `BLE`), reading timestamp (or asleep state), and active drain estimate when available
   - **Refresh now**
+  - **Configure Mouse...** (opens `keychron-mouse-gui.exe`)
   - **Battery Protector** (cycle/day counter, laptop AC/battery status, `Longevity 25%–80%` / `Balanced 20%–90%` / `Off`, `Laptop battery guard`, `Calibrate battery to 100%`, `Snooze 14 days`, `Reset cycle counter`)
   - **Device** (`Auto-detect` or pinned Keychron PID / interface)
   - **Poll interval** (`5m`, `15m`, `30m`, `60m`)
@@ -109,7 +84,7 @@ Run `.\build\keychron-battery-tray.exe` (CLI target overrides `--vid`, `--pid`, 
   - **Check for updates...** (checks GitHub Releases, verifies SHA-256, and self-updates & relaunches cleanly)
   - **Quit**
 
-### CLI Tool
+## CLI Tool (`keychron-battery.exe`)
 
 ```powershell
 .\build\keychron-battery.exe             # auto-detect -> "Battery: 43% (2.4GHz)"
@@ -141,9 +116,51 @@ Sample `--json` output:
 | `--version`, `-v` | Print version and exit |
 | `--help`, `-h` | Show usage help |
 
+## Download & Install
+
+Grab the latest `keychron-mouse-suite-win64-v*.zip` from [GitHub Releases](https://github.com/mammadow/keychron-mouse-suite/releases) (built by CI with `SHA256SUMS.txt`), extract it, and run `keychron-battery-tray.exe` or `keychron-mouse-gui.exe`.
+
+Or install directly via [Scoop](https://scoop.sh) using the auto-generated release manifest (populated with each release's exact SHA-256):
+
+```powershell
+scoop install https://github.com/mammadow/keychron-mouse-suite/releases/latest/download/keychron-mouse-suite.json
+```
+
+> **Upgrading from v1.x (`keychron-battery-tray`)**: Existing v1.6.2 tray builds cannot auto-update across the repository rename because the updater enforces the `mammadow/keychron-battery-tray` download prefix. Download `v2.0.0` once manually (or reinstall via Scoop); your Registry preferences, Battery Protector cycle counters, startup entry, M7 config, and Aim Lab data migrate automatically into `KeychronMouseSuite` on first launch.
+
+## Build & Test (MinGW-W64 or MSVC)
+
+### MinGW-W64 + Ninja (CMake Presets)
+
+```powershell
+cmake --preset release
+cmake --build --preset release --parallel
+ctest --preset release --verbose
+```
+
+### Visual Studio / MSVC (x64 Native Tools Command Prompt)
+
+```powershell
+cmake -B build-msvc -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-msvc --parallel
+ctest --test-dir build-msvc --output-on-failure --verbose
+```
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `src/` | Pure C17 protocol/math (`protocol`, `m7_protocol`, `glyph_blit`, `aim_calib`) + Win32 implementation (`hid_win`, `m7_hid_win`, `aim_rawaccel_win`, `icon_render`, `settings_win`, `updater_win`, `gui_storage_win`, `gui_main`, `gui_tab_*`, `tray_main`, `cli_main`) |
+| `assets/` | PerMonitorV2 DPI manifests (`app.manifest`, `gui.manifest`), `app.ico`, version template (`version.h.in`, `version_info.rc`), and binary `.rc` files |
+| `tests/` | CTest suites (`test_core.c`, `test_win.c`) |
+| `packaging/scoop/` | Scoop package manifest template (`keychron-mouse-suite.json`) |
+| `.github/workflows/` | MinGW (Release/Debug) + MSVC CI and automated tag-release workflows |
+| `legacy/` | Original Python scripts (`keychron_battery.py`, `keychron_battery_tray_native.pyw`, `requirements.txt`) |
+
 ## Protocol Notes
 
-Based on Keychron's vendor HID protocol documented in [csutcliff/keychron-battery-dkms](https://github.com/csutcliff/keychron-battery-dkms) and live hardware captures:
+Based on Keychron's vendor HID protocol documented in [csutcliff/keychron-battery-dkms](https://github.com/csutcliff/keychron-battery-dkms) and live hardware captures on Keychron M7 8K (`0xD056`) + Ultra-Link 8K (`0xD028`, `MI_04`, `UsagePage 0xFFC1`):
 
-- **Battery status (`0xB3 0x06` → `0xB4 0x06`)**: open the vendor HID interface (`MI_04`, `UsagePage == 0xFFC1` for Ultra-Link 8K / wired mice), send a zero-padded `64`-byte report (`WriteFile` / `HidD_SetFeature`) starting with `[0xB3, 0x06]`, and decode byte `20` from the `0xB4 0x06` input report (bit `7` / `0x80` = charging, bits `0–6` / `0x7F` = `0–100%`).
-- **Paired mouse lookup (`0xB5 0x03` → `0xB6/0xB5 0x03`)**: send `[0xB5, 0x03]` to the Ultra-Link 8K receiver (`0xD028`) to read up to `3` paired slots starting at byte offset `3` (stride `5`: little-endian `VID`, `PID`, and link state). Confirmed built-in mouse PIDs: `0xD048` (`Keychron M5`), `0xD049` (`Keychron M6 8K`), `0xD056` (`Keychron M7 8K`).
+- **Battery status (`0xB3 0x06` → `0xB4 0x06`)**: send a zero-padded `64`-byte report (`WriteFile` / `HidD_SetFeature`) starting with `[0xB3, 0x06]` and decode byte `20` (`0x80` = charging, `0x7F` = `0–100%`).
+- **Paired mouse lookup (`0xB5 0x03` → `0xB6/0xB5 0x03`)**: query the Ultra-Link 8K receiver (`0xD028`) for up to `3` paired slots at offset `3` (stride `5`: little-endian `VID`, `PID`, link state). Built-in PIDs: `0xD048` (`Keychron M5`), `0xD049` (`Keychron M6 8K`), `0xD056` (`Keychron M7 8K`).
+- **M7 8K configurator (`0xB3` / `0xB4` / `0xB5` / `0xB6`)**: profile select (`0x0E`), sleep (`0x0A`), pair keys (`0x0B`), DPI (`0x40`/`0x4A`), polling rate (`0x41`), sensor/LOD/debounce (`0x42`/`0x43`), button map (`0x52`), and short (`0x54`) / multi-chunk long (`0x71`/`0x72`) macros + readback (`0x64`), serialized across tray and GUI via `Local\KeychronVendorHidIoMutex`.

@@ -323,7 +323,7 @@ bool kc_check_cal_due_alert(const kc_poll_state_t *poll,
                             kc_protector_runtime_t *rt,
                             uint64_t now_unix);
 
-#define KC_RELEASE_URL_PREFIX "https://github.com/mammadow/keychron-battery-tray/releases/download/"
+#define KC_RELEASE_URL_PREFIX "https://github.com/mammadow/keychron-mouse-suite/releases/download/"
 
 typedef struct kc_semver {
     uint32_t major;
@@ -345,7 +345,7 @@ bool kc_parse_semver(const char *s, kc_semver_t *out);
 int kc_compare_semver(kc_semver_t a, kc_semver_t b);
 
 /**
- * Parse keychron-battery-tray.json release manifest cleanly, extracting concrete 64-bit
+ * Parse keychron-mouse-suite.json release manifest cleanly, extracting concrete 64-bit
  * download URL + 64-hex SHA-256 digest while skipping template/autoupdate entries.
  */
 bool kc_parse_scoop_manifest(const char *json, size_t len, kc_release_info_t *out);

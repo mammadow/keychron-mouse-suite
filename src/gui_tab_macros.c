@@ -1,0 +1,798 @@
+#include "gui_state.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static HWND kc_t4(const kc_gui_app_t *app, int id) {
+    return GetDlgItem(app->tab_pages[3], id);
+}
+
+static HWND kc_mk4(HWND p, HINSTANCE hi, HFONT f, const wchar_t *cls, const wchar_t *txt,
+                   DWORD style, DWORD ex, int id) {
+    HWND h = CreateWindowExW(ex, cls, txt, WS_CHILD | WS_VISIBLE | style,
+                             0, 0, 10, 10, p, (HMENU)(UINT_PTR)id, hi, NULL);
+    if (h && f) SendMessageW(h, WM_SETFONT, (WPARAM)f, TRUE);
+    return h;
+}
+
+static const char *kc_mouse_mask_label(uint16_t mask) {
+    switch (mask) {
+        case 1U:  return "Left Click";
+        case 2U:  return "Right Click";
+        case 4U:  return "Middle Click";
+        case 8U:  return "Forward";
+        case 16U: return "Backward";
+        default:  return "Mouse Button";
+    }
+}
+
+static kc_m7_macro_t *kc_cur_macro(kc_gui_app_t *app) {
+    if (!app || app->selected_macro_idx < 0 || app->selected_macro_idx >= (int)app->library.count) {
+        return NULL;
+    }
+    return &app->library.macros[app->selected_macro_idx];
+}
+
+static int kc_t4_selected_step(kc_gui_app_t *app) {
+    return ListView_GetNextItem(kc_t4(app, IDC_MAC_STEPS), -1, LVNI_SELECTED);
+}
+
+static void kc_t4_populate_steps(kc_gui_app_t *app, int select_row) {
+    HWND lv = kc_t4(app, IDC_MAC_STEPS);
+    ListView_DeleteAllItems(lv);
+    const kc_m7_macro_t *m = kc_cur_macro(app);
+    if (!m) {
+        return;
+    }
+
+    for (uint16_t i = 0U; i < m->event_count; ++i) {
+        const kc_m7_macro_event_t *ev = &m->events[i];
+        wchar_t num_w[12], type_w[24], act_w[24], det_w[64];
+        _snwprintf(num_w, 12, L"%u", (unsigned)i + 1U);
+
+        if (ev->kind == KC_M7_MEV_DELAY) {
+            wcsncpy(type_w, L"Delay", 23);
+            wcsncpy(act_w, L"Wait", 23);
+            _snwprintf(det_w, 64, L"%u ms", (unsigned)ev->value);
+        } else if (ev->kind == KC_M7_MEV_KEY) {
+            wcsncpy(type_w, L"Keyboard", 23);
+            wcsncpy(act_w, ev->press ? L"Down" : L"Up", 23);
+            kc_gui_utf8_to_wide(kc_m7_hid_name((uint8_t)ev->value), det_w, 64);
+        } else if (ev->kind == KC_M7_MEV_MOUSE_SCROLL) {
+            wcsncpy(type_w, L"Scroll", 23);
+            wcsncpy(act_w, L"Step", 23);
+            wcsncpy(det_w, (ev->value != 0U) ? L"Scroll Up" : L"Scroll Down", 63);
+        } else {
+            wcsncpy(type_w, L"Mouse", 23);
+            wcsncpy(act_w, ev->press ? L"Down" : L"Up", 23);
+            kc_gui_utf8_to_wide(kc_mouse_mask_label(ev->value), det_w, 64);
+        }
+        type_w[23] = L'\0';
+        act_w[23] = L'\0';
+        det_w[63] = L'\0';
+
+        LVITEMW item;
+        memset(&item, 0, sizeof(item));
+        item.mask = LVIF_TEXT;
+        item.iItem = (int)i;
+        item.pszText = num_w;
+        ListView_InsertItem(lv, &item);
+        ListView_SetItemText(lv, (int)i, 1, type_w);
+        ListView_SetItemText(lv, (int)i, 2, act_w);
+        ListView_SetItemText(lv, (int)i, 3, det_w);
+    }
+
+    if (select_row >= 0 && select_row < (int)m->event_count) {
+        ListView_SetItemState(lv, select_row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(lv, select_row, FALSE);
+    }
+}
+
+bool kc_gui_macros_create_page(kc_gui_app_t *app) {
+    HWND p3 = app->tab_pages[3];
+    HINSTANCE hi = app->hinst;
+    HFONT fui = app->font_ui;
+    HFONT fb = app->font_bold;
+
+    HWND lb = kc_mk4(p3, hi, fui, L"LISTBOX", L"",
+                     LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT |
+                     LBS_NOTIFY | WS_VSCROLL | WS_BORDER | WS_TABSTOP,
+                     0, IDC_MAC_LIST);
+    SendMessageW(lb, LB_SETITEMHEIGHT, 0, (LPARAM)kc_scale(app, 30));
+    kc_theme_attach_edit(lb, app);
+
+    HWND name_ed = kc_mk4(p3, hi, fui, L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 0, IDC_MAC_NAME_ED);
+    kc_theme_attach_edit(name_ed, app);
+    kc_theme_attach_button(kc_mk4(p3, hi, fb, L"BUTTON", L"New", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_NEW), app, KC_BTN_PRIMARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Rename", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_RENAME), app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Delete", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_DELETE), app, KC_BTN_DANGER);
+
+    kc_mk4(p3, hi, fui, L"STATIC", L"Import from mouse button:", 0, 0, 961);
+    HWND cb_imp = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_MAC_IMP_CB);
+    kc_theme_attach_combo(cb_imp, app);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Import", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_IMP_BTN), app, KC_BTN_SECONDARY);
+
+    HWND lv = kc_mk4(p3, hi, fui, WC_LISTVIEWW, L"",
+                     LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
+                     0, IDC_MAC_STEPS);
+    kc_theme_style_listview(lv, app);
+    LVCOLUMNW col;
+    memset(&col, 0, sizeof(col));
+    col.mask = LVCF_TEXT | LVCF_WIDTH;
+    col.pszText = (LPWSTR)L"#";      col.cx = kc_scale(app, 42);  ListView_InsertColumn(lv, 0, &col);
+    col.pszText = (LPWSTR)L"Type";   col.cx = kc_scale(app, 92);  ListView_InsertColumn(lv, 1, &col);
+    col.pszText = (LPWSTR)L"Action"; col.cx = kc_scale(app, 84);  ListView_InsertColumn(lv, 2, &col);
+    col.pszText = (LPWSTR)L"Detail"; col.cx = kc_scale(app, 280); ListView_InsertColumn(lv, 3, &col);
+
+    HWND cb_key = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_MAC_KEY_CB);
+    kc_theme_attach_combo(cb_key, app);
+    size_t kn = 0U;
+    const kc_m7_hid_key_desc_t *keys = kc_m7_hid_keys(&kn);
+    for (size_t i = 0U; i < kn; ++i) {
+        wchar_t w[48];
+        kc_gui_utf8_to_wide(keys[i].label, w, 48);
+        int r = (int)SendMessageW(cb_key, CB_ADDSTRING, 0, (LPARAM)w);
+        SendMessageW(cb_key, CB_SETITEMDATA, (WPARAM)r, (LPARAM)keys[i].hid_code);
+    }
+    SendMessageW(cb_key, CB_SETCURSEL, 0, 0);
+
+    HWND cb_ka = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, IDC_MAC_KACT_CB);
+    kc_theme_attach_combo(cb_ka, app);
+    SendMessageW(cb_ka, CB_ADDSTRING, 0, (LPARAM)L"Tap (Down+Up)");
+    SendMessageW(cb_ka, CB_ADDSTRING, 0, (LPARAM)L"Key Down");
+    SendMessageW(cb_ka, CB_ADDSTRING, 0, (LPARAM)L"Key Up");
+    SendMessageW(cb_ka, CB_SETCURSEL, 0, 0);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"+ Add Key", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_ADD_KEY), app, KC_BTN_SECONDARY);
+
+    HWND cb_mb = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, IDC_MAC_MBTN_CB);
+    kc_theme_attach_combo(cb_mb, app);
+    static const struct { uint16_t mask; const wchar_t *txt; } k_mbtns[7] = {
+        {1U,     L"Left Click"},
+        {2U,     L"Right Click"},
+        {4U,     L"Middle Click"},
+        {8U,     L"Forward"},
+        {16U,    L"Backward"},
+        {0x101U, L"Scroll Up"},
+        {0x100U, L"Scroll Down"}
+    };
+    for (int i = 0; i < 7; ++i) {
+        int r = (int)SendMessageW(cb_mb, CB_ADDSTRING, 0, (LPARAM)k_mbtns[i].txt);
+        SendMessageW(cb_mb, CB_SETITEMDATA, (WPARAM)r, (LPARAM)k_mbtns[i].mask);
+    }
+    SendMessageW(cb_mb, CB_SETCURSEL, 0, 0);
+
+    HWND cb_ma = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, IDC_MAC_MACT_CB);
+    kc_theme_attach_combo(cb_ma, app);
+    SendMessageW(cb_ma, CB_ADDSTRING, 0, (LPARAM)L"Click (Down+Up)");
+    SendMessageW(cb_ma, CB_ADDSTRING, 0, (LPARAM)L"Mouse Down");
+    SendMessageW(cb_ma, CB_ADDSTRING, 0, (LPARAM)L"Mouse Up");
+    SendMessageW(cb_ma, CB_SETCURSEL, 0, 0);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"+ Add Mouse", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_ADD_MOU), app, KC_BTN_SECONDARY);
+
+    HWND ed_dly = kc_mk4(p3, hi, fui, L"EDIT", L"50", ES_NUMBER | ES_CENTER | WS_BORDER | WS_TABSTOP, 0, IDC_MAC_DLY_ED);
+    kc_theme_attach_edit(ed_dly, app);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"+ Delay (ms)", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_ADD_DLY), app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fb, L"BUTTON", L"Record Keys", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_RECORD), app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Up", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_UP), app, KC_BTN_SUBTLE);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Down", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_DOWN), app, KC_BTN_SUBTLE);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Del Step", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_DEL_STEP), app, KC_BTN_DANGER);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Clear", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_CLR_STEP), app, KC_BTN_DANGER);
+
+    kc_mk4(p3, hi, fui, L"STATIC", L"Loop Mode:", 0, 0, 963);
+    HWND cb_loop = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, IDC_MAC_LOOP_CB);
+    kc_theme_attach_combo(cb_loop, app);
+    SendMessageW(cb_loop, CB_ADDSTRING, 0, (LPARAM)L"Repeat N times");
+    SendMessageW(cb_loop, CB_ADDSTRING, 0, (LPARAM)L"Repeat while held");
+    SendMessageW(cb_loop, CB_ADDSTRING, 0, (LPARAM)L"Toggle (press again)");
+    SendMessageW(cb_loop, CB_ADDSTRING, 0, (LPARAM)L"Toggle (double-press)");
+    SendMessageW(cb_loop, CB_SETCURSEL, 0, 0);
+
+    kc_mk4(p3, hi, fui, L"STATIC", L"Count:", 0, 0, 964);
+    HWND ed_lcnt = kc_mk4(p3, hi, fui, L"EDIT", L"1", ES_NUMBER | ES_CENTER | WS_BORDER | WS_TABSTOP, 0, IDC_MAC_LCNT_ED);
+    kc_theme_attach_edit(ed_lcnt, app);
+
+    HWND cb_dm = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, IDC_MAC_DMODE_CB);
+    kc_theme_attach_combo(cb_dm, app);
+    SendMessageW(cb_dm, CB_ADDSTRING, 0, (LPARAM)L"Use step delays");
+    SendMessageW(cb_dm, CB_ADDSTRING, 0, (LPARAM)L"Fixed interval (ms):");
+    SendMessageW(cb_dm, CB_SETCURSEL, 0, 0);
+    HWND ed_fdly = kc_mk4(p3, hi, fui, L"EDIT", L"200", ES_NUMBER | ES_CENTER | WS_BORDER | WS_TABSTOP, 0, IDC_MAC_FDLY_ED);
+    kc_theme_attach_edit(ed_fdly, app);
+
+    kc_mk4(p3, hi, fui, L"STATIC", L"Bind to button:", 0, 0, 965);
+    HWND cb_tgt = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_MAC_TGT_CB);
+    kc_theme_attach_combo(cb_tgt, app);
+
+    size_t bcnt = 0U;
+    const kc_m7_button_desc_t *btns = kc_m7_buttons(&bcnt);
+    for (size_t i = 0U; i < bcnt; ++i) {
+        wchar_t bw[48];
+        kc_gui_utf8_to_wide(btns[i].label, bw, 48);
+        int ri = (int)SendMessageW(cb_imp, CB_ADDSTRING, 0, (LPARAM)bw);
+        SendMessageW(cb_imp, CB_SETITEMDATA, (WPARAM)ri, (LPARAM)btns[i].hw_index);
+        int rt = (int)SendMessageW(cb_tgt, CB_ADDSTRING, 0, (LPARAM)bw);
+        SendMessageW(cb_tgt, CB_SETITEMDATA, (WPARAM)rt, (LPARAM)btns[i].hw_index);
+    }
+    SendMessageW(cb_imp, CB_SETCURSEL, 5, 0); /* Default Thumb Button (hw_index 7) */
+    SendMessageW(cb_tgt, CB_SETCURSEL, 5, 0);
+
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Save Library", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_SAVE_LIB), app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fb, L"BUTTON", L"Write to Mouse Button", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_WRITE_DEV), app, KC_BTN_PRIMARY);
+
+    return true;
+}
+
+void kc_gui_macros_on_dpi_changed(kc_gui_app_t *app) {
+    if (!app || !app->tab_pages[3]) return;
+    HWND lb = kc_t4(app, IDC_MAC_LIST);
+    if (lb) {
+        SendMessageW(lb, LB_SETITEMHEIGHT, 0, (LPARAM)kc_scale(app, 30));
+    }
+}
+
+bool kc_gui_macros_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
+    if (!app || !dis || dis->CtlType != ODT_LISTBOX || dis->CtlID != IDC_MAC_LIST) {
+        return false;
+    }
+    const kc_gui_theme_t *th = &app->theme;
+    const RECT *rc = &dis->rcItem;
+    int idx = (int)dis->itemID;
+    bool valid = (dis->itemID != (UINT)-1 && idx >= 0 && idx < (int)app->library.count);
+    bool sel = valid && ((dis->itemState & ODS_SELECTED) != 0U);
+
+    HBRUSH bg = CreateSolidBrush(sel ? th->accent_soft : th->bg_input);
+    FillRect(dis->hDC, rc, bg);
+    DeleteObject(bg);
+
+    if (!valid) {
+        return true;
+    }
+
+    if (sel) {
+        int bw = kc_scale(app, 3);
+        if (bw < 3) bw = 3;
+        RECT bar = {rc->left, rc->top + 2, rc->left + bw, rc->bottom - 2};
+        HBRUSH abr = CreateSolidBrush(th->accent);
+        FillRect(dis->hDC, &bar, abr);
+        DeleteObject(abr);
+    }
+
+    const kc_m7_macro_t *m = &app->library.macros[idx];
+    wchar_t name_w[80], cnt_w[24];
+    kc_gui_utf8_to_wide(m->name, name_w, 80);
+    _snwprintf(cnt_w, 24, L"%u steps", (unsigned)m->event_count);
+
+    SetBkMode(dis->hDC, TRANSPARENT);
+    HFONT of = (HFONT)SelectObject(dis->hDC, app->font_small);
+    SetTextColor(dis->hDC, sel ? th->accent : th->text_muted);
+    RECT crc = {rc->right - kc_scale(app, 76), rc->top, rc->right - kc_scale(app, 10), rc->bottom};
+    DrawTextW(dis->hDC, cnt_w, -1, &crc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    SelectObject(dis->hDC, sel ? app->font_bold : app->font_ui);
+    SetTextColor(dis->hDC, th->text_primary);
+    RECT nrc = {rc->left + kc_scale(app, 10), rc->top, crc.left - kc_scale(app, 6), rc->bottom};
+    DrawTextW(dis->hDC, name_w, -1, &nrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    SelectObject(dis->hDC, of);
+    return true;
+}
+
+void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
+    int w = rc->right - rc->left;
+    int h = rc->bottom - rc->top;
+    int m = kc_scale(app, 14);
+    int cgap = kc_scale(app, 12);
+    int left_w = kc_scale(app, 256);
+    int right_x = m + left_w + cgap;
+    int right_w = w - right_x - m;
+    if (right_w < 420) right_w = 420;
+    int box_h = h - 2 * m;
+    if (box_h < 360) box_h = 360;
+
+    app->page_card_count[3] = 2;
+    app->page_cards[3][0].rc = (RECT){m, m, m + left_w, m + box_h};
+    wcsncpy(app->page_cards[3][0].title, L"Saved Macros", 95);
+    wcsncpy(app->page_cards[3][0].subtitle, L"Up to 32", 63);
+    app->page_cards[3][1].rc = (RECT){right_x, m, right_x + right_w, m + box_h};
+    wcsncpy(app->page_cards[3][1].title, L"Macro Timeline", 95);
+    wcsncpy(app->page_cards[3][1].subtitle, L"Max 200 events", 63);
+
+    int lx = m + kc_scale(app, 16);
+    int lw = left_w - kc_scale(app, 32);
+    int list_y = m + kc_scale(app, 50);
+    int list_h = box_h - kc_scale(app, 198);
+    if (list_h < 100) list_h = 100;
+    MoveWindow(kc_t4(app, IDC_MAC_LIST), lx, list_y, lw, list_h, TRUE);
+
+    int ly = list_y + list_h + kc_scale(app, 10);
+    MoveWindow(kc_t4(app, IDC_MAC_NAME_ED), lx, ly, lw, kc_scale(app, 26), TRUE);
+    ly += kc_scale(app, 34);
+    int bw = (lw - kc_scale(app, 10)) / 3;
+    MoveWindow(kc_t4(app, IDC_MAC_NEW), lx, ly, bw, kc_scale(app, 28), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_RENAME), lx + bw + kc_scale(app, 5), ly, bw, kc_scale(app, 28), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_DELETE), lx + 2 * (bw + kc_scale(app, 5)), ly, bw, kc_scale(app, 28), TRUE);
+
+    ly += kc_scale(app, 40);
+    MoveWindow(kc_t4(app, 961), lx, ly, lw, kc_scale(app, 18), TRUE);
+    ly += kc_scale(app, 22);
+    int imp_bw = kc_scale(app, 78);
+    MoveWindow(kc_t4(app, IDC_MAC_IMP_CB), lx, ly, lw - imp_bw - kc_scale(app, 8), kc_scale(app, 180), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_IMP_BTN), lx + lw - imp_bw, ly - 1, imp_bw, kc_scale(app, 28), TRUE);
+
+    /* Right box */
+    int rx = right_x + kc_scale(app, 16);
+    int rw = right_w - kc_scale(app, 32);
+    int steps_y = m + kc_scale(app, 50);
+    int steps_h = box_h - kc_scale(app, 244);
+    if (steps_h < 110) steps_h = 110;
+    HWND lv = kc_t4(app, IDC_MAC_STEPS);
+    MoveWindow(lv, rx, steps_y, rw, steps_h, TRUE);
+    RECT lcrc;
+    GetClientRect(lv, &lcrc);
+    int lcw = lcrc.right - lcrc.left;
+    int c0 = kc_scale(app, 42), c1 = kc_scale(app, 92), c2 = kc_scale(app, 84);
+    int c3 = lcw - c0 - c1 - c2;
+    if (c3 < kc_scale(app, 120)) c3 = kc_scale(app, 120);
+    ListView_SetColumnWidth(lv, 0, c0);
+    ListView_SetColumnWidth(lv, 1, c1);
+    ListView_SetColumnWidth(lv, 2, c2);
+    ListView_SetColumnWidth(lv, 3, c3);
+
+    int ry = steps_y + steps_h + kc_scale(app, 12);
+    int c1w = kc_scale(app, 142);
+    int c2w = kc_scale(app, 138);
+    int add_w = kc_scale(app, 112);
+    int rec_w = kc_scale(app, 122);
+    MoveWindow(kc_t4(app, IDC_MAC_KEY_CB), rx, ry, c1w, kc_scale(app, 220), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_KACT_CB), rx + c1w + kc_scale(app, 6), ry, c2w, kc_scale(app, 120), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_ADD_KEY), rx + c1w + c2w + kc_scale(app, 12), ry - 1, add_w, kc_scale(app, 28), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_RECORD), rx + rw - rec_w, ry - 1, rec_w, kc_scale(app, 28), TRUE);
+
+    ry += kc_scale(app, 34);
+    MoveWindow(kc_t4(app, IDC_MAC_MBTN_CB), rx, ry, c1w, kc_scale(app, 180), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_MACT_CB), rx + c1w + kc_scale(app, 6), ry, c2w, kc_scale(app, 120), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_ADD_MOU), rx + c1w + c2w + kc_scale(app, 12), ry - 1, add_w, kc_scale(app, 28), TRUE);
+
+    int ed_x = rx + c1w + c2w + add_w + kc_scale(app, 22);
+    int dly_btn_w = kc_scale(app, 98);
+    MoveWindow(kc_t4(app, IDC_MAC_DLY_ED), ed_x, ry, kc_scale(app, 58), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_ADD_DLY), ed_x + kc_scale(app, 64), ry - 1, dly_btn_w, kc_scale(app, 28), TRUE);
+
+    ry += kc_scale(app, 34);
+    int smw = kc_scale(app, 70);
+    MoveWindow(kc_t4(app, IDC_MAC_UP), rx, ry, smw, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_DOWN), rx + smw + kc_scale(app, 6), ry, smw, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_DEL_STEP), rx + 2 * (smw + kc_scale(app, 6)), ry, smw + kc_scale(app, 10), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_CLR_STEP), rx + 3 * (smw + kc_scale(app, 6)) + kc_scale(app, 10), ry, smw, kc_scale(app, 26), TRUE);
+
+    ry += kc_scale(app, 36);
+    MoveWindow(kc_t4(app, 963), rx, ry + kc_scale(app, 4), kc_scale(app, 76), kc_scale(app, 20), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_LOOP_CB), rx + kc_scale(app, 80), ry, kc_scale(app, 152), kc_scale(app, 150), TRUE);
+    MoveWindow(kc_t4(app, 964), rx + kc_scale(app, 240), ry + kc_scale(app, 4), kc_scale(app, 44), kc_scale(app, 20), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_LCNT_ED), rx + kc_scale(app, 286), ry, kc_scale(app, 46), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_DMODE_CB), rx + kc_scale(app, 340), ry, kc_scale(app, 148), kc_scale(app, 120), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_FDLY_ED), rx + kc_scale(app, 494), ry, kc_scale(app, 54), kc_scale(app, 26), TRUE);
+
+    ry += kc_scale(app, 36);
+    int save_w = kc_scale(app, 114);
+    int write_w = kc_scale(app, 198);
+    MoveWindow(kc_t4(app, 965), rx, ry + kc_scale(app, 4), kc_scale(app, 96), kc_scale(app, 20), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_TGT_CB), rx + kc_scale(app, 100), ry, kc_scale(app, 140), kc_scale(app, 200), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_SAVE_LIB), rx + rw - save_w - write_w - kc_scale(app, 8), ry - 1, save_w, kc_scale(app, 30), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_WRITE_DEV), rx + rw - write_w, ry - 1, write_w, kc_scale(app, 30), TRUE);
+}
+
+void kc_gui_macros_sync(kc_gui_app_t *app) {
+    HWND lb = kc_t4(app, IDC_MAC_LIST);
+    bool prev = app->suppressing_sync;
+    app->suppressing_sync = true;
+    SendMessageW(lb, LB_RESETCONTENT, 0, 0);
+    for (uint8_t i = 0U; i < app->library.count; ++i) {
+        wchar_t w[80], label[96];
+        kc_gui_utf8_to_wide(app->library.macros[i].name, w, 80);
+        _snwprintf(label, 96, L"%ls (%u)", w, (unsigned)app->library.macros[i].event_count);
+        SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)label);
+    }
+    if (app->library.count == 0U) {
+        app->selected_macro_idx = -1;
+    } else if (app->selected_macro_idx < 0 || app->selected_macro_idx >= (int)app->library.count) {
+        app->selected_macro_idx = 0;
+    }
+    if (app->selected_macro_idx >= 0) {
+        SendMessageW(lb, LB_SETCURSEL, (WPARAM)app->selected_macro_idx, 0);
+    }
+
+    const kc_m7_macro_t *m = kc_cur_macro(app);
+    bool have_m = (m != NULL);
+    bool is_rep_cnt = have_m && (m->loop_mode == 0U);
+    bool is_fixed = have_m && (m->fixed_delay_ms > 0U);
+    if (have_m) {
+        wchar_t nw[64], cw[16], dw[16];
+        kc_gui_utf8_to_wide(m->name, nw, 64);
+        SetWindowTextW(kc_t4(app, IDC_MAC_NAME_ED), nw);
+        SendMessageW(kc_t4(app, IDC_MAC_LOOP_CB), CB_SETCURSEL, (WPARAM)m->loop_mode, 0);
+        _snwprintf(cw, 16, L"%u", (unsigned)(m->loop_count ? m->loop_count : 1U));
+        SetWindowTextW(kc_t4(app, IDC_MAC_LCNT_ED), cw);
+        SendMessageW(kc_t4(app, IDC_MAC_DMODE_CB), CB_SETCURSEL, is_fixed ? 1 : 0, 0);
+        _snwprintf(dw, 16, L"%u", (unsigned)(is_fixed ? m->fixed_delay_ms : 200U));
+        SetWindowTextW(kc_t4(app, IDC_MAC_FDLY_ED), dw);
+    } else {
+        SetWindowTextW(kc_t4(app, IDC_MAC_NAME_ED), L"");
+    }
+
+    kc_t4_populate_steps(app, -1);
+
+    EnableWindow(kc_t4(app, IDC_MAC_NAME_ED), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_RENAME), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_DELETE), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_KEY_CB), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_KACT_CB), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_ADD_KEY), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_MBTN_CB), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_MACT_CB), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_ADD_MOU), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_DLY_ED), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_ADD_DLY), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_RECORD), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_UP), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_DOWN), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_DEL_STEP), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_CLR_STEP), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_LOOP_CB), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_LCNT_ED), is_rep_cnt);
+    EnableWindow(kc_t4(app, IDC_MAC_DMODE_CB), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_FDLY_ED), is_fixed);
+    EnableWindow(kc_t4(app, IDC_MAC_IMP_BTN), app->dev.online);
+    EnableWindow(kc_t4(app, IDC_MAC_WRITE_DEV), app->dev.online && have_m && m->event_count > 0U);
+    app->suppressing_sync = prev;
+}
+
+static void kc_t4_read_footer_into_macro(kc_gui_app_t *app, kc_m7_macro_t *m) {
+    if (!m) return;
+    int lm = (int)SendMessageW(kc_t4(app, IDC_MAC_LOOP_CB), CB_GETCURSEL, 0, 0);
+    m->loop_mode = (lm >= 0 && lm <= 3) ? (uint8_t)lm : 0U;
+
+    wchar_t buf[16] = L"";
+    GetWindowTextW(kc_t4(app, IDC_MAC_LCNT_ED), buf, 15);
+    long lc = wcstol(buf, NULL, 10);
+    if (lc < 1) lc = 1;
+    if (lc > 100) lc = 100;
+    m->loop_count = (uint16_t)lc;
+
+    int dm = (int)SendMessageW(kc_t4(app, IDC_MAC_DMODE_CB), CB_GETCURSEL, 0, 0);
+    if (dm == 1) {
+        GetWindowTextW(kc_t4(app, IDC_MAC_FDLY_ED), buf, 15);
+        long fd = wcstol(buf, NULL, 10);
+        if (fd < 1) fd = 10;
+        if (fd > 65535) fd = 65535;
+        m->fixed_delay_ms = (uint16_t)fd;
+    } else {
+        m->fixed_delay_ms = 0U;
+    }
+}
+
+static bool kc_t4_append_event(kc_m7_macro_t *m, uint8_t kind, bool press, uint16_t val) {
+    if (!m || m->event_count >= KC_M7_MAX_MACRO_EVENTS) {
+        return false;
+    }
+    kc_m7_macro_event_t *ev = &m->events[m->event_count++];
+    ev->kind = kind;
+    ev->press = press;
+    ev->value = val;
+    return true;
+}
+
+bool kc_gui_macros_handle_record_key(kc_gui_app_t *app, UINT msg, WPARAM vk, LPARAM lparam) {
+    if (!app || !app->recording_macro) {
+        return false;
+    }
+    kc_m7_macro_t *m = kc_cur_macro(app);
+    if (!m) {
+        app->recording_macro = false;
+        return false;
+    }
+    bool press = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
+    if (press && ((lparam & (1 << 30)) != 0)) {
+        return true; /* Ignore OS auto-repeat while key is held */
+    }
+    if (vk == VK_ESCAPE && press) {
+        app->recording_macro = false;
+        SetWindowTextW(kc_t4(app, IDC_MAC_RECORD), L"Record Keys");
+        kc_gui_set_status(app, L"Macro recording stopped (Esc).");
+        kc_gui_macros_sync(app);
+        return true;
+    }
+    bool ext = (lparam & (1 << 24)) != 0;
+    UINT rvk = kc_gui_resolve_vk(vk, lparam);
+    uint8_t hid = kc_m7_vk_to_hid((uint32_t)rvk, ext);
+    if (hid == 0U) {
+        return true;
+    }
+
+    if (m->fixed_delay_ms == 0U) {
+        ULONGLONG now = GetTickCount64();
+        if (app->last_rec_tick != 0ULL && m->event_count > 0U && m->event_count < KC_M7_MAX_MACRO_EVENTS) {
+            ULONGLONG dt = now - app->last_rec_tick;
+            if (dt >= 5ULL) {
+                if (dt > 60000ULL) dt = 60000ULL;
+                kc_t4_append_event(m, KC_M7_MEV_DELAY, false, (uint16_t)dt);
+            }
+        }
+        app->last_rec_tick = now;
+    }
+
+    if (!kc_t4_append_event(m, KC_M7_MEV_KEY, press, hid)) {
+        app->recording_macro = false;
+        SetWindowTextW(kc_t4(app, IDC_MAC_RECORD), L"Record Keys");
+        kc_gui_set_status(app, L"Reached 200-event macro limit; recording stopped.");
+        kc_gui_macros_sync(app);
+        return true;
+    }
+    kc_t4_populate_steps(app, (int)m->event_count - 1);
+    EnableWindow(kc_t4(app, IDC_MAC_WRITE_DEV), app->dev.online && m->event_count > 0U);
+    return true;
+}
+
+void kc_gui_macros_on_device_macro_loaded(kc_gui_app_t *app, const kc_m7_macro_t *macro) {
+    if (!app || !macro || macro->event_count == 0U) {
+        return;
+    }
+    if (app->library.count >= KC_M7_MAX_MACROS) {
+        MessageBoxW(app->hwnd, L"Macro library is full (32 macros max). Delete one first.",
+                    L"Library Full", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    uint8_t idx = app->library.count++;
+    app->library.macros[idx] = *macro;
+    app->selected_macro_idx = (int)idx;
+    kc_gui_save_library(&app->library);
+}
+
+bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl) {
+    (void)ctrl;
+    if (!app || app->suppressing_sync) {
+        return false;
+    }
+
+    if (id == IDC_MAC_LIST && code == LBN_SELCHANGE) {
+        kc_t4_read_footer_into_macro(app, kc_cur_macro(app));
+        int sel = (int)SendMessageW(kc_t4(app, IDC_MAC_LIST), LB_GETCURSEL, 0, 0);
+        if (sel >= 0 && sel < (int)app->library.count) {
+            app->selected_macro_idx = sel;
+            kc_gui_macros_sync(app);
+        }
+        return true;
+    }
+
+    if (id == IDC_MAC_NEW && code == BN_CLICKED) {
+        kc_t4_read_footer_into_macro(app, kc_cur_macro(app));
+        if (app->library.count >= KC_M7_MAX_MACROS) {
+            MessageBoxW(app->hwnd, L"Maximum 32 saved macros reached.", L"Limit Reached", MB_OK | MB_ICONWARNING);
+            return true;
+        }
+        kc_m7_macro_t *m = &app->library.macros[app->library.count];
+        memset(m, 0, sizeof(*m));
+        snprintf(m->name, sizeof(m->name), "Macro %u", (unsigned)app->library.count + 1U);
+        m->loop_count = 1U;
+        app->selected_macro_idx = (int)app->library.count;
+        app->library.count++;
+        kc_gui_save_library(&app->library);
+        kc_gui_macros_sync(app);
+        return true;
+    }
+
+    if (id == IDC_MAC_RENAME && code == BN_CLICKED) {
+        kc_m7_macro_t *m = kc_cur_macro(app);
+        if (!m) return true;
+        kc_t4_read_footer_into_macro(app, m);
+        wchar_t nw[KC_M7_MACRO_NAME_CAP] = L"";
+        GetWindowTextW(kc_t4(app, IDC_MAC_NAME_ED), nw, (int)KC_M7_MACRO_NAME_CAP);
+        if (nw[0] == L'\0') return true;
+        kc_gui_wide_to_utf8(nw, m->name, sizeof(m->name));
+        kc_gui_save_library(&app->library);
+        kc_gui_macros_sync(app);
+        return true;
+    }
+
+    if (id == IDC_MAC_DELETE && code == BN_CLICKED) {
+        int idx = app->selected_macro_idx;
+        if (idx < 0 || idx >= (int)app->library.count) return true;
+        for (int i = idx; i + 1 < (int)app->library.count; ++i) {
+            app->library.macros[i] = app->library.macros[i + 1];
+        }
+        app->library.count--;
+        if (app->selected_macro_idx >= (int)app->library.count) {
+            app->selected_macro_idx = (int)app->library.count - 1;
+        }
+        kc_gui_save_library(&app->library);
+        kc_gui_macros_sync(app);
+        return true;
+    }
+
+    if (id == IDC_MAC_IMP_BTN && code == BN_CLICKED) {
+        HWND cb = kc_t4(app, IDC_MAC_IMP_CB);
+        int sel = (int)SendMessageW(cb, CB_GETCURSEL, 0, 0);
+        if (sel >= 0) {
+            uint8_t hw = (uint8_t)SendMessageW(cb, CB_GETITEMDATA, (WPARAM)sel, 0);
+            kc_gui_job_t job;
+            memset(&job, 0, sizeof(job));
+            job.kind = KC_JOB_READ_MACRO;
+            job.u8_arg = hw;
+            kc_gui_enqueue_job(app, &job, L"Importing macro from mouse...");
+        }
+        return true;
+    }
+
+    if (id == IDC_MAC_ADD_KEY && code == BN_CLICKED) {
+        kc_m7_macro_t *m = kc_cur_macro(app);
+        if (!m) return true;
+        kc_t4_read_footer_into_macro(app, m);
+        HWND cbk = kc_t4(app, IDC_MAC_KEY_CB);
+        int sk = (int)SendMessageW(cbk, CB_GETCURSEL, 0, 0);
+        if (sk < 0) return true;
+        uint8_t hid = (uint8_t)SendMessageW(cbk, CB_GETITEMDATA, (WPARAM)sk, 0);
+        int act = (int)SendMessageW(kc_t4(app, IDC_MAC_KACT_CB), CB_GETCURSEL, 0, 0);
+        if (act == 0) {
+            kc_t4_append_event(m, KC_M7_MEV_KEY, true, hid);
+            kc_t4_append_event(m, KC_M7_MEV_KEY, false, hid);
+        } else {
+            kc_t4_append_event(m, KC_M7_MEV_KEY, (act == 1), hid);
+        }
+        kc_gui_macros_sync(app);
+        return true;
+    }
+
+    if (id == IDC_MAC_ADD_MOU && code == BN_CLICKED) {
+        kc_m7_macro_t *m = kc_cur_macro(app);
+        if (!m) return true;
+        kc_t4_read_footer_into_macro(app, m);
+        HWND cbm = kc_t4(app, IDC_MAC_MBTN_CB);
+        int sm = (int)SendMessageW(cbm, CB_GETCURSEL, 0, 0);
+        if (sm < 0) return true;
+        uint16_t val = (uint16_t)SendMessageW(cbm, CB_GETITEMDATA, (WPARAM)sm, 0);
+        if ((val & 0x100U) != 0U) {
+            kc_t4_append_event(m, KC_M7_MEV_MOUSE_SCROLL, true, (uint16_t)(val & 1U));
+        } else {
+            int act = (int)SendMessageW(kc_t4(app, IDC_MAC_MACT_CB), CB_GETCURSEL, 0, 0);
+            if (act == 0) {
+                kc_t4_append_event(m, KC_M7_MEV_MOUSE_BTN, true, val);
+                kc_t4_append_event(m, KC_M7_MEV_MOUSE_BTN, false, val);
+            } else {
+                kc_t4_append_event(m, KC_M7_MEV_MOUSE_BTN, (act == 1), val);
+            }
+        }
+        kc_gui_macros_sync(app);
+        return true;
+    }
+
+    if (id == IDC_MAC_ADD_DLY && code == BN_CLICKED) {
+        kc_m7_macro_t *m = kc_cur_macro(app);
+        if (!m) return true;
+        kc_t4_read_footer_into_macro(app, m);
+        wchar_t dbuf[16] = L"";
+        GetWindowTextW(kc_t4(app, IDC_MAC_DLY_ED), dbuf, 15);
+        long ms = wcstol(dbuf, NULL, 10);
+        if (ms < 1) ms = 10;
+        if (ms > 60000) ms = 60000;
+        kc_t4_append_event(m, KC_M7_MEV_DELAY, false, (uint16_t)ms);
+        kc_gui_macros_sync(app);
+        return true;
+    }
+
+    if (id == IDC_MAC_RECORD && code == BN_CLICKED) {
+        kc_m7_macro_t *m = kc_cur_macro(app);
+        if (!m) return true;
+        kc_t4_read_footer_into_macro(app, m);
+        app->recording_macro = !app->recording_macro;
+        app->last_rec_tick = 0ULL;
+        SetWindowTextW(kc_t4(app, IDC_MAC_RECORD), app->recording_macro ? L"Stop Recording" : L"Record Keys");
+        kc_gui_set_status(app, app->recording_macro
+                          ? L"Recording keyboard events (press Esc to stop)..."
+                          : L"Macro recording stopped.");
+        SetFocus(app->hwnd);
+        return true;
+    }
+
+    if ((id == IDC_MAC_UP || id == IDC_MAC_DOWN) && code == BN_CLICKED) {
+        kc_m7_macro_t *m = kc_cur_macro(app);
+        int row = kc_t4_selected_step(app);
+        if (!m || row < 0 || row >= (int)m->event_count) return true;
+        int target = (id == IDC_MAC_UP) ? (row - 1) : (row + 1);
+        if (target < 0 || target >= (int)m->event_count) return true;
+        kc_m7_macro_event_t tmp = m->events[row];
+        m->events[row] = m->events[target];
+        m->events[target] = tmp;
+        kc_t4_populate_steps(app, target);
+        return true;
+    }
+
+    if (id == IDC_MAC_DEL_STEP && code == BN_CLICKED) {
+        kc_m7_macro_t *m = kc_cur_macro(app);
+        int row = kc_t4_selected_step(app);
+        if (!m || row < 0 || row >= (int)m->event_count) return true;
+        kc_t4_read_footer_into_macro(app, m);
+        for (int i = row; i + 1 < (int)m->event_count; ++i) {
+            m->events[i] = m->events[i + 1];
+        }
+        m->event_count--;
+        int next_sel = (row < (int)m->event_count) ? row : ((int)m->event_count - 1);
+        kc_gui_macros_sync(app);
+        if (next_sel >= 0) {
+            app->suppressing_sync = true;
+            kc_t4_populate_steps(app, next_sel);
+            app->suppressing_sync = false;
+        }
+        return true;
+    }
+
+    if (id == IDC_MAC_CLR_STEP && code == BN_CLICKED) {
+        kc_m7_macro_t *m = kc_cur_macro(app);
+        if (!m) return true;
+        kc_t4_read_footer_into_macro(app, m);
+        m->event_count = 0U;
+        kc_gui_macros_sync(app);
+        return true;
+    }
+
+    if (id == IDC_MAC_LOOP_CB && code == CBN_SELCHANGE) {
+        int lm = (int)SendMessageW(kc_t4(app, IDC_MAC_LOOP_CB), CB_GETCURSEL, 0, 0);
+        EnableWindow(kc_t4(app, IDC_MAC_LCNT_ED), lm == 0);
+        kc_t4_read_footer_into_macro(app, kc_cur_macro(app));
+        return true;
+    }
+
+    if (id == IDC_MAC_DMODE_CB && code == CBN_SELCHANGE) {
+        int dm = (int)SendMessageW(kc_t4(app, IDC_MAC_DMODE_CB), CB_GETCURSEL, 0, 0);
+        EnableWindow(kc_t4(app, IDC_MAC_FDLY_ED), (dm == 1));
+        kc_t4_read_footer_into_macro(app, kc_cur_macro(app));
+        return true;
+    }
+
+    if ((id == IDC_MAC_LCNT_ED || id == IDC_MAC_FDLY_ED) && code == EN_KILLFOCUS) {
+        kc_t4_read_footer_into_macro(app, kc_cur_macro(app));
+        return true;
+    }
+
+    if (id == IDC_MAC_SAVE_LIB && code == BN_CLICKED) {
+        kc_m7_macro_t *m = kc_cur_macro(app);
+        if (m) {
+            kc_t4_read_footer_into_macro(app, m);
+        }
+        if (kc_gui_save_library(&app->library)) {
+            kc_gui_set_status(app, L"Macro library saved locally.");
+        }
+        return true;
+    }
+
+    if (id == IDC_MAC_WRITE_DEV && code == BN_CLICKED) {
+        kc_m7_macro_t *m = kc_cur_macro(app);
+        if (!m || m->event_count == 0U) {
+            MessageBoxW(app->hwnd, L"Add at least one action to the macro first.",
+                        L"Empty Macro", MB_OK | MB_ICONWARNING);
+            return true;
+        }
+        kc_t4_read_footer_into_macro(app, m);
+        kc_gui_save_library(&app->library);
+
+        HWND cbt = kc_t4(app, IDC_MAC_TGT_CB);
+        int st = (int)SendMessageW(cbt, CB_GETCURSEL, 0, 0);
+        uint8_t hw = (st >= 0) ? (uint8_t)SendMessageW(cbt, CB_GETITEMDATA, (WPARAM)st, 0) : 7U;
+        if (!kc_gui_confirm_left_click_change(app, hw, false)) {
+            return true;
+        }
+
+        kc_gui_job_t job;
+        memset(&job, 0, sizeof(job));
+        if (!kc_m7_prepare_macro_for_tx(m, &job.macro)) {
+            MessageBoxW(app->hwnd, L"Fixed interval macros require at least one key or mouse action.",
+                        L"Macro Has No Actions", MB_OK | MB_ICONWARNING);
+            return true;
+        }
+        job.kind = KC_JOB_WRITE_MACRO;
+        job.u8_arg = hw;
+        kc_gui_enqueue_job(app, &job, L"Writing macro to mouse button...");
+        return true;
+    }
+
+    return false;
+}

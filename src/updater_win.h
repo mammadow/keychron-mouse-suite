@@ -8,7 +8,9 @@
 #include <stdint.h>
 
 #define KC_UPDATE_MANIFEST_URL \
-    L"https://github.com/mammadow/keychron-battery-tray/releases/latest/download/keychron-battery-tray.json"
+    L"https://github.com/mammadow/keychron-mouse-suite/releases/latest/download/keychron-mouse-suite.json"
+#define KC_UPDATE_LEGACY_MANIFEST_URL \
+    L"https://github.com/mammadow/keychron-mouse-suite/releases/latest/download/keychron-battery-tray.json"
 
 typedef struct kc_update_check_result {
     bool ok;

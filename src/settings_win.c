@@ -5,9 +5,11 @@
 #include <stdio.h>
 #include <wchar.h>
 
-#define KC_SETTINGS_SUBKEY L"Software\\KeychronBatteryTray"
-#define KC_RUN_SUBKEY      L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-#define KC_RUN_VALUE       L"KeychronBatteryTray"
+#define KC_SETTINGS_SUBKEY        L"Software\\KeychronMouseSuite"
+#define KC_SETTINGS_LEGACY_SUBKEY L"Software\\KeychronBatteryTray"
+#define KC_RUN_SUBKEY             L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+#define KC_RUN_VALUE              L"KeychronMouseSuite"
+#define KC_RUN_LEGACY_VALUE       L"KeychronBatteryTray"
 
 static bool kc_reg_read_dword_at(const wchar_t *subkey, const wchar_t *name, DWORD *out) {
     DWORD val = 0;
@@ -20,8 +22,21 @@ static bool kc_reg_read_dword_at(const wchar_t *subkey, const wchar_t *name, DWO
     return false;
 }
 
-static bool kc_reg_read_dword(const wchar_t *name, DWORD *out) {
-    return kc_reg_read_dword_at(KC_SETTINGS_SUBKEY, name, out);
+static bool kc_reg_read_dword_fb(const wchar_t *primary,
+                                 const wchar_t *legacy,
+                                 const wchar_t *name,
+                                 DWORD *out,
+                                 bool *from_legacy) {
+    if (kc_reg_read_dword_at(primary, name, out)) {
+        return true;
+    }
+    if (legacy && kc_reg_read_dword_at(legacy, name, out)) {
+        if (from_legacy) {
+            *from_legacy = true;
+        }
+        return true;
+    }
+    return false;
 }
 
 static bool kc_reg_read_qword_at(const wchar_t *subkey, const wchar_t *name, uint64_t *out) {
@@ -30,6 +45,23 @@ static bool kc_reg_read_qword_at(const wchar_t *subkey, const wchar_t *name, uin
     if (RegGetValueW(HKEY_CURRENT_USER, subkey, name,
                      RRF_RT_REG_QWORD, NULL, &val, &sz) == ERROR_SUCCESS) {
         *out = val;
+        return true;
+    }
+    return false;
+}
+
+static bool kc_reg_read_qword_fb(const wchar_t *primary,
+                                 const wchar_t *legacy,
+                                 const wchar_t *name,
+                                 uint64_t *out,
+                                 bool *from_legacy) {
+    if (kc_reg_read_qword_at(primary, name, out)) {
+        return true;
+    }
+    if (legacy && kc_reg_read_qword_at(legacy, name, out)) {
+        if (from_legacy) {
+            *from_legacy = true;
+        }
         return true;
     }
     return false;
@@ -46,21 +78,25 @@ void kc_settings_load(kc_tray_settings_t *out) {
     out->target_interface = -1;
 
     DWORD val = 0;
-    if (kc_reg_read_dword(L"PollMinutes", &val)) {
+    bool migrated = false;
+    if (kc_reg_read_dword_fb(KC_SETTINGS_SUBKEY, KC_SETTINGS_LEGACY_SUBKEY, L"PollMinutes", &val, &migrated)) {
         out->poll_minutes = kc_clamp_poll_minutes(val);
     }
-    if (kc_reg_read_dword(L"LowAlertPct", &val)) {
+    if (kc_reg_read_dword_fb(KC_SETTINGS_SUBKEY, KC_SETTINGS_LEGACY_SUBKEY, L"LowAlertPct", &val, &migrated)) {
         out->low_alert_pct = kc_clamp_low_alert(val);
     }
-    if (kc_reg_read_dword(L"NotifyFull", &val)) {
+    if (kc_reg_read_dword_fb(KC_SETTINGS_SUBKEY, KC_SETTINGS_LEGACY_SUBKEY, L"NotifyFull", &val, &migrated)) {
         out->notify_full = (val != 0UL);
     }
-    if (kc_reg_read_dword(L"TargetPid", &val) && val <= 0xFFFFUL) {
+    if (kc_reg_read_dword_fb(KC_SETTINGS_SUBKEY, KC_SETTINGS_LEGACY_SUBKEY, L"TargetPid", &val, &migrated) && val <= 0xFFFFUL) {
         out->target_pid = (uint16_t)val;
     }
-    if (kc_reg_read_dword(L"TargetInterface", &val)) {
+    if (kc_reg_read_dword_fb(KC_SETTINGS_SUBKEY, KC_SETTINGS_LEGACY_SUBKEY, L"TargetInterface", &val, &migrated)) {
         int32_t iface = (int32_t)val;
         out->target_interface = (iface >= 0 && iface <= 255) ? iface : -1;
+    }
+    if (migrated) {
+        kc_settings_save(out);
     }
 }
 
@@ -88,18 +124,22 @@ void kc_settings_save(const kc_tray_settings_t *s) {
     RegCloseKey(key);
 }
 
-bool kc_autostart_is_enabled(void) {
+static bool kc_run_value_present(const wchar_t *name) {
     wchar_t buf[MAX_PATH + 64];
     DWORD size = sizeof(buf);
     LSTATUS st = RegGetValueW(
         HKEY_CURRENT_USER,
         KC_RUN_SUBKEY,
-        KC_RUN_VALUE,
+        name,
         RRF_RT_REG_SZ,
         NULL,
         buf,
         &size);
     return st == ERROR_SUCCESS && buf[0] != L'\0';
+}
+
+bool kc_autostart_is_enabled(void) {
+    return kc_run_value_present(KC_RUN_VALUE) || kc_run_value_present(KC_RUN_LEGACY_VALUE);
 }
 
 void kc_autostart_set(bool enable, uint16_t vid, uint16_t pid, int interface_num) {
@@ -111,6 +151,7 @@ void kc_autostart_set(bool enable, uint16_t vid, uint16_t pid, int interface_num
 
     if (!enable) {
         RegDeleteValueW(key, KC_RUN_VALUE);
+        RegDeleteValueW(key, KC_RUN_LEGACY_VALUE);
         RegCloseKey(key);
         return;
     }
@@ -134,37 +175,52 @@ void kc_autostart_set(bool enable, uint16_t vid, uint16_t pid, int interface_num
         }
         cmd[cap - 1U] = L'\0';
         DWORD bytes = (DWORD)((wcslen(cmd) + 1U) * sizeof(wchar_t));
-        RegSetValueExW(key, KC_RUN_VALUE, 0, REG_SZ, (const BYTE *)cmd, bytes);
+        if (RegSetValueExW(key, KC_RUN_VALUE, 0, REG_SZ, (const BYTE *)cmd, bytes) == ERROR_SUCCESS) {
+            RegDeleteValueW(key, KC_RUN_LEGACY_VALUE);
+        }
     }
     RegCloseKey(key);
 }
 
-void kc_protector_load_at(const wchar_t *subkey, kc_protector_persist_t *out, uint64_t now_unix) {
-    if (!subkey || !out) {
+void kc_protector_load_migrating(const wchar_t *primary_subkey,
+                                 const wchar_t *legacy_subkey,
+                                 kc_protector_persist_t *out,
+                                 uint64_t now_unix) {
+    if (!primary_subkey || !out) {
         return;
     }
     kc_protector_persist_init(out, now_unix);
 
     DWORD val = 0;
-    if (kc_reg_read_dword_at(subkey, L"ProtectorMode", &val)) {
+    bool migrated = false;
+    if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"ProtectorMode", &val, &migrated)) {
         out->mode = kc_clamp_protector_mode(val);
     }
-    if (kc_reg_read_dword_at(subkey, L"ProtectorLaptopGuard", &val)) {
+    if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"ProtectorLaptopGuard", &val, &migrated)) {
         out->laptop_guard = (val != 0UL);
     }
-    if (kc_reg_read_dword_at(subkey, L"ProtectorCalibrating", &val)) {
-        out->calibrating = (val != 0UL) && (out->mode != (uint8_t)KC_PROT_OFF);
+    if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"ProtectorCalibrating", &val, &migrated)) {
+        out->calibrating = (val != 0UL);
     }
-    if (kc_reg_read_dword_at(subkey, L"ProtectorCumChargedPct", &val)) {
+    out->calibrating = out->calibrating && (out->mode != (uint8_t)KC_PROT_OFF);
+
+    if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"ProtectorCumChargedPct", &val, &migrated)) {
         out->cum_charged_pct = (uint32_t)val;
     }
     uint64_t qv = 0ULL;
-    if (kc_reg_read_qword_at(subkey, L"ProtectorLastCalUnix", &qv)) {
+    if (kc_reg_read_qword_fb(primary_subkey, legacy_subkey, L"ProtectorLastCalUnix", &qv, &migrated)) {
         out->last_cal_unix = qv;
     }
-    if (kc_reg_read_qword_at(subkey, L"ProtectorSnoozeUntil", &qv)) {
+    if (kc_reg_read_qword_fb(primary_subkey, legacy_subkey, L"ProtectorSnoozeUntil", &qv, &migrated)) {
         out->cal_snooze_until = qv;
     }
+    if (migrated) {
+        kc_protector_save_at(primary_subkey, out);
+    }
+}
+
+void kc_protector_load_at(const wchar_t *subkey, kc_protector_persist_t *out, uint64_t now_unix) {
+    kc_protector_load_migrating(subkey, NULL, out, now_unix);
 }
 
 void kc_protector_save_at(const wchar_t *subkey, const kc_protector_persist_t *p) {
@@ -193,7 +249,7 @@ void kc_protector_save_at(const wchar_t *subkey, const kc_protector_persist_t *p
 }
 
 void kc_protector_load(kc_protector_persist_t *out, uint64_t now_unix) {
-    kc_protector_load_at(KC_SETTINGS_SUBKEY, out, now_unix);
+    kc_protector_load_migrating(KC_SETTINGS_SUBKEY, KC_SETTINGS_LEGACY_SUBKEY, out, now_unix);
 }
 
 void kc_protector_save(const kc_protector_persist_t *p) {

@@ -17,9 +17,15 @@ typedef struct kc_tray_settings {
 void kc_settings_load(kc_tray_settings_t *out);
 void kc_settings_save(const kc_tray_settings_t *s);
 
-/** Load/save Battery Protector & calibration counters under HKCU\Software\KeychronBatteryTray. */
+/** Load/save Battery Protector & calibration counters under HKCU\Software\KeychronMouseSuite (with fallback migration from KeychronBatteryTray). */
 void kc_protector_load(kc_protector_persist_t *out, uint64_t now_unix);
 void kc_protector_save(const kc_protector_persist_t *p);
+
+/** Load Battery Protector from primary_subkey, falling back per-value to legacy_subkey and migrating. */
+void kc_protector_load_migrating(const wchar_t *primary_subkey,
+                                 const wchar_t *legacy_subkey,
+                                 kc_protector_persist_t *out,
+                                 uint64_t now_unix);
 
 /** Testable subkey-parameterized variants of kc_protector_load / kc_protector_save. */
 void kc_protector_load_at(const wchar_t *subkey, kc_protector_persist_t *out, uint64_t now_unix);

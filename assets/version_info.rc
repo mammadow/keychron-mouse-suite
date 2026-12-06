@@ -19,7 +19,7 @@ BEGIN
             VALUE "FileVersion",      KC_FILE_VER_STR
             VALUE "InternalName",     KC_INTERNAL_NAME
             VALUE "OriginalFilename", KC_ORIG_FILENAME
-            VALUE "ProductName",      "Keychron Battery Tray"
+            VALUE "ProductName",      "Keychron Mouse Suite"
             VALUE "ProductVersion",   KC_VER_STR
         END
     END

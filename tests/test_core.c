@@ -1,6 +1,9 @@
+#include "aim_calib.h"
 #include "glyph_blit.h"
+#include "m7_protocol.h"
 #include "protocol.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -489,17 +492,17 @@ static void test_semver_and_manifest_parser(void) {
 
     const char *sample_json =
         "{\n"
-        "  \"version\": \"1.6.0\",\n"
+        "  \"version\": \"2.0.0\",\n"
         "  \"architecture\": {\n"
         "    \"64bit\": {\n"
-        "      \"url\": \"https://github.com/mammadow/keychron-battery-tray/releases/download/v1.6.0/keychron-battery-win64-v1.6.0.zip\",\n"
+        "      \"url\": \"https://github.com/mammadow/keychron-mouse-suite/releases/download/v2.0.0/keychron-mouse-suite-win64-v2.0.0.zip\",\n"
         "      \"hash\": \"6AF099449FC90802299A1A1DC1E9F35281B1C21E96CB9BFDD7CB7238BA738C83\"\n"
         "    }\n"
         "  },\n"
         "  \"autoupdate\": {\n"
         "    \"architecture\": {\n"
         "      \"64bit\": {\n"
-        "        \"url\": \"https://github.com/mammadow/keychron-battery-tray/releases/download/v$version/keychron-battery-win64-v$version.zip\",\n"
+        "        \"url\": \"https://github.com/mammadow/keychron-mouse-suite/releases/download/v$version/keychron-mouse-suite-win64-v$version.zip\",\n"
         "        \"hash\": { \"url\": \"$baseurl/SHA256SUMS.txt\" }\n"
         "      }\n"
         "    }\n"
@@ -507,24 +510,472 @@ static void test_semver_and_manifest_parser(void) {
         "}\n";
     kc_release_info_t rel;
     KC_CHECK(kc_parse_scoop_manifest(sample_json, strlen(sample_json), &rel));
-    KC_CHECK(rel.version.major == 1U && rel.version.minor == 6U && rel.version.patch == 0U);
-    KC_CHECK(strcmp(rel.version_str, "1.6.0") == 0);
+    KC_CHECK(rel.version.major == 2U && rel.version.minor == 0U && rel.version.patch == 0U);
+    KC_CHECK(strcmp(rel.version_str, "2.0.0") == 0);
     KC_CHECK(strcmp(rel.download_url,
-                    "https://github.com/mammadow/keychron-battery-tray/releases/download/v1.6.0/keychron-battery-win64-v1.6.0.zip") == 0);
+                    "https://github.com/mammadow/keychron-mouse-suite/releases/download/v2.0.0/keychron-mouse-suite-win64-v2.0.0.zip") == 0);
     KC_CHECK(strcmp(rel.sha256_hex,
                     "6af099449fc90802299a1a1dc1e9f35281b1c21e96cb9bfdd7cb7238ba738c83") == 0);
 
-    /* Reject untrusted download host or placeholder template URLs or non-64-hex hashes. */
+    /* Reject untrusted download host, legacy repo URLs, placeholder URLs, or non-64-hex hashes. */
     const char *evil_host =
         "{\"version\":\"9.9.9\",\"url\":\"https://evil.example/payload.zip\","
         "\"hash\":\"6af099449fc90802299a1a1dc1e9f35281b1c21e96cb9bfdd7cb7238ba738c83\"}";
     KC_CHECK(!kc_parse_scoop_manifest(evil_host, strlen(evil_host), &rel));
 
+    const char *legacy_repo =
+        "{\"version\":\"2.0.0\","
+        "\"url\":\"https://github.com/mammadow/keychron-battery-tray/releases/download/v2.0.0/keychron-battery-win64-v2.0.0.zip\","
+        "\"hash\":\"6af099449fc90802299a1a1dc1e9f35281b1c21e96cb9bfdd7cb7238ba738c83\"}";
+    KC_CHECK(!kc_parse_scoop_manifest(legacy_repo, strlen(legacy_repo), &rel));
+
     const char *bad_hash =
         "{\"version\":\"9.9.9\","
-        "\"url\":\"https://github.com/mammadow/keychron-battery-tray/releases/download/v9.9.9/a.zip\","
+        "\"url\":\"https://github.com/mammadow/keychron-mouse-suite/releases/download/v9.9.9/a.zip\","
         "\"hash\":\"REPLACE_WITH_RELEASE_ZIP_SHA256\"}";
     KC_CHECK(!kc_parse_scoop_manifest(bad_hash, strlen(bad_hash), &rel));
+}
+
+static void test_m7_live_golden_packets(void) {
+    /* Live M7 8K info_02 */
+    uint8_t p_info[64] = {0};
+    p_info[0] = 0xB6U; p_info[1] = 0x02U; p_info[2] = 0x04U; p_info[3] = 0x00U;
+    p_info[4] = 0x34U; p_info[5] = 0x34U; p_info[6] = 0x56U; p_info[7] = 0xD0U;
+    p_info[8] = 0x01U; p_info[9] = 0x01U; p_info[10] = 0x11U; p_info[11] = 0x04U;
+    kc_m7_device_info_t info;
+    KC_CHECK(kc_m7_parse_device_info_resp(p_info, sizeof(p_info), &info));
+    KC_CHECK(info.version == 4U && info.vid == 0x3434U && info.pid == 0xD056U && info.work_mode == 1U);
+
+    /* Live M7 8K fw_04: "1.0.1" */
+    uint8_t p_fw[64] = {0xB4U, 0x04U, 0x06U, '1', '.', '0', '.', '1', 0x00U};
+    char fw_s[24] = "";
+    KC_CHECK(kc_m7_parse_fw_version_resp(p_fw, sizeof(p_fw), fw_s, sizeof(fw_s)));
+    KC_CHECK(strcmp(fw_s, "1.0.1") == 0);
+
+    /* Live M7 8K base_06 */
+    uint8_t p_base[64] = {
+        0xb4, 0x06, 0x00, 0x32, 0x32, 0x02, 0x90, 0x01, 0x20, 0x03, 0x40, 0x06, 0x80, 0x0c, 0x88, 0x13,
+        0x13, 0x05, 0x00, 0x0a, 0x46, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb7, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03,
+        0x04, 0x05, 0x06, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    };
+    kc_m7_base_config_t base;
+    KC_CHECK(kc_m7_parse_base_config_resp(p_base, sizeof(p_base), &base));
+    KC_CHECK(base.profile_current == 0U && base.profile_count == 5U);
+    KC_CHECK(base.dpi.active_stage[1] == 2U && base.dpi.stage_count == 5U);
+    KC_CHECK(base.dpi.values[0] == 400U && base.dpi.values[2] == 1600U && base.dpi.values[4] == 5000U);
+    KC_CHECK(base.polling.active_stage[1] == 3U && base.polling.stage_count == 6U);
+    KC_CHECK(kc_m7_polling_hz_for_code(base.polling.stage_codes[3]) == 2000U);
+    KC_CHECK(base.sensor.lod == KC_M7_LOD_0_7_MM && base.sensor.motion_sync && !base.sensor.ripple);
+    KC_CHECK(base.debounce_ms == 0U && base.sleep_minutes == 10U && base.battery_pct == 70U && !base.charging);
+
+    kc_m7_features_t feat;
+    kc_m7_resolve_features(&info, &base, &feat);
+    KC_CHECK(feat.debounce_support && feat.polling_gears_support && feat.profile_support && feat.fps20k_support);
+    KC_CHECK(!feat.dpi_separate_support && !feat.report_rate_separate_support);
+
+    /* Sleep fallback when 0x0A reports 0 */
+    uint8_t p_slp[64] = {0xB6U, 0x0AU, 0x00U, 0x00U};
+    uint8_t slp_m = 0U;
+    KC_CHECK(kc_m7_parse_sleep_resp(p_slp, sizeof(p_slp), base.sleep_minutes, &slp_m));
+    KC_CHECK(slp_m == 10U);
+    p_slp[3] = 45U;
+    KC_CHECK(kc_m7_parse_sleep_resp(p_slp, sizeof(p_slp), base.sleep_minutes, &slp_m));
+    KC_CHECK(slp_m == 45U);
+
+    /* Pair keys live response */
+    uint8_t p_pair[64] = {0xB6U, 0x0BU, 0x00U, 0x09U, 0x03U};
+    kc_m7_pair_keys_t pk;
+    KC_CHECK(kc_m7_parse_pair_keys_resp(p_pair, sizeof(p_pair), &pk));
+    KC_CHECK(pk.supported && pk.mask == 0x09U && pk.hold_sec == 3U);
+
+    /* Key 7 macro + Triple Left Click decode */
+    uint8_t p_k7[64] = {0xB4U, 0x62U, 0x07U, 0x00U, 0x04U};
+    kc_m7_key_binding_t kb;
+    KC_CHECK(kc_m7_parse_key_resp(p_k7, sizeof(p_k7), &kb));
+    KC_CHECK(kb.button_index == 7U && kb.fun_type == KC_M7_FUN_MACRO);
+
+    uint8_t macro_body[30] = {
+        0x01, 0x01, 0x00, 0x00, 0x00, 0x06,
+        0x00, 0x88, 0x01, 0x00, 0x00, 0x08, 0x01, 0x00,
+        0x00, 0x88, 0x01, 0x00, 0x00, 0x08, 0x01, 0x00,
+        0x00, 0x88, 0x01, 0x00, 0x00, 0x08, 0x01, 0x00
+    };
+    kc_m7_macro_t mac;
+    memset(&mac, 0, sizeof(mac));
+    KC_CHECK(kc_m7_decode_macro_body(macro_body, sizeof(macro_body), &mac));
+    KC_CHECK(mac.event_count == 6U && mac.loop_count == 1U && mac.loop_mode == 0U);
+    KC_CHECK(mac.events[0].kind == KC_M7_MEV_MOUSE_BTN && mac.events[0].press && mac.events[0].value == 1U);
+    KC_CHECK(mac.events[1].kind == KC_M7_MEV_MOUSE_BTN && !mac.events[1].press && mac.events[1].value == 1U);
+}
+
+static void test_m7_encoders_sorting_and_ack(void) {
+    uint8_t ack[64] = {0xB6U, 0xE4U, 0x00U, 0x42U};
+    uint8_t st = 99U, cmd = 0U;
+    KC_CHECK(kc_m7_parse_ack(ack, sizeof(ack), &st, &cmd) && st == 0U && cmd == 0x42U);
+    ack[2] = 0x07U;
+    KC_CHECK(kc_m7_parse_ack(ack, sizeof(ack), &st, &cmd) && st == 7U && cmd == 0x42U);
+
+    /* DPI sorting preserves selected stage */
+    kc_m7_dpi_config_t dpi;
+    memset(&dpi, 0, sizeof(dpi));
+    dpi.stage_count = 3U;
+    dpi.active_stage[1] = 0U; /* selected stage has 2400 -> should sort to index 2 */
+    dpi.values[0] = 2400U;
+    dpi.values[1] = 800U;
+    dpi.values[2] = 1600U;
+    kc_m7_sort_dpi_stages(&dpi, 1U);
+    KC_CHECK(dpi.values[0] == 800U && dpi.values[1] == 1600U && dpi.values[2] == 2400U);
+    KC_CHECK(dpi.active_stage[1] == 2U);
+
+    uint8_t buf[64];
+    KC_CHECK(kc_m7_build_dpi_set_req(buf, sizeof(buf), &dpi, 1U) == 64U);
+    KC_CHECK(buf[0] == 0xB5U && buf[1] == 0x40U && buf[2] == 2U && buf[15] == 3U);
+
+    /* Polling sorting preserves selected stage */
+    kc_m7_polling_config_t poll;
+    memset(&poll, 0, sizeof(poll));
+    poll.stage_count = 3U;
+    poll.active_stage[0] = 0U; /* 8000 Hz (code 5) -> sorts to index 2 */
+    poll.stage_codes[0] = 5U;
+    poll.stage_codes[1] = 0U; /* 125 Hz */
+    poll.stage_codes[2] = 2U; /* 1000 Hz */
+    kc_m7_sort_polling_stages(&poll, 0U, false);
+    KC_CHECK(poll.stage_codes[0] == 0U && poll.stage_codes[1] == 2U && poll.stage_codes[2] == 5U);
+    KC_CHECK(poll.active_stage[0] == 2U);
+
+    /* Sensor polarity verification */
+    kc_m7_sensor_config_t sen;
+    memset(&sen, 0, sizeof(sen));
+    sen.lod = KC_M7_LOD_1_0_MM;
+    sen.motion_sync = true;
+    sen.ripple = false;
+    sen.angle_snap = true;
+    sen.scroll_reverse = true;
+    sen.fps20k = true;
+    KC_CHECK(kc_m7_build_sensor_set_req(buf, sizeof(buf), &sen) == 64U);
+    KC_CHECK(buf[0] == 0xB5U && buf[1] == 0x42U && buf[2] == 1U);
+    KC_CHECK(buf[3] == 2U && buf[4] == 1U && buf[5] == 1U); /* ripple OFF=2, angle ON=1, motion ON=1 */
+    KC_CHECK(buf[7] == 2U && buf[9] == 2U); /* scroll_reverse ON=2, fps20k ON=2 */
+
+    /* Button key round-trip (Keyboard Combo & Game Fire) */
+    kc_m7_key_binding_t kb;
+    memset(&kb, 0, sizeof(kb));
+    kb.button_index = 4U;
+    kb.fun_type = KC_M7_FUN_KEYBOARD;
+    kb.modifiers = 3U; /* Ctrl+Shift */
+    kb.kb_keys[0] = 6U; /* C */
+    KC_CHECK(kc_m7_build_key_set_req(buf, sizeof(buf), &kb) == 64U);
+    KC_CHECK(buf[0] == 0xB3U && buf[1] == 0x52U && buf[2] == 4U && buf[4] == 2U);
+    buf[0] = 0xB4U; buf[1] = 0x62U;
+    kc_m7_key_binding_t kb2;
+    KC_CHECK(kc_m7_parse_key_resp(buf, sizeof(buf), &kb2));
+    KC_CHECK(kb2.fun_type == KC_M7_FUN_KEYBOARD && kb2.modifiers == 3U && kb2.kb_keys[0] == 6U);
+    char label[64];
+    kc_m7_format_binding(&kb2, label, sizeof(label));
+    KC_CHECK(strcmp(label, "Ctrl+Shift+C") == 0);
+
+    /* Defensive normalization of modifier HID codes (224..231) passed in kb_keys */
+    kc_m7_key_binding_t kbm;
+    memset(&kbm, 0, sizeof(kbm));
+    kbm.button_index = 3U;
+    kbm.fun_type = KC_M7_FUN_KEYBOARD;
+    kbm.modifiers = 0x01U; /* LCtrl */
+    kbm.kb_keys[0] = 229U; /* RShift -> bit 0x20 */
+    kbm.kb_keys[1] = 104U; /* F13 -> compacts to kb_keys[0] */
+    KC_CHECK(kc_m7_build_key_set_req(buf, sizeof(buf), &kbm) == 64U);
+    KC_CHECK(buf[5] == 0x21U && buf[6] == 104U && buf[7] == 0U);
+}
+
+static void test_m7_macro_chunking_and_json_roundtrip(void) {
+    /* Short macro -> single 0xB3 0x54 packet */
+    kc_m7_macro_t mshort;
+    memset(&mshort, 0, sizeof(mshort));
+    snprintf(mshort.name, sizeof(mshort.name), "Triple");
+    mshort.loop_mode = KC_M7_MLOOP_COUNT;
+    mshort.loop_count = 1U;
+    mshort.event_count = 4U;
+    mshort.events[0] = (kc_m7_macro_event_t){KC_M7_MEV_KEY, true, 4U};
+    mshort.events[1] = (kc_m7_macro_event_t){KC_M7_MEV_DELAY, false, 25U};
+    mshort.events[2] = (kc_m7_macro_event_t){KC_M7_MEV_KEY, false, 4U};
+    mshort.events[3] = (kc_m7_macro_event_t){KC_M7_MEV_KEY, true, 224U}; /* LCtrl modifier */
+
+    uint8_t pkts[KC_M7_MAX_MACRO_CHUNKS][KEYCHRON_REPORT_SIZE];
+    KC_CHECK(kc_m7_build_macro_packets(7U, &mshort, pkts, KC_M7_MAX_MACRO_CHUNKS) == 1U);
+    KC_CHECK(pkts[0][0] == 0xB3U && pkts[0][1] == 0x54U && pkts[0][2] == 7U);
+
+    kc_m7_macro_t mshort_dec;
+    memset(&mshort_dec, 0, sizeof(mshort_dec));
+    KC_CHECK(kc_m7_decode_macro_body(&pkts[0][6], (size_t)(mshort.event_count * 4U + 6U), &mshort_dec));
+    KC_CHECK(mshort_dec.event_count == 4U && mshort_dec.events[1].kind == KC_M7_MEV_DELAY && mshort_dec.events[1].value == 25U);
+    KC_CHECK(mshort_dec.events[3].kind == KC_M7_MEV_KEY && mshort_dec.events[3].value == 224U);
+
+    /* Long macro -> 25 events = 111 raw bytes -> 2 chunked 0x71 packets (59 + 52) */
+    kc_m7_macro_t mlong;
+    memset(&mlong, 0, sizeof(mlong));
+    snprintf(mlong.name, sizeof(mlong.name), "LongCombo");
+    mlong.loop_mode = KC_M7_MLOOP_TOGGLE;
+    mlong.loop_count = 3U;
+    mlong.fixed_delay_ms = 120U;
+    mlong.event_count = 25U;
+    for (uint16_t i = 0U; i < 25U; ++i) {
+        mlong.events[i].kind = (i % 5U == 4U) ? KC_M7_MEV_DELAY : KC_M7_MEV_KEY;
+        mlong.events[i].press = (i % 2U == 0U);
+        mlong.events[i].value = (i % 5U == 4U) ? 50U : (uint16_t)(4U + (i % 10U));
+    }
+    size_t np = kc_m7_build_macro_packets(3U, &mlong, pkts, KC_M7_MAX_MACRO_CHUNKS);
+    KC_CHECK(np == 2U);
+    KC_CHECK(pkts[0][0] == 0xB3U && pkts[0][1] == 0x71U && (pkts[0][2] & 1U) == 1U && pkts[0][3] == 59U);
+    KC_CHECK(pkts[1][0] == 0xB3U && pkts[1][1] == 0x71U && (pkts[1][2] & 1U) == 0U && pkts[1][3] == 52U);
+
+    /* Reassemble chunk payloads starting after 5-byte 0x54 header */
+    uint8_t reasm[128];
+    memcpy(reasm, &pkts[0][4], 59U);
+    memcpy(reasm + 59U, &pkts[1][4], 52U);
+    kc_m7_macro_t mlong_dec;
+    memset(&mlong_dec, 0, sizeof(mlong_dec));
+    KC_CHECK(kc_m7_decode_macro_body(reasm + 5U, 106U, &mlong_dec));
+    KC_CHECK(mlong_dec.loop_mode == KC_M7_MLOOP_TOGGLE && mlong_dec.loop_count == 3U);
+    KC_CHECK(mlong_dec.fixed_delay_ms == 120U && mlong_dec.event_count == 25U);
+
+    /* Prepare macro for TX: fixed_delay_ms > 0 strips explicit Delay events, 0 keeps them */
+    kc_m7_macro_t mtx;
+    mshort.fixed_delay_ms = 0U;
+    KC_CHECK(kc_m7_prepare_macro_for_tx(&mshort, &mtx) && mtx.event_count == 4U);
+    mshort.fixed_delay_ms = 75U;
+    KC_CHECK(kc_m7_prepare_macro_for_tx(&mshort, &mtx) && mtx.event_count == 3U);
+    KC_CHECK(mtx.events[0].kind == KC_M7_MEV_KEY && mtx.events[1].kind == KC_M7_MEV_KEY &&
+             mtx.events[2].kind == KC_M7_MEV_KEY);
+    mshort.fixed_delay_ms = 0U;
+
+    kc_m7_macro_t monly_dly;
+    memset(&monly_dly, 0, sizeof(monly_dly));
+    monly_dly.fixed_delay_ms = 50U;
+    monly_dly.event_count = 1U;
+    monly_dly.events[0] = (kc_m7_macro_event_t){KC_M7_MEV_DELAY, false, 100U};
+    KC_CHECK(!kc_m7_prepare_macro_for_tx(&monly_dly, &mtx));
+
+    /* Profile JSON & Library JSON round-trip (including active_work_mode, all 6 poll stages, and separate wired/wireless) */
+    kc_m7_profile_snapshot_t snap, snap2;
+    kc_m7_profile_snapshot_init(&snap);
+    snap.base.profile_current = 2U;
+    snap.base.active_work_mode = 1U;
+    snap.base.dpi.active_stage[0] = 0U;
+    snap.base.dpi.active_stage[1] = 3U;
+    snap.base.polling.active_stage[0] = 0U;
+    snap.base.polling.active_stage[1] = 5U;
+    snap.base.polling.stage_codes[5] = 5U; /* 8000 Hz stage #6 must not be truncated */
+    snap.base.polling.has_separate = true;
+    snap.base.polling.wired_count = 6U;
+    snap.base.polling.wireless_count = 4U;
+    snap.base.polling.wired_active = 5U;
+    snap.base.polling.wireless_active = 2U;
+    snap.base.polling.wired_codes[5] = 5U;
+    snap.base.polling.wireless_codes[2] = 4U;
+    snap.base.dpi.values[0] = 1200U;
+    snap.base.sensor.scroll_reverse = true;
+    snap.base.sleep_minutes = 30U;
+    snap.keys[5].fun_type = KC_M7_FUN_MACRO;
+    snap.has_macro[5] = true;
+    snap.macros[5] = mshort;
+
+    char json[32768];
+    size_t jlen = 0U;
+    KC_CHECK(kc_m7_profile_to_json(&snap, json, sizeof(json), &jlen));
+    KC_CHECK(strstr(json, "\"dpi_active\":3") != NULL);
+    KC_CHECK(strstr(json, "\"poll_active\":5") != NULL);
+    KC_CHECK(strstr(json, "\"poll_has_separate\":1") != NULL);
+    KC_CHECK(kc_m7_profile_from_json(json, jlen, &snap2));
+    KC_CHECK(snap2.base.profile_current == 2U && snap2.base.dpi.values[0] == 1200U);
+    KC_CHECK(snap2.base.dpi.active_stage[1] == 3U && snap2.base.polling.active_stage[1] == 5U);
+    KC_CHECK(snap2.base.polling.stage_codes[5] == 5U);
+    KC_CHECK(snap2.base.polling.has_separate && snap2.base.polling.wireless_count == 4U);
+    KC_CHECK(snap2.base.polling.wired_codes[5] == 5U && snap2.base.polling.wireless_codes[2] == 4U);
+    KC_CHECK(snap2.base.sensor.scroll_reverse && snap2.base.sleep_minutes == 30U);
+    KC_CHECK(snap2.has_macro[5] && snap2.macros[5].event_count == 4U);
+
+    /* Legacy profile JSON without separate polling fields falls back cleanly without zeroing codes */
+    const char *legacy_prof =
+        "{\"format\":\"keychron-m7-8k-profile\",\"version\":1,\"poll_active\":5,"
+        "\"poll_stage_count\":6,\"poll_codes\":[0,6,1,2,3,5]}";
+    KC_CHECK(kc_m7_profile_from_json(legacy_prof, strlen(legacy_prof), &snap2));
+    KC_CHECK(snap2.base.polling.stage_codes[5] == 5U);
+    KC_CHECK(snap2.base.polling.wired_count == 6U && snap2.base.polling.wired_codes[5] == 5U);
+    KC_CHECK(snap2.base.polling.wireless_count == 6U && snap2.base.polling.wireless_codes[5] == 5U);
+
+    /* Button JSON missing required idx must be rejected instead of overwriting Left Click (btn 0) */
+    const char *bad_btn_json =
+        "{\"format\":\"keychron-m7-8k-profile\",\"version\":1,\"buttons\":[{\"fun\":7}]}";
+    KC_CHECK(!kc_m7_profile_from_json(bad_btn_json, strlen(bad_btn_json), &snap2));
+    KC_CHECK(!kc_m7_profile_from_json("{\"format\":\"wrong\"}", 18U, &snap2));
+
+    kc_m7_macro_library_t lib, lib2;
+    kc_m7_macro_library_init(&lib);
+    KC_CHECK(lib.left_click_lock);
+    lib.macros[0] = mshort;
+    lib.macros[0].loop_count = 500U;
+    lib.count = 1U;
+    KC_CHECK(kc_m7_library_to_json(&lib, json, sizeof(json), &jlen));
+    KC_CHECK(kc_m7_library_from_json(json, jlen, &lib2));
+    KC_CHECK(lib2.left_click_lock && lib2.count == 1U &&
+             lib2.macros[0].event_count == 4U && lib2.macros[0].loop_count == 500U);
+    lib.left_click_lock = false;
+    KC_CHECK(kc_m7_library_to_json(&lib, json, sizeof(json), &jlen));
+    KC_CHECK(kc_m7_library_from_json(json, jlen, &lib2));
+    KC_CHECK(!lib2.left_click_lock);
+    KC_CHECK(!kc_m7_library_from_json("{\"bad\":1}", 9U, &lib2));
+}
+
+static void test_aim_calib_and_rawaccel(void) {
+    /* 1. Rotation sign convention: natural horizontal swipe tilted -5.71 deg -> +5.71 deg RawAccel rotation flattens Y */
+    kc_ra_profile_fields_t rot_cfg = {1000.0, 1.0, 1.0, 1.0, 5.710593};
+    kc_aim_transform_t tf;
+    kc_aim_transform_init(&tf, &rot_cfg);
+    double ox = 0.0, oy = 0.0;
+    kc_aim_transform_apply(&tf, 100.0, -10.0, &ox, &oy);
+    KC_CHECK(ox >= 99.0 && ox <= 102.0);
+    KC_CHECK(fabs(oy) <= 1.0);
+
+    /* 2. Directional scaling + fractional carry accumulation over 100 steps */
+    kc_aim_params_t p;
+    kc_aim_params_init(&p);
+    p.rotation_deg = 0.0;
+    p.gain_right = 1.20;
+    p.gain_left = 0.90;
+    p.gain_down = 1.05;
+    p.gain_up = 0.85;
+
+    kc_ra_profile_fields_t id_cfg;
+    kc_aim_params_to_rawaccel(&p, 0U, false, &id_cfg);
+    KC_CHECK(fabs(id_cfg.output_dpi - 1000.0) < 1e-6);
+    KC_CHECK(fabs(id_cfg.yx_ratio - 1.0) < 1e-6 && fabs(id_cfg.lr_ratio - 1.0) < 1e-6 &&
+             fabs(id_cfg.ud_ratio - 1.0) < 1e-6 && fabs(id_cfg.rotation_deg) < 1e-6);
+
+    kc_ra_profile_fields_t ro_cfg;
+    p.rotation_deg = 6.0;
+    kc_aim_params_to_rawaccel(&p, 50U, true, &ro_cfg);
+    KC_CHECK(fabs(ro_cfg.rotation_deg - 3.0) < 1e-6);
+    KC_CHECK(fabs(ro_cfg.output_dpi - 1000.0) < 1e-6 && fabs(ro_cfg.lr_ratio - 1.0) < 1e-6);
+
+    kc_ra_profile_fields_t full_cfg;
+    p.rotation_deg = 0.0;
+    kc_aim_params_to_rawaccel(&p, 100U, false, &full_cfg);
+    kc_aim_transform_init(&tf, &full_cfg);
+    double sum_r = 0.0, sum_l = 0.0;
+    for (int i = 0; i < 100; ++i) {
+        kc_aim_transform_apply(&tf, 5.0, 0.0, &ox, &oy);
+        sum_r += ox;
+    }
+    kc_aim_transform_reset_carry(&tf);
+    for (int i = 0; i < 100; ++i) {
+        kc_aim_transform_apply(&tf, -5.0, 0.0, &ox, &oy);
+        sum_l += ox;
+    }
+    /* Horizontal ratio between L and R matches 0.90 / 1.20 = 0.75 cleanly */
+    KC_CHECK(fabs((fabs(sum_l) / sum_r) - (0.90 / 1.20)) < 0.01);
+
+    /* 3. Polar analyzer recovers known swipe tilt + directional overshoot/undershoot */
+    kc_aim_swipe_t swipes[6];
+    for (size_t i = 0U; i < 6U; ++i) {
+        swipes[i].dx = (i % 2U == 0U) ? 500.0 : -500.0;
+        swipes[i].dy = -52.55; /* atan2(-52.55, 500) = -6.0 deg */
+        swipes[i].angle_deg = -6.0;
+    }
+    kc_aim_flick_t flicks[KC_AIM_CALIB_TRIALS];
+    double angles[KC_AIM_CALIB_TRIALS];
+    kc_aim_generate_calib_angles(42U, angles);
+    for (size_t i = 0U; i < KC_AIM_CALIB_TRIALS; ++i) {
+        double a = angles[i];
+        flicks[i].target_angle_deg = a;
+        flicks[i].target_dist_px = 300.0;
+        /* Overshoot right (cos>0 -> ~1.18), undershoot left (cos<0 -> ~0.85) */
+        double c = cos(a * KC_AIM_PI / 180.0);
+        flicks[i].primary_ratio = (c >= 0.0) ? (1.0 + 0.18 * c) : (1.0 + 0.15 * c);
+        flicks[i].lateral_err_deg = 0.5;
+        flicks[i].total_time_ms = 280.0;
+        flicks[i].correction_time_ms = 90.0;
+        flicks[i].clicks_needed = (i % 4U == 0U) ? 2U : 1U;
+        flicks[i].peak_speed_cps = 4200.0;
+    }
+    kc_aim_analysis_t ana;
+    KC_CHECK(kc_aim_analyze(swipes, 6U, flicks, KC_AIM_CALIB_TRIALS, &ana));
+    KC_CHECK(ana.valid && ana.swipe_count == 6U && ana.flick_count == KC_AIM_CALIB_TRIALS);
+    KC_CHECK(fabs(ana.fitted.rotation_deg - 6.0) < 0.05);
+    KC_CHECK(ana.fitted.gain_right < 0.95 && ana.fitted.gain_left > 1.05);
+    KC_CHECK(fabs(ana.first_shot_acc_pct - 75.0) < 0.1);
+
+    /* 4. Blind A/B schedule balance and verdict rules */
+    kc_aim_ab_trial_spec_t sched[KC_AIM_AB_TRIALS];
+    kc_aim_generate_ab_schedule(777U, sched);
+    size_t cnt_b = 0U, cnt_c = 0U;
+    kc_aim_flick_t ab_res[KC_AIM_AB_TRIALS];
+    for (size_t i = 0U; i < KC_AIM_AB_TRIALS; ++i) {
+        ab_res[i].target_angle_deg = sched[i].angle_deg;
+        ab_res[i].target_dist_px = 300.0;
+        ab_res[i].clicks_needed = 1U;
+        if (sched[i].use_calibrated) {
+            cnt_c++;
+            ab_res[i].total_time_ms = 240.0;
+            ab_res[i].correction_time_ms = 55.0;
+            ab_res[i].primary_ratio = 1.02;
+        } else {
+            cnt_b++;
+            ab_res[i].total_time_ms = 275.0;
+            ab_res[i].correction_time_ms = 85.0;
+            ab_res[i].primary_ratio = 1.12;
+        }
+    }
+    KC_CHECK(cnt_b == 12U && cnt_c == 12U);
+    kc_aim_ab_summary_t ab_sum;
+    KC_CHECK(kc_aim_ab_summarize(sched, ab_res, KC_AIM_AB_TRIALS, &ab_sum));
+    KC_CHECK(ab_sum.valid && ab_sum.verdict == 1 && ab_sum.time_delta_ms < -30.0);
+
+    /* 5. RawAccel v1.7.0 JSON schema completeness */
+    kc_ra_device_entry_t dev = {"Keychron M7 8K", "HID\\VID_3434&PID_D028&MI_00"};
+    char ra_json[16384];
+    size_t ra_len = 0U;
+    KC_CHECK(kc_aim_rawaccel_to_json(&full_cfg, "Keychron M7 8K Calibrated", true, &dev, 1U,
+                                     ra_json, sizeof(ra_json), &ra_len));
+    KC_CHECK(strstr(ra_json, "\"version\": \"1.7.0\"") != NULL);
+    KC_CHECK(strstr(ra_json, "\"mode\": \"noaccel\"") != NULL);
+    KC_CHECK(strstr(ra_json, "\"data\": []") != NULL);
+    KC_CHECK(strstr(ra_json, "\"Output DPI\":") != NULL);
+    KC_CHECK(strstr(ra_json, "\"Y/X output DPI ratio (vertical sens multiplier)\":") != NULL);
+    KC_CHECK(strstr(ra_json, "\"L/R output DPI ratio (left sens multiplier)\":") != NULL);
+    KC_CHECK(strstr(ra_json, "\"U/D output DPI ratio (up sens multiplier)\":") != NULL);
+    KC_CHECK(strstr(ra_json, "\"Degrees of rotation\":") != NULL);
+    KC_CHECK(strstr(ra_json, "\"disable\": true") != NULL);
+    KC_CHECK(strstr(ra_json, "HID\\\\VID_3434&PID_D028&MI_00") != NULL);
+
+    /* 6. Persist JSON round-trip */
+    kc_aim_persist_t ap, ap2;
+    kc_aim_persist_init(&ap);
+    ap.analysis = ana;
+    ap.ab = ab_sum;
+    ap.strength_pct = 75U;
+    ap.rotation_only = true;
+    ap.m7_only = true;
+    snprintf(ap.writer_path, sizeof(ap.writer_path), "C:\\Program Files\\RawAccel\\writer.exe");
+    KC_CHECK(kc_aim_persist_to_json(&ap, ra_json, sizeof(ra_json), &ra_len));
+    KC_CHECK(kc_aim_persist_from_json(ra_json, ra_len, &ap2));
+    KC_CHECK(ap2.strength_pct == 75U && ap2.rotation_only && ap2.m7_only);
+    KC_CHECK(ap2.analysis.valid && fabs(ap2.analysis.fitted.rotation_deg - 6.0) < 0.05);
+    KC_CHECK(ap2.ab.valid && ap2.ab.verdict == 1);
+    KC_CHECK(strcmp(ap2.writer_path, "C:\\Program Files\\RawAccel\\writer.exe") == 0);
+
+    /* 7. Non-finite guards in A/B summary and RawAccel JSON formatting */
+    ab_res[0].total_time_ms = NAN;
+    ab_res[1].primary_ratio = INFINITY;
+    kc_aim_ab_summary_t ab_nan;
+    KC_CHECK(kc_aim_ab_summarize(sched, ab_res, KC_AIM_AB_TRIALS, &ab_nan));
+    KC_CHECK(ab_nan.valid && isfinite(ab_nan.base_time_ms) && isfinite(ab_nan.cal_time_ms));
+    KC_CHECK(ab_nan.baseline_count + ab_nan.calib_count == KC_AIM_AB_TRIALS - 2U);
+
+    kc_ra_profile_fields_t bad_cfg = {NAN, INFINITY, -5.0, NAN, INFINITY};
+    KC_CHECK(kc_aim_rawaccel_to_json(&bad_cfg, "BadTest", false, NULL, 0U,
+                                     ra_json, sizeof(ra_json), &ra_len));
+    KC_CHECK(strstr(ra_json, "nan") == NULL && strstr(ra_json, "inf") == NULL);
+    KC_CHECK(strstr(ra_json, "NaN") == NULL && strstr(ra_json, "Inf") == NULL);
 }
 
 int main(void) {
@@ -539,6 +990,10 @@ int main(void) {
     test_low_battery_hysteresis_and_charging();
     test_cli_parsers_and_json_escape();
     test_glyph_bbox_and_premul_blit();
+    test_m7_live_golden_packets();
+    test_m7_encoders_sorting_and_ack();
+    test_m7_macro_chunking_and_json_roundtrip();
+    test_aim_calib_and_rawaccel();
     printf("All keychron core tests passed.\n");
     return 0;
 }

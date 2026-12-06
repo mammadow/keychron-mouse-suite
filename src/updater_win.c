@@ -180,7 +180,11 @@ typedef struct kc_http_sink {
 static bool kc_http_fetch(const wchar_t *url,
                           kc_http_sink_t *sink,
                           HANDLE stop_event,
+                          DWORD *out_http_status,
                           wchar_t err[192]) {
+    if (out_http_status) {
+        *out_http_status = 0U;
+    }
     const kc_wh_api_t *wh = kc_get_wh_api();
     if (!wh) {
         kc_upd_set_err(err, L"Windows HTTP library (winhttp.dll) unavailable.");
@@ -202,13 +206,13 @@ static bool kc_http_fetch(const wchar_t *url,
         return false;
     }
 
-    HINTERNET h_sess = wh->open(L"KeychronBatteryTray/1.0",
+    HINTERNET h_sess = wh->open(L"KeychronMouseSuite/2.0",
                                 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                 WINHTTP_NO_PROXY_NAME,
                                 WINHTTP_NO_PROXY_BYPASS,
                                 0U);
     if (!h_sess) {
-        h_sess = wh->open(L"KeychronBatteryTray/1.0",
+        h_sess = wh->open(L"KeychronMouseSuite/2.0",
                           WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                           WINHTTP_NO_PROXY_NAME,
                           WINHTTP_NO_PROXY_BYPASS,
@@ -250,13 +254,20 @@ static bool kc_http_fetch(const wchar_t *url,
 
     DWORD status_code = 0U;
     DWORD sc_sz = sizeof(status_code);
-    if (!wh->query_headers(h_req,
-                           WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                           WINHTTP_HEADER_NAME_BY_INDEX,
-                           &status_code, &sc_sz, WINHTTP_NO_HEADER_INDEX) ||
-        status_code < 200U || status_code >= 300U) {
-        _snwprintf(err, 192, L"GitHub returned HTTP %lu.", (unsigned long)status_code);
-        err[191] = L'\0';
+    BOOL got_status = wh->query_headers(h_req,
+                                        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                        WINHTTP_HEADER_NAME_BY_INDEX,
+                                        &status_code, &sc_sz, WINHTTP_NO_HEADER_INDEX);
+    if (got_status && out_http_status) {
+        *out_http_status = status_code;
+    }
+    if (!got_status || status_code < 200U || status_code >= 300U) {
+        if (got_status && status_code == 404U) {
+            kc_upd_set_err(err, L"No published release manifest found on GitHub yet (HTTP 404).");
+        } else {
+            _snwprintf(err, 192, L"GitHub returned HTTP %lu.", (unsigned long)status_code);
+            err[191] = L'\0';
+        }
         goto cleanup;
     }
 
@@ -386,6 +397,45 @@ bool kc_updater_sha256_file(const wchar_t *path, char out_hex[65]) {
     return ok;
 }
 
+static bool kc_fetch_manifest_with_retry(const wchar_t *url,
+                                         kc_http_sink_t *sink,
+                                         HANDLE stop_event,
+                                         DWORD *out_status,
+                                         wchar_t err[192]) {
+    DWORD last_status = 0U;
+    for (uint32_t attempt = 0U; attempt < 3U; ++attempt) {
+        sink->mem_len = 0U;
+        if (sink->mem_buf) {
+            sink->mem_buf[0] = '\0';
+        }
+        if (err) {
+            err[0] = L'\0';
+        }
+        DWORD status = 0U;
+        if (kc_http_fetch(url, sink, stop_event, &status, err)) {
+            if (out_status) *out_status = status;
+            return true;
+        }
+        last_status = status;
+        /* Do not retry deterministic 4xx client errors (e.g. HTTP 404). */
+        if ((status >= 400U && status < 500U) ||
+            kc_upd_cancelled(stop_event) ||
+            attempt + 1U >= 3U) {
+            break;
+        }
+        if (stop_event) {
+            if (WaitForSingleObject(stop_event, 400U) == WAIT_OBJECT_0) {
+                kc_upd_set_err(err, L"Cancelled.");
+                break;
+            }
+        } else {
+            Sleep(400U);
+        }
+    }
+    if (out_status) *out_status = last_status;
+    return false;
+}
+
 kc_update_check_result_t kc_updater_check_latest(const char *current_ver_str, HANDLE stop_event) {
     kc_update_check_result_t res;
     memset(&res, 0, sizeof(res));
@@ -409,25 +459,16 @@ kc_update_check_result_t kc_updater_check_latest(const char *current_ver_str, HA
     sink.file = INVALID_HANDLE_VALUE;
     sink.max_bytes = KC_UPD_MAX_MANIFEST_BYTES;
 
-    bool ok_fetch = false;
-    for (uint32_t attempt = 0U; attempt < 3U; ++attempt) {
-        sink.mem_len = 0U;
-        json[0] = '\0';
-        res.error[0] = L'\0';
-        if (kc_http_fetch(KC_UPDATE_MANIFEST_URL, &sink, stop_event, res.error)) {
+    DWORD http_status = 0U;
+    bool ok_fetch = kc_fetch_manifest_with_retry(KC_UPDATE_MANIFEST_URL, &sink, stop_event,
+                                                 &http_status, res.error);
+    if (!ok_fetch && http_status == 404U && !kc_upd_cancelled(stop_event)) {
+        wchar_t legacy_err[192] = L"";
+        DWORD legacy_status = 0U;
+        if (kc_fetch_manifest_with_retry(KC_UPDATE_LEGACY_MANIFEST_URL, &sink, stop_event,
+                                         &legacy_status, legacy_err)) {
             ok_fetch = true;
-            break;
-        }
-        if (kc_upd_cancelled(stop_event) || attempt + 1U >= 3U) {
-            break;
-        }
-        if (stop_event) {
-            if (WaitForSingleObject(stop_event, 400U) == WAIT_OBJECT_0) {
-                kc_upd_set_err(res.error, L"Cancelled.");
-                break;
-            }
-        } else {
-            Sleep(400U);
+            res.error[0] = L'\0';
         }
     }
     if (!ok_fetch) {
@@ -661,15 +702,18 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
         sink.hash_h = hash_h;
         sink.max_bytes = KC_UPD_MAX_ZIP_BYTES;
 
+        DWORD http_status = 0U;
         res.error[0] = L'\0';
-        fetched = kc_http_fetch(url_w, &sink, stop_event, res.error);
+        fetched = kc_http_fetch(url_w, &sink, stop_event, &http_status, res.error);
         if (fetched) {
             hashed = BCRYPT_SUCCESS(bc->finish_hash(hash_h, digest, (ULONG)sizeof(digest), 0U));
             bc->destroy_hash(hash_h);
             break;
         }
         bc->destroy_hash(hash_h);
-        if (kc_upd_cancelled(stop_event) || attempt + 1U >= 3U) {
+        if ((http_status >= 400U && http_status < 500U) ||
+            kc_upd_cancelled(stop_event) ||
+            attempt + 1U >= 3U) {
             break;
         }
         if (stop_event) {
@@ -719,12 +763,18 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
     wchar_t stage_tray[MAX_PATH];
     wchar_t stage_cli[MAX_PATH];
     wchar_t target_cli[MAX_PATH];
+    wchar_t stage_gui[MAX_PATH];
+    wchar_t target_gui[MAX_PATH];
     _snwprintf(stage_tray, MAX_PATH, L"%ls\\keychron-battery-tray.exe", stage_dir);
     stage_tray[MAX_PATH - 1] = L'\0';
     _snwprintf(stage_cli, MAX_PATH, L"%ls\\keychron-battery.exe", stage_dir);
     stage_cli[MAX_PATH - 1] = L'\0';
     _snwprintf(target_cli, MAX_PATH, L"%ls\\keychron-battery.exe", install_dir);
     target_cli[MAX_PATH - 1] = L'\0';
+    _snwprintf(stage_gui, MAX_PATH, L"%ls\\keychron-mouse-gui.exe", stage_dir);
+    stage_gui[MAX_PATH - 1] = L'\0';
+    _snwprintf(target_gui, MAX_PATH, L"%ls\\keychron-mouse-gui.exe", install_dir);
+    target_gui[MAX_PATH - 1] = L'\0';
 
     if (!kc_file_exists_nonempty(stage_tray)) {
         kc_updater_cleanup_dir(res.work_dir);
@@ -739,18 +789,22 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
     char b_tg_tray[MAX_PATH * 4];
     char b_st_cli[MAX_PATH * 4];
     char b_tg_cli[MAX_PATH * 4];
+    char b_st_gui[MAX_PATH * 4];
+    char b_tg_gui[MAX_PATH * 4];
     char b_work[MAX_PATH * 4];
     if (!kc_escape_bat_percent(stage_tray, b_st_tray, sizeof(b_st_tray)) ||
         !kc_escape_bat_percent(cur_exe, b_tg_tray, sizeof(b_tg_tray)) ||
         !kc_escape_bat_percent(stage_cli, b_st_cli, sizeof(b_st_cli)) ||
         !kc_escape_bat_percent(target_cli, b_tg_cli, sizeof(b_tg_cli)) ||
+        !kc_escape_bat_percent(stage_gui, b_st_gui, sizeof(b_st_gui)) ||
+        !kc_escape_bat_percent(target_gui, b_tg_gui, sizeof(b_tg_gui)) ||
         !kc_escape_bat_percent(res.work_dir, b_work, sizeof(b_work))) {
         kc_updater_cleanup_dir(res.work_dir);
         kc_upd_set_err(res.error, L"Path encoding overflow.");
         return res;
     }
 
-    char script_body[MAX_PATH * 24];
+    char script_body[MAX_PATH * 28];
     int slen_b = snprintf(script_body, sizeof(script_body),
                           "@echo off\r\n"
                           "chcp 65001 >nul\r\n"
@@ -764,12 +818,14 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
                           "exit /b 1\r\n"
                           ":done_tray\r\n"
                           "if exist \"%s\" copy /Y \"%s\" \"%s\" >nul 2>&1\r\n"
+                          "if exist \"%s\" copy /Y \"%s\" \"%s\" >nul 2>&1\r\n"
                           "start \"\" \"%s\"\r\n"
                           "ping -n 2 127.0.0.1 >nul\r\n"
                           "rd /s /q \"%s\" >nul 2>&1\r\n"
                           "exit /b 0\r\n",
                           b_st_tray, b_tg_tray, b_work,
                           b_st_cli, b_st_cli, b_tg_cli,
+                          b_st_gui, b_st_gui, b_tg_gui,
                           b_tg_tray, b_work);
     if (slen_b <= 0 || (size_t)slen_b >= sizeof(script_body)) {
         kc_updater_cleanup_dir(res.work_dir);

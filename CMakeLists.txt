@@ -1,12 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_battery VERSION 1.6.2 LANGUAGES C)
+project(keychron_mouse_suite VERSION 2.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
 if(NOT WIN32)
-    message(FATAL_ERROR "keychron_battery targets Windows (Win32/HID APIs)")
+    message(FATAL_ERROR "keychron_mouse_suite targets Windows (Win32/HID APIs)")
 endif()
 
 add_compile_definitions(
@@ -28,6 +28,7 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR}/generated)
 set_source_files_properties(
     assets/tray.rc
     assets/cli.rc
+    assets/gui.rc
     PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h
 )
 
@@ -51,13 +52,20 @@ endif()
 
 add_library(keychron_pure STATIC
     src/protocol.c
+    src/m7_protocol.c
     src/glyph_blit.c
+    src/aim_calib.c
 )
 target_include_directories(keychron_pure PUBLIC src)
 target_compile_options(keychron_pure PRIVATE ${KC_WARN_FLAGS} ${KC_OPT_FLAGS})
+if(NOT MSVC)
+    target_link_libraries(keychron_pure PUBLIC m)
+endif()
 
 add_library(keychron_win STATIC
     src/hid_win.c
+    src/m7_hid_win.c
+    src/aim_rawaccel_win.c
     src/icon_render.c
     src/settings_win.c
     src/updater_win.c
@@ -90,7 +98,25 @@ else()
 endif()
 target_link_libraries(keychron-battery PRIVATE keychron_win hid)
 
-install(TARGETS keychron-battery-tray keychron-battery RUNTIME DESTINATION bin)
+add_executable(keychron-mouse-gui WIN32
+    src/gui_main.c
+    src/gui_theme.c
+    src/gui_tab_perf.c
+    src/gui_tab_keys.c
+    src/gui_tab_macros.c
+    src/gui_tab_aim.c
+    src/gui_storage_win.c
+    assets/gui.rc
+)
+target_compile_options(keychron-mouse-gui PRIVATE ${KC_WARN_FLAGS} ${KC_OPT_FLAGS})
+if(MSVC)
+    target_link_options(keychron-mouse-gui PRIVATE /MANIFEST:NO /ENTRY:wWinMainCRTStartup)
+else()
+    target_link_options(keychron-mouse-gui PRIVATE -municode -mwindows ${KC_LINK_OPT_FLAGS})
+endif()
+target_link_libraries(keychron-mouse-gui PRIVATE keychron_win comctl32 comdlg32 shell32 user32 gdi32 advapi32 hid)
+
+install(TARGETS keychron-battery-tray keychron-battery keychron-mouse-gui RUNTIME DESTINATION bin)
 
 enable_testing()
 add_executable(keychron_tests

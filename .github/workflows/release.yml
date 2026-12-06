@@ -44,24 +44,26 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
           Copy-Item build/keychron-battery-tray.exe dist/stage/
           Copy-Item build/keychron-battery.exe dist/stage/
+          Copy-Item build/keychron-mouse-gui.exe dist/stage/
           Copy-Item README.md dist/stage/
           Copy-Item LICENSE dist/stage/
-          $zip = "dist/keychron-battery-win64-$tag.zip"
+          $zip = "dist/keychron-mouse-suite-win64-$tag.zip"
           Compress-Archive -Path dist/stage/* -DestinationPath $zip -Force
           $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           $sums = @(
             "$zipHash  $(Split-Path $zip -Leaf)"
             "$( (Get-FileHash build/keychron-battery-tray.exe -Algorithm SHA256).Hash.ToLower() )  keychron-battery-tray.exe"
             "$( (Get-FileHash build/keychron-battery.exe -Algorithm SHA256).Hash.ToLower() )  keychron-battery.exe"
+            "$( (Get-FileHash build/keychron-mouse-gui.exe -Algorithm SHA256).Hash.ToLower() )  keychron-mouse-gui.exe"
           )
           $sums | Set-Content -Path dist/SHA256SUMS.txt -Encoding ASCII
 
-          $manifest = Get-Content -Raw packaging/scoop/keychron-battery-tray.json | ConvertFrom-Json
+          $manifest = Get-Content -Raw packaging/scoop/keychron-mouse-suite.json | ConvertFrom-Json
           $ver = $tag -replace '^v', ''
           $manifest.version = $ver
           $manifest.architecture.'64bit'.url = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$tag/$(Split-Path $zip -Leaf)"
           $manifest.architecture.'64bit'.hash = $zipHash
-          $scoopOut = Join-Path (Get-Location) 'dist/keychron-battery-tray.json'
+          $scoopOut = Join-Path (Get-Location) 'dist/keychron-mouse-suite.json'
           $jsonText = ($manifest | ConvertTo-Json -Depth 10) + "`n"
           [System.IO.File]::WriteAllText($scoopOut, $jsonText, [System.Text.UTF8Encoding]::new($false))
           $null = Get-Content -Raw $scoopOut | ConvertFrom-Json
@@ -74,8 +76,8 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           gh release create $tag `
-            "dist/keychron-battery-win64-$tag.zip" `
+            "dist/keychron-mouse-suite-win64-$tag.zip" `
             "dist/SHA256SUMS.txt" `
-            "dist/keychron-battery-tray.json" `
-            --title "Keychron Battery Tray $tag" `
+            "dist/keychron-mouse-suite.json" `
+            --title "Keychron Mouse Suite $tag" `
             --generate-notes

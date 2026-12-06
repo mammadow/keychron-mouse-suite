@@ -1,0 +1,132 @@
+#ifndef KEYCHRON_GUI_THEME_H
+#define KEYCHRON_GUI_THEME_H
+
+#include <windows.h>
+#include <commctrl.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+struct kc_gui_app;
+
+typedef enum kc_btn_role {
+    KC_BTN_SECONDARY = 0,
+    KC_BTN_PRIMARY,
+    KC_BTN_DANGER,
+    KC_BTN_HEADER,
+    KC_BTN_SUBTLE,
+    KC_BTN_NAV,
+    KC_BTN_THEME_TOGGLE
+} kc_btn_role_t;
+
+typedef struct kc_gui_card {
+    RECT rc;
+    wchar_t title[96];
+    wchar_t subtitle[64];
+} kc_gui_card_t;
+
+typedef struct kc_gui_theme {
+    bool dark;
+    bool manual_override;
+
+    COLORREF bg_canvas;
+    COLORREF bg_header;
+    COLORREF bg_nav;
+    COLORREF bg_card;
+    COLORREF bg_card_alt;
+    COLORREF bg_input;
+    COLORREF bg_readonly;
+
+    COLORREF bg_btn;
+    COLORREF bg_btn_hover;
+    COLORREF bg_btn_press;
+    COLORREF bg_btn_disabled;
+
+    COLORREF bg_hdr_btn;
+    COLORREF bg_hdr_btn_hover;
+    COLORREF bg_hdr_btn_press;
+
+    COLORREF border_card;
+    COLORREF border_ctrl;
+    COLORREF border_focus;
+
+    COLORREF accent;
+    COLORREF accent_hover;
+    COLORREF accent_press;
+    COLORREF accent_soft;
+
+    COLORREF danger_bg;
+    COLORREF danger_hover;
+    COLORREF danger_press;
+    COLORREF danger_border;
+    COLORREF danger_text;
+
+    COLORREF success;
+    COLORREF warning;
+    COLORREF info;
+
+    COLORREF text_primary;
+    COLORREF text_secondary;
+    COLORREF text_muted;
+    COLORREF text_on_accent;
+
+    COLORREF status_bg;
+    COLORREF status_border;
+
+    HBRUSH br_canvas;
+    HBRUSH br_card;
+    HBRUSH br_input;
+    HBRUSH br_readonly;
+    HBRUSH br_nav;
+    HBRUSH br_status;
+} kc_gui_theme_t;
+
+/** Read Windows AppsUseLightTheme registry flag (returns true when dark mode is active). */
+bool kc_theme_system_is_dark(void);
+
+/** Populate theme colors and recreate cached GDI brushes for dark or light mode. */
+void kc_theme_init(kc_gui_theme_t *th, bool dark);
+
+/** Destroy cached GDI brushes held by a theme struct. */
+void kc_theme_destroy(kc_gui_theme_t *th);
+
+/** Apply Windows 10/11 dark titlebar, rounded window corners, and header caption tint. */
+void kc_theme_apply_window_chrome(HWND hwnd, const kc_gui_theme_t *th);
+
+/** Lazy-load uxtheme SetWindowTheme for native scrollbar and dropdown dark styling. */
+void kc_theme_apply_native_scrollbars(HWND ctrl, bool dark, bool is_combo);
+
+/** Apply current theme across main window chrome, children, ListViews, and redraw. */
+void kc_theme_refresh_tree(struct kc_gui_app *app);
+
+/** Draw a flat rounded card with accent section marker, title, optional subtitle, and divider. */
+void kc_theme_draw_card(HDC hdc, const struct kc_gui_app *app, const kc_gui_card_t *card);
+
+/** Switch button to owner-draw and install hover-tracking subclass with role styling. */
+void kc_theme_attach_button(HWND btn, struct kc_gui_app *app, kc_btn_role_t role);
+
+/** Paint an owner-drawn button registered with kc_theme_attach_button. */
+bool kc_theme_draw_button(const struct kc_gui_app *app, const DRAWITEMSTRUCT *dis);
+
+/** Paint crisp dark/light checkbox or radio button while preserving native group/check state. */
+void kc_theme_attach_toggle(HWND ctrl, struct kc_gui_app *app);
+
+/** Paint crisp closed-face ComboBox while keeping native popup list behavior. */
+void kc_theme_attach_combo(HWND cb, struct kc_gui_app *app);
+
+/** Paint crisp 1px non-client border and margins on Edit or ListBox controls. */
+void kc_theme_attach_edit(HWND ed, struct kc_gui_app *app);
+
+/** Configure ListView dark/light colors, border, and custom header rendering. */
+void kc_theme_style_listview(HWND lv, struct kc_gui_app *app);
+
+/** Handle NM_CUSTOMDRAW for styled ListViews (subtle zebra striping and selection highlight). */
+bool kc_theme_handle_listview_customdraw(const struct kc_gui_app *app,
+                                         const NMLVCUSTOMDRAW *cd,
+                                         LRESULT *out_res);
+
+/** Handle NM_CUSTOMDRAW for styled Trackbars (orange progress track and round thumb). */
+bool kc_theme_handle_trackbar_customdraw(const struct kc_gui_app *app,
+                                         const NMCUSTOMDRAW *cd,
+                                         LRESULT *out_res);
+
+#endif /* KEYCHRON_GUI_THEME_H */

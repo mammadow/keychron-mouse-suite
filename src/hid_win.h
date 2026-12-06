@@ -104,4 +104,11 @@ const wchar_t *kc_hid_status_text_w(kc_hid_status_t status);
 const wchar_t *kc_hid_link_label_w(kc_hid_link_t link);
 const char *kc_hid_link_label_a(kc_hid_link_t link);
 
+/**
+ * Acquire/release the shared cross-process mutex protecting Keychron vendor
+ * HID (MI_04 / 0xFFC1) request/response traffic across tray, CLI, and GUI.
+ */
+HANDLE kc_hid_lock_vendor_bus(DWORD timeout_ms);
+void kc_hid_unlock_vendor_bus(HANDLE mtx);
+
 #endif /* KEYCHRON_HID_WIN_H */

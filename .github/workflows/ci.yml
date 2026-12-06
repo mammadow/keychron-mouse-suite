@@ -43,9 +43,10 @@ jobs:
         if: matrix.preset == 'release'
         uses: actions/upload-artifact@v7
         with:
-          name: keychron-battery-win64
+          name: keychron-mouse-suite-win64
           path: |
             build/keychron-battery-tray.exe
+            build/keychron-mouse-gui.exe
             build/keychron-battery.exe
           if-no-files-found: error
 

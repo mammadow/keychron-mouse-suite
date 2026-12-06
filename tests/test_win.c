@@ -1,9 +1,11 @@
+#include "aim_rawaccel_win.h"
 #include "icon_render.h"
 #include "glyph_blit.h"
 #include "hid_win.h"
 #include "settings_win.h"
 #include "updater_win.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -170,7 +172,7 @@ int main(void) {
     KC_CHECK(h80_cyan_dark != h25_yellow_dark);
 
     /* Verify Registry persistence round-trip for Battery Protector using an isolated key. */
-    const wchar_t *test_subkey = L"Software\\KeychronBatteryTray_TestProtector";
+    const wchar_t *test_subkey = L"Software\\KeychronMouseSuite_TestProtector";
     RegDeleteKeyW(HKEY_CURRENT_USER, test_subkey);
     kc_protector_persist_t saved = {
         .mode = (uint8_t)KC_PROT_BALANCED,
@@ -190,6 +192,40 @@ int main(void) {
     KC_CHECK(loaded.cum_charged_pct == 1420U);
     KC_CHECK(loaded.last_cal_unix == 1712345678ULL);
     KC_CHECK(loaded.cal_snooze_until == 1712950478ULL);
+
+    /* Verify partial-primary Registry migration from legacy subkey persists to primary key. */
+    const wchar_t *mig_new = L"Software\\KeychronMouseSuite_TestMigNew";
+    const wchar_t *mig_old = L"Software\\KeychronMouseSuite_TestMigOld";
+    RegDeleteKeyW(HKEY_CURRENT_USER, mig_new);
+    RegDeleteKeyW(HKEY_CURRENT_USER, mig_old);
+    kc_protector_save_at(mig_old, &saved);
+    {
+        HKEY hk = NULL;
+        DWORD poll_v = 15UL;
+        KC_CHECK(RegCreateKeyExW(HKEY_CURRENT_USER, mig_new, 0, NULL, 0,
+                                 KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS);
+        KC_CHECK(RegSetValueExW(hk, L"PollMinutes", 0, REG_DWORD,
+                                (const BYTE *)&poll_v, sizeof(poll_v)) == ERROR_SUCCESS);
+        RegCloseKey(hk);
+    }
+    kc_protector_persist_t mig_loaded;
+    kc_protector_load_migrating(mig_new, mig_old, &mig_loaded, 1713000000ULL);
+    KC_CHECK(mig_loaded.mode == KC_PROT_BALANCED);
+    KC_CHECK(!mig_loaded.laptop_guard);
+    KC_CHECK(mig_loaded.calibrating);
+    KC_CHECK(mig_loaded.cum_charged_pct == 1420U);
+    KC_CHECK(mig_loaded.last_cal_unix == 1712345678ULL);
+    KC_CHECK(mig_loaded.cal_snooze_until == 1712950478ULL);
+    RegDeleteKeyW(HKEY_CURRENT_USER, mig_old);
+    kc_protector_persist_t mig_loaded2;
+    kc_protector_load_at(mig_new, &mig_loaded2, 1713000000ULL);
+    RegDeleteKeyW(HKEY_CURRENT_USER, mig_new);
+    KC_CHECK(mig_loaded2.mode == KC_PROT_BALANCED);
+    KC_CHECK(!mig_loaded2.laptop_guard);
+    KC_CHECK(mig_loaded2.calibrating);
+    KC_CHECK(mig_loaded2.cum_charged_pct == 1420U);
+    KC_CHECK(mig_loaded2.last_cal_unix == 1712345678ULL);
+    KC_CHECK(mig_loaded2.cal_snooze_until == 1712950478ULL);
 
     /* Switch back to light taskbar and verify compact MRU eviction keeps cache bounded to 16. */
     KC_CHECK(kc_icon_cache_get(&cache, "10", 24, true, KC_TONE_NORMAL) != NULL);
@@ -225,6 +261,75 @@ int main(void) {
     KC_CHECK(kc_updater_sha256_file(tmp_file, sha));
     DeleteFileW(tmp_file);
     KC_CHECK(strcmp(sha, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+
+    /* Verify isolated %APPDATA% legacy fallback migration for Aim Lab config. */
+    {
+        wchar_t orig_appdata[MAX_PATH] = L"";
+        DWORD orig_n = GetEnvironmentVariableW(L"APPDATA", orig_appdata, MAX_PATH);
+        wchar_t sandbox[MAX_PATH];
+        _snwprintf(sandbox, MAX_PATH, L"%ls\\kc_appdata_test_%lu",
+                   tmp_dir, (unsigned long)GetCurrentProcessId());
+        sandbox[MAX_PATH - 1] = L'\0';
+        wchar_t leg_dir[MAX_PATH], new_dir[MAX_PATH], leg_file[MAX_PATH], new_file[MAX_PATH];
+        _snwprintf(leg_dir, MAX_PATH, L"%ls\\KeychronBatteryTray", sandbox);
+        _snwprintf(new_dir, MAX_PATH, L"%ls\\KeychronMouseSuite", sandbox);
+        _snwprintf(leg_file, MAX_PATH, L"%ls\\m7_aim_calib.json", leg_dir);
+        _snwprintf(new_file, MAX_PATH, L"%ls\\m7_aim_calib.json", new_dir);
+        leg_dir[MAX_PATH - 1] = L'\0';
+        new_dir[MAX_PATH - 1] = L'\0';
+        leg_file[MAX_PATH - 1] = L'\0';
+        new_file[MAX_PATH - 1] = L'\0';
+
+        DeleteFileW(leg_file);
+        DeleteFileW(new_file);
+        RemoveDirectoryW(leg_dir);
+        RemoveDirectoryW(new_dir);
+        RemoveDirectoryW(sandbox);
+
+        CreateDirectoryW(sandbox, NULL);
+        CreateDirectoryW(leg_dir, NULL);
+
+        kc_aim_persist_t ap_src;
+        kc_aim_persist_init(&ap_src);
+        ap_src.strength_pct = 82U;
+        ap_src.rotation_only = true;
+        ap_src.analysis.valid = true;
+        ap_src.analysis.fitted.rotation_deg = 4.25;
+        char ap_json[8192];
+        size_t ap_len = 0U;
+        bool wrote_leg = false;
+        if (kc_aim_persist_to_json(&ap_src, ap_json, sizeof(ap_json), &ap_len)) {
+            HANDLE hlf = CreateFileW(leg_file, GENERIC_WRITE, 0U, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (hlf != INVALID_HANDLE_VALUE) {
+                DWORD w_n = 0U;
+                wrote_leg = WriteFile(hlf, ap_json, (DWORD)ap_len, &w_n, NULL) && w_n == (DWORD)ap_len;
+                CloseHandle(hlf);
+            }
+        }
+
+        SetEnvironmentVariableW(L"APPDATA", sandbox);
+        kc_aim_persist_t ap_got;
+        bool loaded_ok = kc_aim_load_persist(&ap_got);
+        DWORD new_attr = GetFileAttributesW(new_file);
+
+        if (orig_n > 0U && orig_n < MAX_PATH) {
+            SetEnvironmentVariableW(L"APPDATA", orig_appdata);
+        } else {
+            SetEnvironmentVariableW(L"APPDATA", NULL);
+        }
+
+        DeleteFileW(leg_file);
+        DeleteFileW(new_file);
+        RemoveDirectoryW(leg_dir);
+        RemoveDirectoryW(new_dir);
+        RemoveDirectoryW(sandbox);
+
+        KC_CHECK(wrote_leg);
+        KC_CHECK(loaded_ok);
+        KC_CHECK(ap_got.strength_pct == 82U && ap_got.rotation_only);
+        KC_CHECK(ap_got.analysis.valid && fabs(ap_got.analysis.fitted.rotation_deg - 4.25) < 0.01);
+        KC_CHECK(new_attr != INVALID_FILE_ATTRIBUTES && (new_attr & FILE_ATTRIBUTE_DIRECTORY) == 0U);
+    }
 
     printf("All keychron Windows GDI icon tests passed (detected tray size=%d).\n", size);
     return 0;

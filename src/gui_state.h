@@ -1,0 +1,316 @@
+#ifndef KEYCHRON_GUI_STATE_H
+#define KEYCHRON_GUI_STATE_H
+
+#include "aim_rawaccel_win.h"
+#include "gui_storage_win.h"
+#include "gui_theme.h"
+#include "m7_hid_win.h"
+
+#include <windows.h>
+#include <commctrl.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define WM_APP_JOB_DONE   (WM_APP + 20)
+#define TIMER_HOTPLUG     10U
+#define KC_GUI_TAB_COUNT  5
+
+#define IDC_HDR_PROF_BASE 110 /* 110..114 */
+#define IDC_HDR_RENAME    115
+#define IDC_HDR_REFRESH   116
+#define IDC_HDR_IMPORT    117
+#define IDC_HDR_EXPORT    118
+#define IDC_HDR_THEME     119
+#define IDC_NAV_TAB_0     120 /* 120..124 */
+
+/* Tab 1: DPI & Polling */
+#define IDC_DPI_COUNT     200
+#define IDC_DPI_STAGE_0   201 /* 201..205 */
+#define IDC_DPI_SLIDER    206
+#define IDC_DPI_EDIT      207
+#define IDC_DPI_SUB       208
+#define IDC_DPI_ADD       209
+#define IDC_DPI_XY_CHK    210
+#define IDC_DPI_Y_SLIDER  211
+#define IDC_DPI_Y_EDIT    212
+#define IDC_DPI_APPLY     213
+#define IDC_DPI_RESET     214
+#define IDC_DPI_PRESET_0  215 /* 215..218 */
+
+#define IDC_POLL_COUNT    220
+#define IDC_POLL_STAGE_0  221 /* 221..226 */
+#define IDC_POLL_HZ_CB    227
+#define IDC_POLL_TAB_USB  228
+#define IDC_POLL_TAB_WL   229
+#define IDC_POLL_20K_CHK  230
+#define IDC_POLL_APPLY    231
+#define IDC_POLL_RESET    232
+
+/* Tab 2: Performance & Power */
+#define IDC_LOD_07        300
+#define IDC_LOD_10        301
+#define IDC_LOD_20        302
+#define IDC_CHK_MOTION    303
+#define IDC_CHK_ANGLE     304
+#define IDC_CHK_RIPPLE    305
+#define IDC_CHK_SCROLLREV 306
+#define IDC_SENSOR_APPLY  307
+#define IDC_CHK_LEFTLOCK  308
+#define IDC_WIN_MOUSE_BTN 309
+
+#define IDC_DEB_SLIDER    310
+#define IDC_DEB_EDIT      311
+#define IDC_DEB_APPLY     312
+#define IDC_DEB_KEY_0     313 /* 313..317 */
+#define IDC_DEB_KEY_APPLY 318
+
+#define IDC_SLEEP_SLIDER  320
+#define IDC_SLEEP_EDIT    321
+#define IDC_SLEEP_APPLY   322
+#define IDC_PAIR_CHK_0    323 /* 323..327 */
+#define IDC_PAIR_APPLY    328
+#define IDC_FACTORY_RESET 329
+
+/* Tab 3: Buttons */
+#define IDC_KEY_SCHEMATIC 400
+#define IDC_KEY_LIST      401
+#define IDC_KEY_CAT_CB    402
+#define IDC_KEY_OPT1_CB   403
+#define IDC_KEY_OPT2_CB   404
+#define IDC_KEY_MOD_0     405 /* 405..412 LCtrl/LShift/LAlt/LWin/RCtrl/RShift/RAlt/RWin */
+#define IDC_KEY_CAPTURE   413
+#define IDC_KEY_GAME_RATE 414
+#define IDC_KEY_GAME_CNT  415
+#define IDC_KEY_LBL1      416
+#define IDC_KEY_LBL2      417
+#define IDC_KEY_LBL3      418
+#define IDC_KEY_APPLY     419
+#define IDC_KEY_RESET_ALL 420
+#define IDC_KEY_LOAD_MAC  421
+#define IDC_KEY_EDIT_MAC  422
+#define IDC_KEY_CURRENT   423
+
+/* Tab 4: Macros */
+#define IDC_MAC_LIST      500
+#define IDC_MAC_NEW       501
+#define IDC_MAC_RENAME    502
+#define IDC_MAC_DELETE    503
+#define IDC_MAC_IMP_BTN   504
+#define IDC_MAC_NAME_ED   505
+#define IDC_MAC_IMP_CB    506
+
+#define IDC_MAC_STEPS     510
+#define IDC_MAC_KEY_CB    511
+#define IDC_MAC_KACT_CB   512
+#define IDC_MAC_ADD_KEY   513
+#define IDC_MAC_MBTN_CB   514
+#define IDC_MAC_MACT_CB   515
+#define IDC_MAC_ADD_MOU   516
+#define IDC_MAC_DLY_ED    517
+#define IDC_MAC_ADD_DLY   518
+#define IDC_MAC_RECORD    519
+#define IDC_MAC_UP        520
+#define IDC_MAC_DOWN      521
+#define IDC_MAC_DEL_STEP  522
+#define IDC_MAC_CLR_STEP  523
+
+#define IDC_MAC_LOOP_CB   525
+#define IDC_MAC_LCNT_ED   526
+#define IDC_MAC_DMODE_CB  527
+#define IDC_MAC_FDLY_ED   528
+#define IDC_MAC_TGT_CB    529
+#define IDC_MAC_SAVE_LIB  530
+#define IDC_MAC_WRITE_DEV 531
+
+/* Tab 5: Aim Lab (Calibration, Polar Bias Analyzer & RawAccel) */
+#define IDC_AIM_POLAR_CHART 600
+#define IDC_AIM_STATS_LBL   601
+#define IDC_AIM_START_CALIB 602
+#define IDC_AIM_START_AB    603
+#define IDC_AIM_CLEAR       604
+#define IDC_AIM_STRENGTH_SL 605
+#define IDC_AIM_STRENGTH_VAL 606
+#define IDC_AIM_ROT_ONLY    607
+#define IDC_AIM_M7_ONLY     608
+#define IDC_AIM_PARAMS_ED   609
+#define IDC_AIM_AB_LBL      610
+#define IDC_AIM_RA_STATUS   611
+#define IDC_AIM_RA_APPLY    612
+#define IDC_AIM_RA_EXPORT   613
+#define IDC_AIM_RA_RESET    614
+#define IDC_AIM_RA_BROWSE   615
+#define IDC_AIM_RA_GET      616
+
+typedef enum kc_job_kind {
+    KC_JOB_READ_ALL = 0,
+    KC_JOB_SWITCH_PROFILE,
+    KC_JOB_SET_DPI,
+    KC_JOB_SET_POLLING,
+    KC_JOB_SET_SENSOR,
+    KC_JOB_SET_DEBOUNCE,
+    KC_JOB_SET_PERKEY_DEB,
+    KC_JOB_SET_SLEEP,
+    KC_JOB_SET_PAIR_KEYS,
+    KC_JOB_SET_KEY,
+    KC_JOB_READ_MACRO,
+    KC_JOB_WRITE_MACRO,
+    KC_JOB_RESET,
+    KC_JOB_APPLY_SNAPSHOT
+} kc_job_kind_t;
+
+typedef struct kc_gui_job {
+    kc_job_kind_t kind;
+    uint8_t u8_arg;
+    uint8_t u8_arg2;
+    bool bool_arg;
+    kc_m7_dpi_config_t dpi;
+    kc_m7_polling_config_t poll;
+    kc_m7_sensor_config_t sensor;
+    uint8_t key_debounce[KC_M7_MAX_DEBOUNCE_KEYS];
+    kc_m7_key_binding_t binding;
+    kc_m7_macro_t macro;
+    kc_m7_profile_snapshot_t snap;
+    kc_m7_features_t features;
+    uint16_t fw_ver;
+} kc_gui_job_t;
+
+typedef struct kc_gui_job_result {
+    kc_job_kind_t kind;
+    kc_hid_status_t status;
+    uint8_t u8_arg;
+    bool has_state;
+    kc_m7_full_state_t state;
+    bool has_macro;
+    kc_m7_macro_t macro;
+    wchar_t message[192];
+} kc_gui_job_result_t;
+
+typedef struct kc_gui_app {
+    HINSTANCE hinst;
+    HWND hwnd;
+    HANDLE instance_mutex;
+    HDEVNOTIFY dev_notify;
+    UINT dpi;
+
+    HFONT font_ui;
+    HFONT font_small;
+    HFONT font_bold;
+    HFONT font_section;
+    HFONT font_title;
+    HFONT font_mono;
+    kc_gui_theme_t theme;
+
+    HWND nav_tabs[KC_GUI_TAB_COUNT];
+    HWND prof_btns[KC_M7_MAX_PROFILES];
+    HWND btn_rename;
+    HWND btn_refresh;
+    HWND btn_import;
+    HWND btn_export;
+    HWND btn_theme;
+    HWND tab_pages[KC_GUI_TAB_COUNT];
+    kc_gui_card_t page_cards[KC_GUI_TAB_COUNT][8];
+    int page_card_count[KC_GUI_TAB_COUNT];
+    int active_tab;
+    wchar_t status_text[256];
+
+    /* Worker thread & queue */
+    CRITICAL_SECTION q_lock;
+    HANDLE q_event;
+    HANDLE stop_event;
+    HANDLE worker_thread;
+    bool busy;
+    kc_gui_job_t pending_job;
+    bool has_pending_job;
+    kc_m7_hid_t hid;
+
+    /* Current mouse state + drafts */
+    kc_m7_full_state_t dev;
+    kc_m7_dpi_config_t dpi_draft;
+    kc_m7_polling_config_t poll_draft;
+    kc_m7_sensor_config_t sensor_draft;
+    uint8_t selected_dpi_stage;
+    uint8_t selected_poll_stage;
+    bool poll_wireless_tab;
+    bool suppressing_sync;
+
+    /* Tab 3 (Buttons) state */
+    int selected_btn_slot;
+    int hover_btn_slot;
+    bool capturing_key;
+    uint8_t captured_hid;
+    uint8_t captured_mod;
+
+    /* Tab 4 (Macros) state */
+    kc_m7_macro_library_t library;
+    int selected_macro_idx;
+    bool recording_macro;
+    ULONGLONG last_rec_tick;
+
+    /* Tab 5 (Aim Lab) state */
+    kc_aim_persist_t aim;
+    kc_ra_status_t ra_status;
+} kc_gui_app_t;
+
+static inline int kc_scale(const kc_gui_app_t *app, int px) {
+    UINT d = (app && app->dpi > 0U) ? app->dpi : 96U;
+    return MulDiv(px, (int)d, 96);
+}
+
+static inline UINT kc_gui_resolve_vk(WPARAM vk, LPARAM lparam) {
+    if (vk == VK_SHIFT) {
+        UINT sc = (UINT)((lparam >> 16) & 0xFFU);
+        UINT ex = MapVirtualKeyW(sc, MAPVK_VSC_TO_VK_EX);
+        return (ex == VK_RSHIFT) ? (UINT)VK_RSHIFT : (UINT)VK_LSHIFT;
+    }
+    if (vk == VK_CONTROL) {
+        return ((lparam & (1 << 24)) != 0) ? (UINT)VK_RCONTROL : (UINT)VK_LCONTROL;
+    }
+    if (vk == VK_MENU) {
+        return ((lparam & (1 << 24)) != 0) ? (UINT)VK_RMENU : (UINT)VK_LMENU;
+    }
+    return (UINT)vk;
+}
+
+bool kc_gui_confirm_left_click_change(const kc_gui_app_t *app, uint8_t hw_index, bool keeps_left_click);
+
+void kc_gui_set_status(kc_gui_app_t *app, const wchar_t *text);
+bool kc_gui_enqueue_job(kc_gui_app_t *app, const kc_gui_job_t *job, const wchar_t *status_msg);
+void kc_gui_sync_all_tabs(kc_gui_app_t *app);
+void kc_gui_switch_tab(kc_gui_app_t *app, int tab_idx);
+
+/* Tab 1 (index 0) and Tab 2 (index 1) */
+bool kc_gui_perf_create_pages(kc_gui_app_t *app);
+void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *page_rc);
+void kc_gui_perf_sync(kc_gui_app_t *app);
+bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
+bool kc_gui_perf_handle_scroll(kc_gui_app_t *app, HWND bar);
+bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
+
+/* Tab 3 (index 2): Buttons */
+bool kc_gui_keys_create_page(kc_gui_app_t *app);
+void kc_gui_keys_layout(kc_gui_app_t *app, const RECT *page_rc);
+void kc_gui_keys_sync(kc_gui_app_t *app);
+bool kc_gui_keys_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
+bool kc_gui_keys_handle_notify(kc_gui_app_t *app, const NMHDR *nm);
+bool kc_gui_keys_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
+bool kc_gui_keys_handle_keycapture(kc_gui_app_t *app, UINT vk, LPARAM lparam);
+
+/* Tab 4 (index 3): Macros */
+bool kc_gui_macros_create_page(kc_gui_app_t *app);
+void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *page_rc);
+void kc_gui_macros_sync(kc_gui_app_t *app);
+bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
+bool kc_gui_macros_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
+void kc_gui_macros_on_dpi_changed(kc_gui_app_t *app);
+bool kc_gui_macros_handle_record_key(kc_gui_app_t *app, UINT msg, WPARAM vk, LPARAM lparam);
+void kc_gui_macros_on_device_macro_loaded(kc_gui_app_t *app, const kc_m7_macro_t *macro);
+
+/* Tab 5 (index 4): Aim Lab */
+bool kc_gui_aim_create_page(kc_gui_app_t *app);
+void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *page_rc);
+void kc_gui_aim_sync(kc_gui_app_t *app);
+bool kc_gui_aim_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
+bool kc_gui_aim_handle_scroll(kc_gui_app_t *app, HWND bar, WORD sb_code);
+bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
+
+#endif /* KEYCHRON_GUI_STATE_H */

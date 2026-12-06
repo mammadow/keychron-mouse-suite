@@ -37,6 +37,7 @@
 #define IDM_COPY_DIAG         1006U
 #define IDM_STATUS_EST        1007U
 #define IDM_CHECK_UPDATES     1008U
+#define IDM_CONFIGURE_MOUSE   1009U
 
 #define KC_WIDE2(x)           L##x
 #define KC_WIDE(x)            KC_WIDE2(x)
@@ -570,10 +571,10 @@ static void kc_show_custom_balloon(kc_tray_app_t *app,
     nid.uID = TRAY_ICON_UID;
     nid.uCallbackMessage = WM_TRAY_CALLBACK;
     nid.hIcon = app->last_hicon;
-    wcsncpy(nid.szTip, app->last_tip[0] ? app->last_tip : L"Keychron Battery Tray", 127);
+    wcsncpy(nid.szTip, app->last_tip[0] ? app->last_tip : L"Keychron Mouse Suite", 127);
     nid.szTip[127] = L'\0';
     nid.dwInfoFlags = info_flags | NIIF_RESPECT_QUIET_TIME;
-    wcsncpy(nid.szInfoTitle, title ? title : L"Keychron Battery Tray", 63);
+    wcsncpy(nid.szInfoTitle, title ? title : L"Keychron Mouse Suite", 63);
     nid.szInfoTitle[63] = L'\0';
     wcsncpy(nid.szInfo, body ? body : L"", 255);
     nid.szInfo[255] = L'\0';
@@ -662,6 +663,54 @@ static void kc_start_update_check(kc_tray_app_t *app) {
         return;
     }
     app->update_thread = th;
+}
+
+static void kc_launch_mouse_gui(kc_tray_app_t *app) {
+    wchar_t exe_dir[MAX_PATH];
+    DWORD len = GetModuleFileNameW(NULL, exe_dir, MAX_PATH);
+    if (len == 0U || len >= MAX_PATH) {
+        kc_show_update_msgbox(app, app->hwnd,
+                              L"Could not locate tray executable directory.",
+                              L"Configure Mouse", MB_OK | MB_ICONERROR);
+        return;
+    }
+    wchar_t *slash = wcsrchr(exe_dir, L'\\');
+    if (!slash) {
+        return;
+    }
+    *slash = L'\0';
+
+    wchar_t gui_exe[MAX_PATH];
+    _snwprintf(gui_exe, MAX_PATH, L"%ls\\keychron-mouse-gui.exe", exe_dir);
+    gui_exe[MAX_PATH - 1U] = L'\0';
+
+    DWORD attrs = GetFileAttributesW(gui_exe);
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+        kc_show_update_msgbox(
+            app, app->hwnd,
+            L"Could not find keychron-mouse-gui.exe next to keychron-battery-tray.exe.",
+            L"Configure Mouse", MB_OK | MB_ICONWARNING);
+        return;
+    }
+
+    wchar_t cmd[MAX_PATH + 4];
+    _snwprintf(cmd, MAX_PATH + 4, L"\"%ls\"", gui_exe);
+    cmd[MAX_PATH + 3U] = L'\0';
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessW(gui_exe, cmd, NULL, NULL, FALSE, 0U, NULL, exe_dir, &si, &pi)) {
+        kc_show_update_msgbox(
+            app, app->hwnd,
+            L"Failed to start keychron-mouse-gui.exe.",
+            L"Configure Mouse", MB_OK | MB_ICONERROR);
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
 }
 
 static void kc_request_refresh(kc_tray_app_t *app, bool reset_cache) {
@@ -1189,6 +1238,7 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
         AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_STATUS_EST, est_line);
     }
     AppendMenuW(menu, MF_STRING, IDM_REFRESH, L"Refresh now");
+    AppendMenuW(menu, MF_STRING, IDM_CONFIGURE_MOUSE, L"Configure Mouse...");
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)prot_sub, prot_title);
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)dev_sub, L"Device");
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)poll_sub, L"Poll interval");
@@ -1206,7 +1256,7 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
     } else {
         AppendMenuW(menu, MF_STRING, IDM_CHECK_UPDATES, L"Check for updates...");
     }
-    AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_VERSION, L"Keychron Battery Tray v" KC_WIDE(KC_APP_VERSION));
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_VERSION, L"Keychron Mouse Suite v" KC_WIDE(KC_APP_VERSION));
     AppendMenuW(menu, MF_STRING, IDM_QUIT, L"Quit");
 
     POINT pt;
@@ -1309,6 +1359,9 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
             app->hid_session.next_fallback_probe_ms = 0ULL;
             LeaveCriticalSection(&app->state_lock);
             kc_request_refresh(app, false);
+            break;
+        case IDM_CONFIGURE_MOUSE:
+            kc_launch_mouse_gui(app);
             break;
         case IDM_COPY_DIAG:
             kc_copy_diagnostics(app);
@@ -1495,7 +1548,7 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (!res.update_available) {
                 kc_show_update_msgbox(
                     app, hwnd,
-                    L"Keychron Battery Tray v" KC_WIDE(KC_APP_VERSION) L" is up to date.",
+                    L"Keychron Mouse Suite v" KC_WIDE(KC_APP_VERSION) L" is up to date.",
                     L"Check for Updates",
                     MB_OK | MB_ICONINFORMATION);
                 return 0;
@@ -1505,14 +1558,14 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             MultiByteToWideChar(CP_UTF8, 0, res.release.version_str, -1, ver_w, 32);
             wchar_t prompt[320];
             _snwprintf(prompt, 320,
-                       L"Keychron Battery Tray v%ls is available (you have v%ls).\n\n"
+                       L"Keychron Mouse Suite v%ls is available (you have v%ls).\n\n"
                        L"Download, verify SHA-256, and update automatically?",
                        ver_w, KC_WIDE(KC_APP_VERSION));
             prompt[319] = L'\0';
 
             app->menu_open = true;
             SetForegroundWindow(hwnd);
-            int ans = MessageBoxW(hwnd, prompt, L"Keychron Battery Tray Update",
+            int ans = MessageBoxW(hwnd, prompt, L"Keychron Mouse Suite Update",
                                   MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND);
             app->menu_open = false;
             if (ans == IDYES) {
@@ -1704,7 +1757,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     memset(&g_app, 0, sizeof(g_app));
     g_app.hinst = hinst;
     kc_settings_load(&g_app.settings);
-    kc_protector_load(&g_app.prot_persist, 0ULL);
+    kc_protector_load(&g_app.prot_persist, kc_unix_now_sec());
     kc_protector_runtime_init(&g_app.prot_rt);
     kc_refresh_host_power(&g_app);
     g_app.target_vid = KEYCHRON_VID;
@@ -1760,7 +1813,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     g_app.hwnd = CreateWindowExW(
         0,
         wc.lpszClassName,
-        L"Keychron Battery Tray",
+        L"Keychron Mouse Suite",
         WS_POPUP,
         0, 0, 0, 0,
         NULL,

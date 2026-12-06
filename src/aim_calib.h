@@ -1,0 +1,149 @@
+#ifndef KEYCHRON_AIM_CALIB_H
+#define KEYCHRON_AIM_CALIB_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define KC_AIM_SECTORS         16U
+#define KC_AIM_CALIB_TRIALS    32U
+#define KC_AIM_MAX_SWIPES      32U
+#define KC_AIM_MAX_FLICKS      128U
+#define KC_AIM_AB_TRIALS       24U
+#define KC_AIM_MAX_RA_DEVICES  8U
+#define KC_AIM_PI              3.14159265358979323846
+
+typedef struct kc_aim_swipe {
+    double dx;
+    double dy;
+    double angle_deg;
+} kc_aim_swipe_t;
+
+typedef struct kc_aim_flick {
+    double target_angle_deg;
+    double target_dist_px;
+    double primary_ratio;      /* primary radial travel / target_dist_px */
+    double lateral_err_deg;    /* signed angular error (+ = clockwise in screen coords) */
+    double total_time_ms;
+    double correction_time_ms; /* time from primary flick endpoint to click hit */
+    uint32_t clicks_needed;
+    double peak_speed_cps;     /* raw counts/sec peak */
+} kc_aim_flick_t;
+
+typedef struct kc_aim_params {
+    double rotation_deg;
+    double gain_right;
+    double gain_left;
+    double gain_down;
+    double gain_up;
+} kc_aim_params_t;
+
+typedef struct kc_ra_profile_fields {
+    double output_dpi;
+    double yx_ratio;
+    double lr_ratio;
+    double ud_ratio;
+    double rotation_deg;
+} kc_ra_profile_fields_t;
+
+typedef struct kc_aim_transform {
+    kc_ra_profile_fields_t cfg;
+    double cos_rot;
+    double sin_rot;
+    double carry_x;
+    double carry_y;
+} kc_aim_transform_t;
+
+typedef struct kc_aim_analysis {
+    bool valid;
+    uint32_t swipe_count;
+    uint32_t flick_count;
+    double swipe_tilt_deg;
+    double flick_lateral_deg;
+    double mean_time_ms;
+    double mean_corr_ms;
+    double mean_abs_err_pct;
+    double first_shot_acc_pct;
+    uint32_t sector_count[KC_AIM_SECTORS];
+    double sector_ratio[KC_AIM_SECTORS];
+    double sector_time_ms[KC_AIM_SECTORS];
+    double sector_corr_ms[KC_AIM_SECTORS];
+    kc_aim_params_t fitted;
+} kc_aim_analysis_t;
+
+typedef struct kc_aim_ab_trial_spec {
+    double angle_deg;
+    bool use_calibrated;
+} kc_aim_ab_trial_spec_t;
+
+typedef struct kc_aim_ab_summary {
+    bool valid;
+    uint32_t baseline_count;
+    uint32_t calib_count;
+    double base_time_ms;
+    double cal_time_ms;
+    double base_corr_ms;
+    double cal_corr_ms;
+    double base_err_pct;
+    double cal_err_pct;
+    double base_acc_pct;
+    double cal_acc_pct;
+    double time_delta_ms;
+    double time_delta_pct;
+    double err_delta_pct;
+    int verdict; /* 1 = calibrated better, -1 = baseline better, 0 = inconclusive */
+} kc_aim_ab_summary_t;
+
+typedef struct kc_ra_device_entry {
+    char name[128];
+    char id[200];
+} kc_ra_device_entry_t;
+
+typedef struct kc_aim_persist {
+    kc_aim_analysis_t analysis;
+    kc_aim_ab_summary_t ab;
+    uint8_t strength_pct; /* 0..100 */
+    bool rotation_only;
+    bool m7_only;
+    char writer_path[260];
+} kc_aim_persist_t;
+
+void kc_aim_params_init(kc_aim_params_t *p);
+void kc_aim_persist_init(kc_aim_persist_t *st);
+
+void kc_aim_params_to_rawaccel(const kc_aim_params_t *p,
+                               uint8_t strength_pct,
+                               bool rotation_only,
+                               kc_ra_profile_fields_t *out);
+
+void kc_aim_transform_init(kc_aim_transform_t *tf, const kc_ra_profile_fields_t *cfg);
+void kc_aim_transform_reset_carry(kc_aim_transform_t *tf);
+void kc_aim_transform_apply(kc_aim_transform_t *tf, double dx, double dy, double *out_dx, double *out_dy);
+
+bool kc_aim_analyze(const kc_aim_swipe_t *swipes,
+                    size_t n_swipes,
+                    const kc_aim_flick_t *flicks,
+                    size_t n_flicks,
+                    kc_aim_analysis_t *out);
+
+void kc_aim_generate_calib_angles(uint32_t seed, double out_angles[KC_AIM_CALIB_TRIALS]);
+void kc_aim_generate_ab_schedule(uint32_t seed, kc_aim_ab_trial_spec_t out_sched[KC_AIM_AB_TRIALS]);
+
+bool kc_aim_ab_summarize(const kc_aim_ab_trial_spec_t *sched,
+                         const kc_aim_flick_t *results,
+                         size_t count,
+                         kc_aim_ab_summary_t *out);
+
+bool kc_aim_rawaccel_to_json(const kc_ra_profile_fields_t *cfg,
+                             const char *profile_name,
+                             bool target_devices_only,
+                             const kc_ra_device_entry_t *devices,
+                             size_t device_count,
+                             char *out,
+                             size_t cap,
+                             size_t *out_len);
+
+bool kc_aim_persist_to_json(const kc_aim_persist_t *st, char *out, size_t cap, size_t *out_len);
+bool kc_aim_persist_from_json(const char *json, size_t len, kc_aim_persist_t *out);
+
+#endif /* KEYCHRON_AIM_CALIB_H */

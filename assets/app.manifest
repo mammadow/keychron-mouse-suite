@@ -3,10 +3,10 @@
   <assemblyIdentity
     version="1.0.0.0"
     processorArchitecture="*"
-    name="Keychron.BatteryTray"
+    name="Keychron.MouseSuite.Tray"
     type="win32"
   />
-  <description>Keychron Wireless Mouse Battery Tray Indicator</description>
+  <description>Keychron Mouse Suite - Wireless Mouse Battery Tray</description>
   <asmv3:application>
     <asmv3:windowsSettings>
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
