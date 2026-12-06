@@ -1400,8 +1400,18 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = kc_gui_wnd_proc;
     wc.hInstance = hinst;
-    wc.hIcon = LoadIconW(hinst, MAKEINTRESOURCEW(IDI_GUI_ICON));
-    wc.hIconSm = wc.hIcon;
+    wc.hIcon = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(IDI_GUI_ICON), IMAGE_ICON,
+                                 GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
+                                 LR_DEFAULTCOLOR | LR_SHARED);
+    if (!wc.hIcon) {
+        wc.hIcon = LoadIconW(hinst, MAKEINTRESOURCEW(IDI_GUI_ICON));
+    }
+    wc.hIconSm = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(IDI_GUI_ICON), IMAGE_ICON,
+                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                   LR_DEFAULTCOLOR | LR_SHARED);
+    if (!wc.hIconSm) {
+        wc.hIconSm = wc.hIcon;
+    }
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     wc.hbrBackground = NULL;
     wc.lpszClassName = KC_GUI_WND_CLASS;

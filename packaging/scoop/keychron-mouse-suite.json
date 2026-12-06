@@ -1,11 +1,11 @@
 {
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Lightweight native C17/Win32 Windows suite for Keychron wireless mice: battery tray & Battery Protector, M7 8K configurator, Aim Lab with RawAccel integration, and CLI",
   "homepage": "https://github.com/mammadow/keychron-mouse-suite",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/mammadow/keychron-mouse-suite/releases/download/v2.0.0/keychron-mouse-suite-win64-v2.0.0.zip",
+      "url": "https://github.com/mammadow/keychron-mouse-suite/releases/download/v2.0.1/keychron-mouse-suite-win64-v2.0.1.zip",
       "hash": "REPLACE_WITH_RELEASE_ZIP_SHA256"
     }
   },

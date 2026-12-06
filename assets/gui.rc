@@ -1,5 +1,5 @@
 1 24 "gui.manifest"
-101 ICON "app.ico"
+101 ICON "gui.ico"
 
 #define KC_FILE_DESC     "Keychron Mouse Suite - Mouse Configurator & Aim Lab"
 #define KC_INTERNAL_NAME "keychron-mouse-gui"

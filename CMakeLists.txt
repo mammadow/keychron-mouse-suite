@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_mouse_suite VERSION 2.0.0 LANGUAGES C)
+project(keychron_mouse_suite VERSION 2.0.1 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -28,8 +28,11 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR}/generated)
 set_source_files_properties(
     assets/tray.rc
     assets/cli.rc
+    PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h;${CMAKE_CURRENT_SOURCE_DIR}/assets/app.ico"
+)
+set_source_files_properties(
     assets/gui.rc
-    PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h
+    PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h;${CMAKE_CURRENT_SOURCE_DIR}/assets/gui.ico"
 )
 
 if(MSVC)

@@ -13,7 +13,7 @@ Built directly against Win32, ComCtl32 v6, Windows HID, Raw Input, and CfgMgr32 
 | Binary | Size (Release x64) | Role |
 |---|---|---|
 | `keychron-battery-tray.exe` | `89.5 KB` | System tray battery monitor, Battery Protector, and launcher |
-| `keychron-mouse-gui.exe` | `290.0 KB` | Native 5-tab Keychron M7 8K configurator and Raw Input Aim Lab |
+| `keychron-mouse-gui.exe` | `387.5 KB` | Native 5-tab Keychron M7 8K configurator and Raw Input Aim Lab |
 | `keychron-battery.exe` | `44.0 KB` | Console/scripting utility (`--raw`, `--json`, `--watch`, `--list`) |
 
 ## Mouse Configurator & Aim Lab (`keychron-mouse-gui.exe`)
