@@ -260,7 +260,10 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     wcsncpy(app->page_cards[0][1].title, L"Polling Rate & High-Speed Sensor", 95);
     app->page_cards[0][1].title[95] = L'\0';
     wcsncpy(app->page_cards[0][1].subtitle,
-            app->dev.online ? L"Wired & 2.4G Stages" : L"Up to 8000 Hz", 63);
+            (app->dev.online && app->dev.features.report_rate_separate_support)
+                ? L"Wired & 2.4G Stages"
+                : L"Up to 8000 Hz",
+            63);
     app->page_cards[0][1].subtitle[63] = L'\0';
 
     int x = m + kc_scale(app, 18);
@@ -637,7 +640,7 @@ void kc_gui_perf_sync(kc_gui_app_t *app) {
                (unsigned)max_d, (unsigned)stp);
     app->page_cards[0][0].subtitle[63] = L'\0';
     wcsncpy(app->page_cards[0][1].subtitle,
-            on ? L"Wired & 2.4G Stages" : L"Up to 8000 Hz", 63);
+            (on && f->report_rate_separate_support) ? L"Wired & 2.4G Stages" : L"Up to 8000 Hz", 63);
     app->page_cards[0][1].subtitle[63] = L'\0';
     wcsncpy(app->page_cards[1][0].subtitle,
             !on ? L"Offline"

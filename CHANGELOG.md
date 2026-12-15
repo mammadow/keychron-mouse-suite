@@ -2,6 +2,14 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.1.1] - 2026-12-16
+
+### Fixes
+- Guarded `WM_SETREDRAW` anti-flicker wrapping in `kc_toggle_subclass_proc` with `IsWindowVisible(hwnd)` so hidden toggles (`Wired USB` / `Wireless 2.4G` on unified-rate firmware, independent Y-axis DPI when unsupported, and Button modifier checkboxes for non-Keyboard actions) are never accidentally made visible by `BM_SETCHECK` or `WM_ENABLE`.
+- Gated the Polling Rate card subtitle (`Wired & 2.4G Stages` vs `Up to 8000 Hz`) on `report_rate_separate_support`.
+- Centered the checked radio button inner indicator cleanly (`kc_scale(app, 5)` inset).
+- Bound CLI version assertion in `tests/test_win.c` to generated `KC_APP_VERSION`.
+
 ## [2.1.0] - 2026-12-16
 
 ### Security & Updater

@@ -5,6 +5,7 @@
 #include "hid_win.h"
 #include "settings_win.h"
 #include "updater_win.h"
+#include "version.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -413,7 +414,7 @@ int main(void) {
             DWORD expect_zero;
             const char *expect_substr;
         } k_cli_cases[5] = {
-            {L"--version", 1U, "2.1.0"},
+            {L"--version", 1U, KC_APP_VERSION},
             {L"--help", 1U, "Usage:"},
             {L"--watch -5", 0U, NULL},
             {L"--vid 0", 0U, NULL},

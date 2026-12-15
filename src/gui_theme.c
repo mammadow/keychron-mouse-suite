@@ -748,11 +748,16 @@ static LRESULT CALLBACK kc_toggle_subclass_proc(HWND hwnd, UINT msg, WPARAM wpar
             if (msg == WM_ENABLE && !wparam && GetPropW(hwnd, KC_TOG_HOV_PROP)) {
                 RemovePropW(hwnd, KC_TOG_HOV_PROP);
             }
-            SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
+            bool vis = IsWindowVisible(hwnd) != FALSE;
+            if (vis) {
+                SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
+            }
             LRESULT lr = DefSubclassProc(hwnd, msg, wparam, lparam);
-            SendMessageW(hwnd, WM_SETREDRAW, TRUE, 0);
-            InvalidateRect(hwnd, NULL, FALSE);
-            UpdateWindow(hwnd);
+            if (vis) {
+                SendMessageW(hwnd, WM_SETREDRAW, TRUE, 0);
+                InvalidateRect(hwnd, NULL, FALSE);
+                UpdateWindow(hwnd);
+            }
             return lr;
         }
         case WM_SETTEXT:
@@ -820,7 +825,7 @@ static LRESULT CALLBACK kc_toggle_subclass_proc(HWND hwnd, UINT msg, WPARAM wpar
 
             if (checked) {
                 if (is_radio) {
-                    int ins = kc_scale(app, 4);
+                    int ins = kc_scale(app, 5);
                     HBRUSH dbr = CreateSolidBrush(th->text_on_accent);
                     HPEN dpen = CreatePen(PS_SOLID, 1, th->text_on_accent);
                     ob = SelectObject(mem, dbr);
