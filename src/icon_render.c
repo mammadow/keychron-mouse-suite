@@ -31,7 +31,11 @@ void kc_icon_cache_destroy(kc_icon_cache_t *cache) {
 
 int kc_query_tray_icon_size(HWND hwnd) {
     UINT dpi = 0U;
-    if (hwnd) {
+    HWND tray_wnd = FindWindowW(L"Shell_TrayWnd", NULL);
+    if (tray_wnd) {
+        dpi = GetDpiForWindow(tray_wnd);
+    }
+    if (dpi == 0U && hwnd) {
         dpi = GetDpiForWindow(hwnd);
     }
     if (dpi == 0U) {
@@ -72,18 +76,26 @@ static int CALLBACK kc_font_enum_cb(const LOGFONTW *lf,
     return 0;
 }
 
+static INIT_ONCE g_font_once = INIT_ONCE_STATIC_INIT;
+static int g_has_seg_var_text = 0;
+
+static BOOL CALLBACK kc_init_taskbar_font_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)ctx;
+    HDC dc = (HDC)param;
+    LOGFONTW query;
+    memset(&query, 0, sizeof(query));
+    query.lfCharSet = DEFAULT_CHARSET;
+    wcsncpy(query.lfFaceName, L"Segoe UI Variable Text", LF_FACESIZE - 1);
+    bool found = false;
+    EnumFontFamiliesExW(dc, &query, kc_font_enum_cb, (LPARAM)&found, 0);
+    g_has_seg_var_text = found ? 1 : 0;
+    return TRUE;
+}
+
 static const wchar_t *kc_select_taskbar_font(HDC dc) {
-    static int cached = -1;
-    if (cached < 0) {
-        LOGFONTW query;
-        memset(&query, 0, sizeof(query));
-        query.lfCharSet = DEFAULT_CHARSET;
-        wcsncpy(query.lfFaceName, L"Segoe UI Variable Text", LF_FACESIZE - 1);
-        bool found = false;
-        EnumFontFamiliesExW(dc, &query, kc_font_enum_cb, (LPARAM)&found, 0);
-        cached = found ? 1 : 0;
-    }
-    return (cached == 1) ? L"Segoe UI Variable Text" : L"Segoe UI";
+    InitOnceExecuteOnce(&g_font_once, kc_init_taskbar_font_once, (PVOID)dc, NULL);
+    return (g_has_seg_var_text == 1) ? L"Segoe UI Variable Text" : L"Segoe UI";
 }
 
 static HBITMAP kc_create_topdown_dib32(HDC dc, int width, int height, uint32_t **out_bits) {
@@ -108,6 +120,8 @@ static HICON kc_render_tray_icon(const char *text,
     if (!text || icon_size <= 0) {
         return NULL;
     }
+    if (icon_size < 8) icon_size = 8;
+    if (icon_size > 256) icon_size = 256;
 
     const int canvas_w = icon_size * 2;
     const int canvas_h = icon_size * 2;
@@ -227,7 +241,7 @@ static HICON kc_render_tray_icon(const char *text,
         int dst_x0 = (icon_size - gw) / 2;
         int dst_y0 = (icon_size - gh) / 2;
         kc_blit_glyph_premul(
-            scratch_bits, canvas_w, min_x, min_y, gw, gh,
+            scratch_bits, canvas_w, canvas_h, min_x, min_y, gw, gh,
             dst_bits, icon_size, dst_x0, dst_y0, fg_r, fg_g, fg_b);
     } else {
         memset(dst_bits, 0, (size_t)icon_size * (size_t)icon_size * sizeof(uint32_t));

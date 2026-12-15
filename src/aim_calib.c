@@ -2,17 +2,22 @@
 #include "protocol.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static double kc_clamp_d(double v, double lo, double hi) {
-    if (!isfinite(v)) return lo;
+static double kc_clamp_d(double v, double lo, double hi, double def) {
+    if (!isfinite(v)) return def;
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;
+}
+
+static double kc_sanitize_d(double v, double lo, double hi, double def) {
+    return kc_clamp_d(v, lo, hi, def);
 }
 
 static void kc_sort_doubles(double *arr, size_t n) {
@@ -82,7 +87,7 @@ void kc_aim_params_to_rawaccel(const kc_aim_params_t *p,
 
     uint8_t clamped_pct = (strength_pct <= 100U) ? strength_pct : 100U;
     double s = (double)clamped_pct / 100.0;
-    double rot = kc_clamp_d(p->rotation_deg, -25.0, 25.0) * s;
+    double rot = kc_clamp_d(p->rotation_deg, -25.0, 25.0, 0.0) * s;
 
     if (rotation_only || s <= 0.0) {
         out->output_dpi = 1000.0;
@@ -93,10 +98,10 @@ void kc_aim_params_to_rawaccel(const kc_aim_params_t *p,
         return;
     }
 
-    double gR = exp(s * log(kc_clamp_d(p->gain_right, 0.75, 1.35)));
-    double gL = exp(s * log(kc_clamp_d(p->gain_left,  0.75, 1.35)));
-    double gD = exp(s * log(kc_clamp_d(p->gain_down,  0.75, 1.35)));
-    double gU = exp(s * log(kc_clamp_d(p->gain_up,    0.75, 1.35)));
+    double gR = exp(s * log(kc_clamp_d(p->gain_right, 0.75, 1.35, 1.0)));
+    double gL = exp(s * log(kc_clamp_d(p->gain_left,  0.75, 1.35, 1.0)));
+    double gD = exp(s * log(kc_clamp_d(p->gain_down,  0.75, 1.35, 1.0)));
+    double gU = exp(s * log(kc_clamp_d(p->gain_up,    0.75, 1.35, 1.0)));
 
     double hmean = sqrt(gR * gL);
     if (hmean > 0.0 && isfinite(hmean)) {
@@ -116,7 +121,11 @@ void kc_aim_params_to_rawaccel(const kc_aim_params_t *p,
 void kc_aim_transform_init(kc_aim_transform_t *tf, const kc_ra_profile_fields_t *cfg) {
     if (!tf) return;
     if (cfg) {
-        tf->cfg = *cfg;
+        tf->cfg.output_dpi = kc_sanitize_d(cfg->output_dpi, 50.0, 100000.0, 1000.0);
+        tf->cfg.yx_ratio = kc_sanitize_d(cfg->yx_ratio, 0.25, 4.0, 1.0);
+        tf->cfg.lr_ratio = kc_sanitize_d(cfg->lr_ratio, 0.25, 4.0, 1.0);
+        tf->cfg.ud_ratio = kc_sanitize_d(cfg->ud_ratio, 0.25, 4.0, 1.0);
+        tf->cfg.rotation_deg = kc_sanitize_d(cfg->rotation_deg, -45.0, 45.0, 0.0);
     } else {
         tf->cfg.output_dpi = 1000.0;
         tf->cfg.yx_ratio = 1.0;
@@ -139,6 +148,11 @@ void kc_aim_transform_reset_carry(kc_aim_transform_t *tf) {
 
 void kc_aim_transform_apply(kc_aim_transform_t *tf, double dx, double dy, double *out_dx, double *out_dy) {
     if (!tf || !out_dx || !out_dy) return;
+    if (!isfinite(dx) || !isfinite(dy)) {
+        *out_dx = 0.0;
+        *out_dy = 0.0;
+        return;
+    }
 
     double rx = dx * tf->cos_rot - dy * tf->sin_rot;
     double ry = dx * tf->sin_rot + dy * tf->cos_rot;
@@ -152,20 +166,21 @@ void kc_aim_transform_apply(kc_aim_transform_t *tf, double dx, double dy, double
 
     double cx = rx + tf->carry_x;
     double cy = ry + tf->carry_y;
-    long ix = (long)cx;
-    long iy = (long)cy;
-    double rem_x = cx - (double)ix;
-    double rem_y = cy - (double)iy;
-
-    if (fabs(rem_x) < 1.0 && fabs(rem_y) < 1.0) {
-        tf->carry_x = rem_x;
-        tf->carry_y = rem_y;
-        *out_dx = (double)ix;
-        *out_dy = (double)iy;
-    } else {
-        *out_dx = rx;
-        *out_dy = ry;
+    if (isfinite(cx) && isfinite(cy) && fabs(cx) < 1e9 && fabs(cy) < 1e9) {
+        long ix = (long)cx;
+        long iy = (long)cy;
+        double rem_x = cx - (double)ix;
+        double rem_y = cy - (double)iy;
+        if (fabs(rem_x) < 1.0 && fabs(rem_y) < 1.0) {
+            tf->carry_x = rem_x;
+            tf->carry_y = rem_y;
+            *out_dx = (double)ix;
+            *out_dy = (double)iy;
+            return;
+        }
     }
+    *out_dx = isfinite(rx) ? rx : 0.0;
+    *out_dy = isfinite(ry) ? ry : 0.0;
 }
 
 bool kc_aim_analyze(const kc_aim_swipe_t *swipes,
@@ -220,7 +235,8 @@ bool kc_aim_analyze(const kc_aim_swipe_t *swipes,
         for (size_t i = 0U; i < n_flicks; ++i) {
             const kc_aim_flick_t *f = &flicks[i];
             if (!isfinite(f->target_angle_deg) || !isfinite(f->primary_ratio) ||
-                !isfinite(f->total_time_ms) || !isfinite(f->correction_time_ms)) {
+                !isfinite(f->lateral_err_deg) || !isfinite(f->total_time_ms) ||
+                !isfinite(f->correction_time_ms)) {
                 continue;
             }
 
@@ -228,7 +244,7 @@ bool kc_aim_analyze(const kc_aim_swipe_t *swipes,
             if (deg < 0.0) deg += 360.0;
             size_t sec = (size_t)((int)floor((deg + 11.25) / 22.5) % (int)KC_AIM_SECTORS);
 
-            double pr = kc_clamp_d(f->primary_ratio, 0.50, 1.80);
+            double pr = kc_clamp_d(f->primary_ratio, 0.50, 1.80, 1.0);
             double tm = (f->total_time_ms >= 0.0) ? f->total_time_ms : 0.0;
             double cm = (f->correction_time_ms >= 0.0) ? f->correction_time_ms : 0.0;
 
@@ -244,10 +260,10 @@ bool kc_aim_analyze(const kc_aim_swipe_t *swipes,
                 first_hits++;
             }
 
-            lat_errs[valid_flicks++] = kc_clamp_d(f->lateral_err_deg, -35.0, 35.0);
+            lat_errs[valid_flicks++] = kc_clamp_d(f->lateral_err_deg, -35.0, 35.0, 0.0);
 
             /* Ridge-regularized cosine-squared directional log-gain fit */
-            double r_fit = kc_clamp_d(pr, 0.65, 1.50);
+            double r_fit = kc_clamp_d(pr, 0.65, 1.50, 1.0);
             double lg = log(1.0 / r_fit);
             double rad = deg * KC_AIM_PI / 180.0;
             double ux = cos(rad);
@@ -293,17 +309,17 @@ bool kc_aim_analyze(const kc_aim_swipe_t *swipes,
         }
 
         const double lambda = 2.0;
-        double gR = kc_clamp_d(exp(logR / (wR + lambda)), 0.75, 1.35);
-        double gL = kc_clamp_d(exp(logL / (wL + lambda)), 0.75, 1.35);
-        double gD = kc_clamp_d(exp(logD / (wD + lambda)), 0.75, 1.35);
-        double gU = kc_clamp_d(exp(logU / (wU + lambda)), 0.75, 1.35);
+        double gR = kc_clamp_d(exp(logR / (wR + lambda)), 0.75, 1.35, 1.0);
+        double gL = kc_clamp_d(exp(logL / (wL + lambda)), 0.75, 1.35, 1.0);
+        double gD = kc_clamp_d(exp(logD / (wD + lambda)), 0.75, 1.35, 1.0);
+        double gU = kc_clamp_d(exp(logU / (wU + lambda)), 0.75, 1.35, 1.0);
 
         double hmean = sqrt(gR * gL);
         if (hmean > 0.0 && isfinite(hmean)) {
-            gR = kc_clamp_d(gR / hmean, 0.75, 1.35);
-            gL = kc_clamp_d(gL / hmean, 0.75, 1.35);
-            gD = kc_clamp_d(gD / hmean, 0.75, 1.35);
-            gU = kc_clamp_d(gU / hmean, 0.75, 1.35);
+            gR = kc_clamp_d(gR / hmean, 0.75, 1.35, 1.0);
+            gL = kc_clamp_d(gL / hmean, 0.75, 1.35, 1.0);
+            gD = kc_clamp_d(gD / hmean, 0.75, 1.35, 1.0);
+            gU = kc_clamp_d(gU / hmean, 0.75, 1.35, 1.0);
         }
 
         out->fitted.gain_right = gR;
@@ -313,9 +329,9 @@ bool kc_aim_analyze(const kc_aim_swipe_t *swipes,
     }
 
     if (valid_swipes >= 3U) {
-        out->fitted.rotation_deg = kc_clamp_d(-out->swipe_tilt_deg, -25.0, 25.0);
+        out->fitted.rotation_deg = kc_clamp_d(-out->swipe_tilt_deg, -25.0, 25.0, 0.0);
     } else if (valid_flicks >= 8U) {
-        out->fitted.rotation_deg = kc_clamp_d(-out->flick_lateral_deg, -25.0, 25.0);
+        out->fitted.rotation_deg = kc_clamp_d(-out->flick_lateral_deg, -25.0, 25.0, 0.0);
     }
 
     out->valid = (valid_swipes >= 3U || valid_flicks >= 8U);
@@ -385,7 +401,7 @@ bool kc_aim_ab_summarize(const kc_aim_ab_trial_spec_t *sched,
         }
         double tm = (results[i].total_time_ms >= 0.0) ? results[i].total_time_ms : 0.0;
         double cm = (results[i].correction_time_ms >= 0.0) ? results[i].correction_time_ms : 0.0;
-        double pr = kc_clamp_d(results[i].primary_ratio, 0.50, 1.80);
+        double pr = kc_clamp_d(results[i].primary_ratio, 0.50, 1.80, 1.0);
         double ae = fabs(pr - 1.0) * 100.0;
         uint32_t hit1 = (results[i].clicks_needed == 1U) ? 1U : 0U;
 
@@ -439,6 +455,176 @@ bool kc_aim_ab_summarize(const kc_aim_ab_trial_spec_t *sched,
     return true;
 }
 
+/* ---- Pure 8000 Hz-Safe Ballistic & Swipe Trackers ---- */
+
+static bool kc_build_swipe_record(double dx, double dy, kc_aim_swipe_t *out) {
+    if (!out || fabs(dx) < 1.0) {
+        return false;
+    }
+    double sx = (dx >= 0.0) ? dx : -dx;
+    double sy = (dx >= 0.0) ? dy : -dy;
+    double ang = atan2(sy, sx) * 180.0 / KC_AIM_PI;
+    if (!isfinite(ang) || fabs(ang) > 35.0) {
+        return false;
+    }
+    out->dx = dx;
+    out->dy = dy;
+    out->angle_deg = ang;
+    return true;
+}
+
+void kc_aim_swipe_tracker_reset(kc_aim_swipe_tracker_t *tr) {
+    if (!tr) return;
+    memset(tr, 0, sizeof(*tr));
+}
+
+bool kc_aim_swipe_tracker_flush(kc_aim_swipe_tracker_t *tr,
+                                  double min_counts,
+                                  kc_aim_swipe_t *out_swipe) {
+    if (!tr) return false;
+    bool ok = false;
+    if (fabs(tr->dx) >= min_counts && out_swipe) {
+        ok = kc_build_swipe_record(tr->dx, tr->dy, out_swipe);
+    }
+    tr->dx = 0.0;
+    tr->dy = 0.0;
+    tr->rev_dx = 0.0;
+    tr->sign = 0;
+    return ok;
+}
+
+bool kc_aim_swipe_tracker_feed(kc_aim_swipe_tracker_t *tr,
+                                 double raw_dx,
+                                 double raw_dy,
+                                 double now_ms,
+                                 double min_counts,
+                                 kc_aim_swipe_t *out_swipe) {
+    if (!tr || !isfinite(raw_dx) || !isfinite(raw_dy) || !isfinite(now_ms)) {
+        return false;
+    }
+    if (raw_dx == 0.0 && raw_dy == 0.0) {
+        return false;
+    }
+
+    bool committed = false;
+    double idle_ms = tr->has_last ? (now_ms - tr->last_ms) : 0.0;
+    if (idle_ms > 110.0 && fabs(tr->dx) >= min_counts) {
+        committed = kc_aim_swipe_tracker_flush(tr, min_counts, out_swipe);
+    }
+
+    int cur_sign = (raw_dx > 0.0) ? 1 : ((raw_dx < 0.0) ? -1 : 0);
+    double rev_thresh = (min_counts * 0.12 > 12.0) ? (min_counts * 0.12) : 12.0;
+
+    if (tr->sign != 0 && cur_sign != 0 && cur_sign != tr->sign && fabs(tr->dx) >= min_counts) {
+        tr->rev_dx += fabs(raw_dx);
+        if (tr->rev_dx >= rev_thresh) {
+            if (!committed) {
+                committed = kc_aim_swipe_tracker_flush(tr, min_counts, out_swipe);
+            } else {
+                tr->dx = 0.0;
+                tr->dy = 0.0;
+                tr->rev_dx = 0.0;
+                tr->sign = 0;
+            }
+        }
+    } else if (cur_sign == tr->sign) {
+        tr->rev_dx = 0.0;
+    }
+
+    if (tr->sign == 0 && cur_sign != 0) {
+        tr->sign = cur_sign;
+    }
+    if (cur_sign == 0 || cur_sign == tr->sign || fabs(tr->dx) < min_counts) {
+        tr->dx += raw_dx;
+        tr->dy += raw_dy;
+    }
+    tr->last_ms = now_ms;
+    tr->has_last = true;
+    return committed;
+}
+
+void kc_aim_flick_tracker_reset(kc_aim_flick_tracker_t *tr, double spawn_ms) {
+    if (!tr) return;
+    memset(tr, 0, sizeof(*tr));
+    tr->last_ms = isfinite(spawn_ms) ? spawn_ms : 0.0;
+    tr->has_last = false;
+}
+
+void kc_aim_flick_tracker_feed(kc_aim_flick_tracker_t *tr,
+                               double raw_dx,
+                               double raw_dy,
+                               double cur_x,
+                               double cur_y,
+                               double center_x,
+                               double center_y,
+                               double target_angle_deg,
+                               double target_dist_px,
+                               double now_ms,
+                               double spawn_ms) {
+    if (!tr || tr->primary_locked) {
+        return;
+    }
+    if (!isfinite(raw_dx) || !isfinite(raw_dy) || !isfinite(cur_x) || !isfinite(cur_y) ||
+        !isfinite(now_ms) || !isfinite(spawn_ms) || target_dist_px <= 1.0) {
+        return;
+    }
+
+    double dt_s = tr->has_last ? ((now_ms - tr->last_ms) / 1000.0) : 0.001;
+    if (dt_s < 0.000125) dt_s = 0.000125;
+    if (dt_s > 0.25) dt_s = 0.25;
+
+    /* 12 ms EMA smooths 4000-8000 Hz 1-count integer quantization without lagging human flicks. */
+    double alpha = 1.0 - exp(-dt_s / 0.012);
+    double inst_cps = hypot(raw_dx, raw_dy) / dt_s;
+    tr->ema_cps = tr->has_last ? (tr->ema_cps + alpha * (inst_cps - tr->ema_cps)) : inst_cps;
+    if (tr->ema_cps > tr->peak_cps) {
+        tr->peak_cps = tr->ema_cps;
+    }
+
+    double rad = target_angle_deg * KC_AIM_PI / 180.0;
+    double ux = cos(rad);
+    double uy = sin(rad);
+    double proj = (cur_x - center_x) * ux + (cur_y - center_y) * uy;
+
+    double inst_rad_speed = tr->has_last ? ((proj - tr->prev_proj_px) / dt_s) : 0.0;
+    tr->ema_rad_speed = tr->has_last
+        ? (tr->ema_rad_speed + alpha * (inst_rad_speed - tr->ema_rad_speed))
+        : inst_rad_speed;
+    if (tr->ema_rad_speed > tr->peak_ema_speed) {
+        tr->peak_ema_speed = tr->ema_rad_speed;
+    }
+    if (proj > tr->max_proj_px) {
+        tr->max_proj_px = proj;
+    }
+
+    if (tr->has_last &&
+        proj >= 0.35 * target_dist_px &&
+        tr->peak_ema_speed > 50.0) {
+        bool decel_now = (tr->ema_rad_speed < 0.15 * tr->peak_ema_speed) ||
+                         (tr->max_proj_px - proj >= 2.5);
+        bool sharp_reverse = (tr->max_proj_px - proj >= 6.0);
+        if (decel_now) {
+            if (!tr->decel_active) {
+                tr->decel_active = true;
+                tr->decel_start_ms = now_ms;
+            }
+            if (sharp_reverse || (now_ms - tr->decel_start_ms >= 15.0)) {
+                tr->primary_locked = true;
+                tr->primary_proj_px = proj;
+                tr->primary_px_x = cur_x;
+                tr->primary_px_y = cur_y;
+                tr->primary_time_ms = (now_ms >= spawn_ms) ? (now_ms - spawn_ms) : 0.0;
+            }
+        } else {
+            tr->decel_active = false;
+        }
+    }
+
+    tr->prev_proj_px = proj;
+    tr->last_ms = now_ms;
+    tr->has_last = true;
+}
+
 /* ---- Bounded JSON formatting helpers ---- */
 
 typedef struct kc_ajbuf {
@@ -476,7 +662,11 @@ static void kc_ajb_fmt(kc_ajbuf_t *jb, const char *fmt, ...) {
 
 static void kc_ajb_str(kc_ajbuf_t *jb, const char *s) {
     char esc[512];
-    kc_json_escape(s ? s : "", esc, sizeof(esc));
+    size_t needed = kc_json_escape(s ? s : "", esc, sizeof(esc));
+    if (needed >= sizeof(esc)) {
+        jb->overflow = true;
+        return;
+    }
     kc_ajb_raw(jb, "\"");
     kc_ajb_raw(jb, esc);
     kc_ajb_raw(jb, "\"");
@@ -558,11 +748,11 @@ bool kc_aim_rawaccel_to_json(const kc_ra_profile_fields_t *cfg,
         "        \"Time in ms after which scale is weighted at half its original value.\": 0.0,\n"
         "        \"Time in ms after which an output is weighted at half its original value.\": 0.0\n"
         "      },\n");
-    double out_dpi = isfinite(cfg->output_dpi) ? kc_clamp_d(cfg->output_dpi, 50.0, 100000.0) : 1000.0;
-    double yx = isfinite(cfg->yx_ratio) ? kc_clamp_d(cfg->yx_ratio, 0.25, 4.0) : 1.0;
-    double lr = isfinite(cfg->lr_ratio) ? kc_clamp_d(cfg->lr_ratio, 0.25, 4.0) : 1.0;
-    double ud = isfinite(cfg->ud_ratio) ? kc_clamp_d(cfg->ud_ratio, 0.25, 4.0) : 1.0;
-    double rot = isfinite(cfg->rotation_deg) ? kc_clamp_d(cfg->rotation_deg, -45.0, 45.0) : 0.0;
+    double out_dpi = kc_sanitize_d(cfg->output_dpi, 50.0, 100000.0, 1000.0);
+    double yx = kc_sanitize_d(cfg->yx_ratio, 0.25, 4.0, 1.0);
+    double lr = kc_sanitize_d(cfg->lr_ratio, 0.25, 4.0, 1.0);
+    double ud = kc_sanitize_d(cfg->ud_ratio, 0.25, 4.0, 1.0);
+    double rot = kc_sanitize_d(cfg->rotation_deg, -45.0, 45.0, 0.0);
 
     kc_ajb_fmt(&jb, "      \"Output DPI\": %.4f,\n", out_dpi);
     kc_ajb_fmt(&jb, "      \"Y/X output DPI ratio (vertical sens multiplier)\": %.6f,\n", yx);
@@ -627,17 +817,17 @@ bool kc_aim_persist_to_json(const kc_aim_persist_t *st, char *out, size_t cap, s
     kc_ajb_fmt(&jb, "\"valid\":%u", a->valid ? 1U : 0U);
     kc_ajb_fmt(&jb, ",\"swipe_count\":%u", (unsigned)a->swipe_count);
     kc_ajb_fmt(&jb, ",\"flick_count\":%u", (unsigned)a->flick_count);
-    kc_ajb_fmt(&jb, ",\"swipe_tilt_deg\":%.4f", a->swipe_tilt_deg);
-    kc_ajb_fmt(&jb, ",\"flick_lateral_deg\":%.4f", a->flick_lateral_deg);
-    kc_ajb_fmt(&jb, ",\"mean_time_ms\":%.2f", a->mean_time_ms);
-    kc_ajb_fmt(&jb, ",\"mean_corr_ms\":%.2f", a->mean_corr_ms);
-    kc_ajb_fmt(&jb, ",\"mean_abs_err_pct\":%.2f", a->mean_abs_err_pct);
-    kc_ajb_fmt(&jb, ",\"first_shot_acc_pct\":%.2f", a->first_shot_acc_pct);
-    kc_ajb_fmt(&jb, ",\"rotation_deg\":%.4f", a->fitted.rotation_deg);
-    kc_ajb_fmt(&jb, ",\"gain_right\":%.5f", a->fitted.gain_right);
-    kc_ajb_fmt(&jb, ",\"gain_left\":%.5f", a->fitted.gain_left);
-    kc_ajb_fmt(&jb, ",\"gain_down\":%.5f", a->fitted.gain_down);
-    kc_ajb_fmt(&jb, ",\"gain_up\":%.5f", a->fitted.gain_up);
+    kc_ajb_fmt(&jb, ",\"swipe_tilt_deg\":%.4f", kc_sanitize_d(a->swipe_tilt_deg, -45.0, 45.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"flick_lateral_deg\":%.4f", kc_sanitize_d(a->flick_lateral_deg, -45.0, 45.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"mean_time_ms\":%.2f", kc_sanitize_d(a->mean_time_ms, 0.0, 60000.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"mean_corr_ms\":%.2f", kc_sanitize_d(a->mean_corr_ms, 0.0, 60000.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"mean_abs_err_pct\":%.2f", kc_sanitize_d(a->mean_abs_err_pct, 0.0, 200.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"first_shot_acc_pct\":%.2f", kc_sanitize_d(a->first_shot_acc_pct, 0.0, 100.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"rotation_deg\":%.4f", kc_sanitize_d(a->fitted.rotation_deg, -25.0, 25.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"gain_right\":%.5f", kc_sanitize_d(a->fitted.gain_right, 0.75, 1.35, 1.0));
+    kc_ajb_fmt(&jb, ",\"gain_left\":%.5f", kc_sanitize_d(a->fitted.gain_left, 0.75, 1.35, 1.0));
+    kc_ajb_fmt(&jb, ",\"gain_down\":%.5f", kc_sanitize_d(a->fitted.gain_down, 0.75, 1.35, 1.0));
+    kc_ajb_fmt(&jb, ",\"gain_up\":%.5f", kc_sanitize_d(a->fitted.gain_up, 0.75, 1.35, 1.0));
 
     kc_ajb_raw(&jb, ",\"sector_count\":[");
     for (size_t i = 0U; i < KC_AIM_SECTORS; ++i) {
@@ -647,7 +837,17 @@ bool kc_aim_persist_to_json(const kc_aim_persist_t *st, char *out, size_t cap, s
     kc_ajb_raw(&jb, "],\"sector_ratio\":[");
     for (size_t i = 0U; i < KC_AIM_SECTORS; ++i) {
         if (i > 0U) kc_ajb_raw(&jb, ",");
-        kc_ajb_fmt(&jb, "%.4f", a->sector_ratio[i]);
+        kc_ajb_fmt(&jb, "%.4f", kc_sanitize_d(a->sector_ratio[i], 0.4, 2.0, 1.0));
+    }
+    kc_ajb_raw(&jb, "],\"sector_time_ms\":[");
+    for (size_t i = 0U; i < KC_AIM_SECTORS; ++i) {
+        if (i > 0U) kc_ajb_raw(&jb, ",");
+        kc_ajb_fmt(&jb, "%.2f", kc_sanitize_d(a->sector_time_ms[i], 0.0, 60000.0, 0.0));
+    }
+    kc_ajb_raw(&jb, "],\"sector_corr_ms\":[");
+    for (size_t i = 0U; i < KC_AIM_SECTORS; ++i) {
+        if (i > 0U) kc_ajb_raw(&jb, ",");
+        kc_ajb_fmt(&jb, "%.2f", kc_sanitize_d(a->sector_corr_ms[i], 0.0, 60000.0, 0.0));
     }
     kc_ajb_raw(&jb, "]}");
 
@@ -656,17 +856,17 @@ bool kc_aim_persist_to_json(const kc_aim_persist_t *st, char *out, size_t cap, s
     kc_ajb_fmt(&jb, "\"valid\":%u", ab->valid ? 1U : 0U);
     kc_ajb_fmt(&jb, ",\"baseline_count\":%u", (unsigned)ab->baseline_count);
     kc_ajb_fmt(&jb, ",\"calib_count\":%u", (unsigned)ab->calib_count);
-    kc_ajb_fmt(&jb, ",\"base_time_ms\":%.2f", ab->base_time_ms);
-    kc_ajb_fmt(&jb, ",\"cal_time_ms\":%.2f", ab->cal_time_ms);
-    kc_ajb_fmt(&jb, ",\"base_corr_ms\":%.2f", ab->base_corr_ms);
-    kc_ajb_fmt(&jb, ",\"cal_corr_ms\":%.2f", ab->cal_corr_ms);
-    kc_ajb_fmt(&jb, ",\"base_err_pct\":%.2f", ab->base_err_pct);
-    kc_ajb_fmt(&jb, ",\"cal_err_pct\":%.2f", ab->cal_err_pct);
-    kc_ajb_fmt(&jb, ",\"base_acc_pct\":%.2f", ab->base_acc_pct);
-    kc_ajb_fmt(&jb, ",\"cal_acc_pct\":%.2f", ab->cal_acc_pct);
-    kc_ajb_fmt(&jb, ",\"time_delta_ms\":%.2f", ab->time_delta_ms);
-    kc_ajb_fmt(&jb, ",\"time_delta_pct\":%.2f", ab->time_delta_pct);
-    kc_ajb_fmt(&jb, ",\"err_delta_pct\":%.2f", ab->err_delta_pct);
+    kc_ajb_fmt(&jb, ",\"base_time_ms\":%.2f", kc_sanitize_d(ab->base_time_ms, 0.0, 60000.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"cal_time_ms\":%.2f", kc_sanitize_d(ab->cal_time_ms, 0.0, 60000.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"base_corr_ms\":%.2f", kc_sanitize_d(ab->base_corr_ms, 0.0, 60000.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"cal_corr_ms\":%.2f", kc_sanitize_d(ab->cal_corr_ms, 0.0, 60000.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"base_err_pct\":%.2f", kc_sanitize_d(ab->base_err_pct, 0.0, 200.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"cal_err_pct\":%.2f", kc_sanitize_d(ab->cal_err_pct, 0.0, 200.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"base_acc_pct\":%.2f", kc_sanitize_d(ab->base_acc_pct, 0.0, 100.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"cal_acc_pct\":%.2f", kc_sanitize_d(ab->cal_acc_pct, 0.0, 100.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"time_delta_ms\":%.2f", kc_sanitize_d(ab->time_delta_ms, -60000.0, 60000.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"time_delta_pct\":%.2f", kc_sanitize_d(ab->time_delta_pct, -1000.0, 1000.0, 0.0));
+    kc_ajb_fmt(&jb, ",\"err_delta_pct\":%.2f", kc_sanitize_d(ab->err_delta_pct, -200.0, 200.0, 0.0));
     kc_ajb_fmt(&jb, ",\"verdict\":%d", ab->verdict);
     kc_ajb_raw(&jb, "}}\n");
 
@@ -706,13 +906,15 @@ static bool kc_ajs_string(kc_ajscan_t *js, char *out, size_t cap) {
     if (!kc_ajs_consume(js, '"')) return false;
     size_t pos = 0U;
     while (js->p < js->end) {
-        char c = *js->p++;
+        unsigned char uc = (unsigned char)*js->p++;
+        char c = (char)uc;
         if (c == '"') {
             if (out && cap > 0U) {
                 out[pos < cap ? pos : cap - 1U] = '\0';
             }
             return true;
         }
+        if (uc < 0x20U) return false;
         if (c == '\\') {
             if (js->p >= js->end) return false;
             char esc = *js->p++;
@@ -725,6 +927,22 @@ static bool kc_ajs_string(kc_ajscan_t *js, char *out, size_t cap) {
                 case 'n': c = '\n'; break;
                 case 'r': c = '\r'; break;
                 case 't': c = '\t'; break;
+                case 'u': {
+                    if (js->p + 4 > js->end) return false;
+                    unsigned code = 0U;
+                    for (int k = 0; k < 4; ++k) {
+                        char h = js->p[k];
+                        code <<= 4;
+                        if (h >= '0' && h <= '9') code |= (unsigned)(h - '0');
+                        else if (h >= 'a' && h <= 'f') code |= (unsigned)(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') code |= (unsigned)(h - 'A' + 10);
+                        else return false;
+                    }
+                    js->p += 4;
+                    if (code == 0U) return false;
+                    c = (code < 0x80U) ? (char)code : '?';
+                    break;
+                }
                 default: return false;
             }
         }
@@ -737,21 +955,67 @@ static bool kc_ajs_string(kc_ajscan_t *js, char *out, size_t cap) {
 
 static bool kc_ajs_double(kc_ajscan_t *js, double *out) {
     kc_ajs_ws(js);
+    const char *save = js->p;
     if (js->p >= js->end) return false;
-    if (*js->p != '-' && *js->p != '+' && !isdigit((unsigned char)*js->p)) {
+    if (*js->p == '-') js->p++;
+    if (js->p >= js->end || !isdigit((unsigned char)*js->p)) {
+        js->p = save;
         return false;
     }
-    size_t avail = (size_t)(js->end - js->p);
+    while (js->p < js->end && isdigit((unsigned char)*js->p)) js->p++;
+    if (js->p < js->end && *js->p == '.') {
+        js->p++;
+        if (js->p >= js->end || !isdigit((unsigned char)*js->p)) {
+            js->p = save;
+            return false;
+        }
+        while (js->p < js->end && isdigit((unsigned char)*js->p)) js->p++;
+    }
+    if (js->p < js->end && (*js->p == 'e' || *js->p == 'E')) {
+        js->p++;
+        if (js->p < js->end && (*js->p == '+' || *js->p == '-')) js->p++;
+        if (js->p >= js->end || !isdigit((unsigned char)*js->p)) {
+            js->p = save;
+            return false;
+        }
+        while (js->p < js->end && isdigit((unsigned char)*js->p)) js->p++;
+    }
+    size_t tok_len = (size_t)(js->p - save);
+    if (tok_len == 0U || tok_len >= 64U) {
+        js->p = save;
+        return false;
+    }
     char buf[64];
-    size_t cpy = (avail < sizeof(buf) - 1U) ? avail : sizeof(buf) - 1U;
-    memcpy(buf, js->p, cpy);
-    buf[cpy] = '\0';
+    memcpy(buf, save, tok_len);
+    buf[tok_len] = '\0';
     char *ep = NULL;
     double v = strtod(buf, &ep);
-    if (!ep || ep == buf || !isfinite(v)) return false;
-    js->p += (size_t)(ep - buf);
+    if (!ep || ep != buf + tok_len || !isfinite(v)) {
+        js->p = save;
+        return false;
+    }
     if (out) *out = v;
     return true;
+}
+
+static bool kc_ajs_bool_or_num(kc_ajscan_t *js, bool *out) {
+    kc_ajs_ws(js);
+    if (js->p + 4 <= js->end && memcmp(js->p, "true", 4) == 0) {
+        js->p += 4;
+        if (out) *out = true;
+        return true;
+    }
+    if (js->p + 5 <= js->end && memcmp(js->p, "false", 5) == 0) {
+        js->p += 5;
+        if (out) *out = false;
+        return true;
+    }
+    double v = 0.0;
+    if (kc_ajs_double(js, &v)) {
+        if (out) *out = (v != 0.0);
+        return true;
+    }
+    return false;
 }
 
 static bool kc_ajs_skip(kc_ajscan_t *js, int depth) {
@@ -820,30 +1084,42 @@ static bool kc_ajs_parse_analysis(kc_ajscan_t *js, kc_aim_analysis_t *a) {
             double tmp[KC_AIM_SECTORS];
             size_t cnt = 0U;
             if (!kc_ajs_double_array(js, tmp, KC_AIM_SECTORS, &cnt)) return false;
-            for (size_t i = 0U; i < cnt; ++i) a->sector_count[i] = (uint32_t)kc_clamp_d(tmp[i], 0.0, 1e6);
+            for (size_t i = 0U; i < cnt; ++i) a->sector_count[i] = (uint32_t)kc_clamp_d(tmp[i], 0.0, 1e6, 0.0);
         } else if (strcmp(k, "sector_ratio") == 0) {
             double tmp[KC_AIM_SECTORS];
             size_t cnt = 0U;
             if (!kc_ajs_double_array(js, tmp, KC_AIM_SECTORS, &cnt)) return false;
-            for (size_t i = 0U; i < cnt; ++i) a->sector_ratio[i] = kc_clamp_d(tmp[i], 0.4, 2.0);
+            for (size_t i = 0U; i < cnt; ++i) a->sector_ratio[i] = kc_clamp_d(tmp[i], 0.4, 2.0, 1.0);
+        } else if (strcmp(k, "sector_time_ms") == 0) {
+            double tmp[KC_AIM_SECTORS];
+            size_t cnt = 0U;
+            if (!kc_ajs_double_array(js, tmp, KC_AIM_SECTORS, &cnt)) return false;
+            for (size_t i = 0U; i < cnt; ++i) a->sector_time_ms[i] = kc_clamp_d(tmp[i], 0.0, 60000.0, 0.0);
+        } else if (strcmp(k, "sector_corr_ms") == 0) {
+            double tmp[KC_AIM_SECTORS];
+            size_t cnt = 0U;
+            if (!kc_ajs_double_array(js, tmp, KC_AIM_SECTORS, &cnt)) return false;
+            for (size_t i = 0U; i < cnt; ++i) a->sector_corr_ms[i] = kc_clamp_d(tmp[i], 0.0, 60000.0, 0.0);
+        } else if (strcmp(k, "valid") == 0) {
+            if (!kc_ajs_bool_or_num(js, &a->valid)) return false;
         } else {
             double v = 0.0;
             if (!kc_ajs_double(js, &v)) {
                 if (!kc_ajs_skip(js, 1)) return false;
-            } else if (strcmp(k, "valid") == 0) a->valid = (v != 0.0);
-            else if (strcmp(k, "swipe_count") == 0) a->swipe_count = (uint32_t)kc_clamp_d(v, 0.0, 1e6);
-            else if (strcmp(k, "flick_count") == 0) a->flick_count = (uint32_t)kc_clamp_d(v, 0.0, 1e6);
-            else if (strcmp(k, "swipe_tilt_deg") == 0) a->swipe_tilt_deg = kc_clamp_d(v, -45.0, 45.0);
-            else if (strcmp(k, "flick_lateral_deg") == 0) a->flick_lateral_deg = kc_clamp_d(v, -45.0, 45.0);
-            else if (strcmp(k, "mean_time_ms") == 0) a->mean_time_ms = kc_clamp_d(v, 0.0, 60000.0);
-            else if (strcmp(k, "mean_corr_ms") == 0) a->mean_corr_ms = kc_clamp_d(v, 0.0, 60000.0);
-            else if (strcmp(k, "mean_abs_err_pct") == 0) a->mean_abs_err_pct = kc_clamp_d(v, 0.0, 200.0);
-            else if (strcmp(k, "first_shot_acc_pct") == 0) a->first_shot_acc_pct = kc_clamp_d(v, 0.0, 100.0);
-            else if (strcmp(k, "rotation_deg") == 0) a->fitted.rotation_deg = kc_clamp_d(v, -25.0, 25.0);
-            else if (strcmp(k, "gain_right") == 0) a->fitted.gain_right = kc_clamp_d(v, 0.75, 1.35);
-            else if (strcmp(k, "gain_left") == 0) a->fitted.gain_left = kc_clamp_d(v, 0.75, 1.35);
-            else if (strcmp(k, "gain_down") == 0) a->fitted.gain_down = kc_clamp_d(v, 0.75, 1.35);
-            else if (strcmp(k, "gain_up") == 0) a->fitted.gain_up = kc_clamp_d(v, 0.75, 1.35);
+            }
+            else if (strcmp(k, "swipe_count") == 0) a->swipe_count = (uint32_t)kc_clamp_d(v, 0.0, 1e6, 0.0);
+            else if (strcmp(k, "flick_count") == 0) a->flick_count = (uint32_t)kc_clamp_d(v, 0.0, 1e6, 0.0);
+            else if (strcmp(k, "swipe_tilt_deg") == 0) a->swipe_tilt_deg = kc_clamp_d(v, -45.0, 45.0, 0.0);
+            else if (strcmp(k, "flick_lateral_deg") == 0) a->flick_lateral_deg = kc_clamp_d(v, -45.0, 45.0, 0.0);
+            else if (strcmp(k, "mean_time_ms") == 0) a->mean_time_ms = kc_clamp_d(v, 0.0, 60000.0, 0.0);
+            else if (strcmp(k, "mean_corr_ms") == 0) a->mean_corr_ms = kc_clamp_d(v, 0.0, 60000.0, 0.0);
+            else if (strcmp(k, "mean_abs_err_pct") == 0) a->mean_abs_err_pct = kc_clamp_d(v, 0.0, 200.0, 0.0);
+            else if (strcmp(k, "first_shot_acc_pct") == 0) a->first_shot_acc_pct = kc_clamp_d(v, 0.0, 100.0, 0.0);
+            else if (strcmp(k, "rotation_deg") == 0) a->fitted.rotation_deg = kc_clamp_d(v, -25.0, 25.0, 0.0);
+            else if (strcmp(k, "gain_right") == 0) a->fitted.gain_right = kc_clamp_d(v, 0.75, 1.35, 1.0);
+            else if (strcmp(k, "gain_left") == 0) a->fitted.gain_left = kc_clamp_d(v, 0.75, 1.35, 1.0);
+            else if (strcmp(k, "gain_down") == 0) a->fitted.gain_down = kc_clamp_d(v, 0.75, 1.35, 1.0);
+            else if (strcmp(k, "gain_up") == 0) a->fitted.gain_up = kc_clamp_d(v, 0.75, 1.35, 1.0);
         }
         if (kc_ajs_consume(js, '}')) return true;
         if (!kc_ajs_consume(js, ',')) return false;
@@ -856,24 +1132,28 @@ static bool kc_ajs_parse_ab(kc_ajscan_t *js, kc_aim_ab_summary_t *ab) {
     for (;;) {
         char k[40];
         if (!kc_ajs_string(js, k, sizeof(k)) || !kc_ajs_consume(js, ':')) return false;
-        double v = 0.0;
-        if (!kc_ajs_double(js, &v)) {
-            if (!kc_ajs_skip(js, 1)) return false;
-        } else if (strcmp(k, "valid") == 0) ab->valid = (v != 0.0);
-        else if (strcmp(k, "baseline_count") == 0) ab->baseline_count = (uint32_t)kc_clamp_d(v, 0.0, 1e6);
-        else if (strcmp(k, "calib_count") == 0) ab->calib_count = (uint32_t)kc_clamp_d(v, 0.0, 1e6);
-        else if (strcmp(k, "base_time_ms") == 0) ab->base_time_ms = kc_clamp_d(v, 0.0, 60000.0);
-        else if (strcmp(k, "cal_time_ms") == 0) ab->cal_time_ms = kc_clamp_d(v, 0.0, 60000.0);
-        else if (strcmp(k, "base_corr_ms") == 0) ab->base_corr_ms = kc_clamp_d(v, 0.0, 60000.0);
-        else if (strcmp(k, "cal_corr_ms") == 0) ab->cal_corr_ms = kc_clamp_d(v, 0.0, 60000.0);
-        else if (strcmp(k, "base_err_pct") == 0) ab->base_err_pct = kc_clamp_d(v, 0.0, 200.0);
-        else if (strcmp(k, "cal_err_pct") == 0) ab->cal_err_pct = kc_clamp_d(v, 0.0, 200.0);
-        else if (strcmp(k, "base_acc_pct") == 0) ab->base_acc_pct = kc_clamp_d(v, 0.0, 100.0);
-        else if (strcmp(k, "cal_acc_pct") == 0) ab->cal_acc_pct = kc_clamp_d(v, 0.0, 100.0);
-        else if (strcmp(k, "time_delta_ms") == 0) ab->time_delta_ms = kc_clamp_d(v, -60000.0, 60000.0);
-        else if (strcmp(k, "time_delta_pct") == 0) ab->time_delta_pct = kc_clamp_d(v, -1000.0, 1000.0);
-        else if (strcmp(k, "err_delta_pct") == 0) ab->err_delta_pct = kc_clamp_d(v, -200.0, 200.0);
-        else if (strcmp(k, "verdict") == 0) ab->verdict = (v > 0.5) ? 1 : ((v < -0.5) ? -1 : 0);
+        if (strcmp(k, "valid") == 0) {
+            if (!kc_ajs_bool_or_num(js, &ab->valid)) return false;
+        } else {
+            double v = 0.0;
+            if (!kc_ajs_double(js, &v)) {
+                if (!kc_ajs_skip(js, 1)) return false;
+            }
+            else if (strcmp(k, "baseline_count") == 0) ab->baseline_count = (uint32_t)kc_clamp_d(v, 0.0, 1e6, 0.0);
+            else if (strcmp(k, "calib_count") == 0) ab->calib_count = (uint32_t)kc_clamp_d(v, 0.0, 1e6, 0.0);
+            else if (strcmp(k, "base_time_ms") == 0) ab->base_time_ms = kc_clamp_d(v, 0.0, 60000.0, 0.0);
+            else if (strcmp(k, "cal_time_ms") == 0) ab->cal_time_ms = kc_clamp_d(v, 0.0, 60000.0, 0.0);
+            else if (strcmp(k, "base_corr_ms") == 0) ab->base_corr_ms = kc_clamp_d(v, 0.0, 60000.0, 0.0);
+            else if (strcmp(k, "cal_corr_ms") == 0) ab->cal_corr_ms = kc_clamp_d(v, 0.0, 60000.0, 0.0);
+            else if (strcmp(k, "base_err_pct") == 0) ab->base_err_pct = kc_clamp_d(v, 0.0, 200.0, 0.0);
+            else if (strcmp(k, "cal_err_pct") == 0) ab->cal_err_pct = kc_clamp_d(v, 0.0, 200.0, 0.0);
+            else if (strcmp(k, "base_acc_pct") == 0) ab->base_acc_pct = kc_clamp_d(v, 0.0, 100.0, 0.0);
+            else if (strcmp(k, "cal_acc_pct") == 0) ab->cal_acc_pct = kc_clamp_d(v, 0.0, 100.0, 0.0);
+            else if (strcmp(k, "time_delta_ms") == 0) ab->time_delta_ms = kc_clamp_d(v, -60000.0, 60000.0, 0.0);
+            else if (strcmp(k, "time_delta_pct") == 0) ab->time_delta_pct = kc_clamp_d(v, -1000.0, 1000.0, 0.0);
+            else if (strcmp(k, "err_delta_pct") == 0) ab->err_delta_pct = kc_clamp_d(v, -200.0, 200.0, 0.0);
+            else if (strcmp(k, "verdict") == 0) ab->verdict = (v > 0.5) ? 1 : ((v < -0.5) ? -1 : 0);
+        }
 
         if (kc_ajs_consume(js, '}')) return true;
         if (!kc_ajs_consume(js, ',')) return false;
@@ -904,20 +1184,21 @@ bool kc_aim_persist_from_json(const char *json, size_t len, kc_aim_persist_t *ou
             if (!kc_ajs_parse_analysis(&js, &out->analysis)) return false;
         } else if (strcmp(k, "ab") == 0) {
             if (!kc_ajs_parse_ab(&js, &out->ab)) return false;
+        } else if (strcmp(k, "rotation_only") == 0) {
+            if (!kc_ajs_bool_or_num(&js, &out->rotation_only)) return false;
+        } else if (strcmp(k, "m7_only") == 0) {
+            if (!kc_ajs_bool_or_num(&js, &out->m7_only)) return false;
         } else {
             double v = 0.0;
             if (!kc_ajs_double(&js, &v)) {
                 if (!kc_ajs_skip(&js, 1)) return false;
             } else if (strcmp(k, "strength_pct") == 0) {
-                out->strength_pct = (uint8_t)kc_clamp_d(v, 0.0, 100.0);
-            } else if (strcmp(k, "rotation_only") == 0) {
-                out->rotation_only = (v != 0.0);
-            } else if (strcmp(k, "m7_only") == 0) {
-                out->m7_only = (v != 0.0);
+                out->strength_pct = (uint8_t)kc_clamp_d(v, 0.0, 100.0, 60.0);
             }
         }
         if (kc_ajs_consume(&js, '}')) {
-            return has_format;
+            kc_ajs_ws(&js);
+            return has_format && (js.p == js.end);
         }
         if (!kc_ajs_consume(&js, ',')) {
             return false;

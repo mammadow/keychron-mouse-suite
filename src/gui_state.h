@@ -70,6 +70,7 @@
 #define IDC_PAIR_CHK_0    323 /* 323..327 */
 #define IDC_PAIR_APPLY    328
 #define IDC_FACTORY_RESET 329
+#define IDC_PERF_FACTORY_DESC 943
 
 /* Tab 3: Buttons */
 #define IDC_KEY_SCHEMATIC 400
@@ -155,7 +156,9 @@ typedef enum kc_job_kind {
     KC_JOB_READ_MACRO,
     KC_JOB_WRITE_MACRO,
     KC_JOB_RESET,
-    KC_JOB_APPLY_SNAPSHOT
+    KC_JOB_APPLY_SNAPSHOT,
+    KC_JOB_RA_APPLY,
+    KC_JOB_RA_RESET
 } kc_job_kind_t;
 
 typedef struct kc_gui_job {
@@ -172,6 +175,9 @@ typedef struct kc_gui_job {
     kc_m7_profile_snapshot_t snap;
     kc_m7_features_t features;
     uint16_t fw_ver;
+    kc_ra_profile_fields_t ra_cfg;
+    bool ra_m7_only;
+    wchar_t ra_writer[MAX_PATH];
 } kc_gui_job_t;
 
 typedef struct kc_gui_job_result {
@@ -221,6 +227,7 @@ typedef struct kc_gui_app {
     bool busy;
     kc_gui_job_t pending_job;
     bool has_pending_job;
+    bool pending_hotplug_refresh;
     kc_m7_hid_t hid;
 
     /* Current mouse state + drafts */
@@ -304,6 +311,7 @@ bool kc_gui_macros_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis)
 void kc_gui_macros_on_dpi_changed(kc_gui_app_t *app);
 bool kc_gui_macros_handle_record_key(kc_gui_app_t *app, UINT msg, WPARAM vk, LPARAM lparam);
 void kc_gui_macros_on_device_macro_loaded(kc_gui_app_t *app, const kc_m7_macro_t *macro);
+void kc_gui_macros_flush_footer(kc_gui_app_t *app);
 
 /* Tab 5 (index 4): Aim Lab */
 bool kc_gui_aim_create_page(kc_gui_app_t *app);

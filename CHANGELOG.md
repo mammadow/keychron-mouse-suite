@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to **Keychron Mouse Suite** are documented in this file.
+
+## [2.1.0] - 2026-12-16
+
+### Security & Updater
+- Replaced `cmd.exe` / `%TEMP%` self-update staging with a native Win32 `--apply-update` / `--cleanup-update` helper staged inside `<install_dir>\.kc_upd_<pid>_<rand64>` using `BCryptGenRandom`, `OpenProcess(SYNCHRONIZE)` parent wait, atomic NTFS rename-aside backups (`*.old`), and reparse-point/junction-safe directory deletion.
+- Added strict GitHub Release URL prefix/character allowlist checks (`kc_validate_release_url`), recursive Scoop manifest parsing requiring nested `"architecture" -> "64bit"`, TLS 1.2/1.3 enforcement, immediate `kc_updater_cancel_active_http()` cancellation on tray shutdown, and hardened WinHTTP error handling.
+- Hardened Win32 DLL search paths (`SetSearchPathMode` / `SetDefaultDllDirectories` at startup) and `SearchPathW` lookup for `writer.exe` (`%PATH%` only, avoiding CWD DLL/EXE planting), plus `OFN_NOCHANGEDIR` across file dialogs.
+- Enabled PE exploit mitigations across all MinGW and MSVC targets (`DYNAMICBASE`, `NXCOMPAT`, `HIGHENTROPYVA`, `TSAWARE`, MSVC `/guard:cf`) with `<trustInfo asInvoker>` and `<longPathAware>` manifests, while maintaining zero external runtime DLL dependencies.
+
+### HID, Protocol & Firmware Correctness
+- Serialized vendor HID transfers with cancellable `kc_hid_lock_vendor_bus_ex` that aborts safely if acquisition is cancelled/interrupted instead of proceeding unlocked, and fixed `CM_Get_Parent`/`CM_Get_Device_IDW` buffer bounds, `MI_XX` boundary parsing, and vendor usage-page `< 0xFF00` filtering.
+- Improved standard HID battery scaling (`int64_t` / `HidP_GetScaledUsageValue` with streaming enumeration) and BLE GATT handling (`BLUETOOTH_GATT_FLAG_FORCE_READ_FROM_DEVICE` fallback + wired-USB preemption).
+- Fixed M7 protocol edge cases: `base_config` angle decoding (`>= 128U`) and field clamping, `kc_m7_sort_dpi_stages` index tracking across all 3 work modes, `kc_m7_prepare_macro_for_tx` aliasing safety, macro body zero-padding and modifier decoding, `kc_m7_build_pair_keys_set_req` command byte (`0x09`), and M7/Aim JSON parsers rejecting non-finite numbers, exponent bombs, control characters, and trailing data.
+- Hardened `m7_hid_win` overlapped I/O (`WAIT_FAILED` guard, zeroed RX buffers, exact length validation, and `stop_event` abort handling) and removed dead keys-read commands.
+
+### 8,000 Hz Aim Lab & RawAccel Integration
+- Extracted 8000 Hz Raw Input wrist-swipe and EMA ballistic flick trackers (`kc_aim_swipe_tracker_*`, `kc_aim_flick_tracker_*`) into pure testable C (`aim_calib.c/.h`) and expanded `writer_path` to `780` UTF-8 bytes.
+- Scaled arena cursor sensitivity by monitor DPI, debounced window reactivation clicks, guaranteed clean modal window/cursor/Raw Input teardown, aligned `RAWINPUT` buffers via union, and checked `RegisterRawInputDevices` return values.
+- Moved `writer.exe` Apply & Reset execution off the UI thread onto the worker queue (`KC_JOB_RA_APPLY`, `KC_JOB_RA_RESET`), disabled `Apply to RawAccel` until a valid calibration and driver exist, and re-probed driver status on Refresh and Tab 5 entry.
+
+### GUI, Theme, DPI & Accessibility
+- Replaced blocking `Sleep` delays in the worker thread with `stop_event`-interruptible waits, widened shutdown worker join to `8s` with queued payload draining, and deferred `WM_DEVICECHANGE` hotplug refreshes that arrive while busy.
+- Eliminated toggle/button repaint flicker via `WM_SETREDRAW` batching and double-buffered header profile pills, DPI/Polling stage pills, and macro lists; fixed Dark/Light mode stage contrast, `TBM_GETCHANNELRECT` trackbar geometry, and card/button layout geometry down to `1020x760`.
+- Added full `WS_TABSTOP` / `WS_EX_CONTROLPARENT` / `IsDialogMessageW` keyboard navigation (including arrow-key mouse schematic selection), crisp focus rings, accessible control labels, and GUI `--version` / `--help` flags.
+- Preserved truncated UTF-8/UTF-16 strings cleanly instead of blanking on buffer limits, and fixed atomic macro step capacity checks, footer commit flushing across tab/selection changes, and Game Burst category defaults.
+
+### Build, CI & Tests
+- Updated `.github/workflows/ci.yml` with explicit `permissions`, `concurrency`, and native PowerShell `vswhere.exe` + `Launch-VsDevShell.ps1` (removing the deprecated `ilammy/msvc-dev-cmd@v1` Node action), and added `msvc-release` preset to `CMakePresets.json`.
+- Expanded `tests/test_core.c` and `tests/test_win.c` with regression coverage for protocol/JSON/manifest hardening, 8000 Hz Aim trackers, SHA-256 verification, Registry settings migration, UTF-8/16 truncation, high-DPI icon rendering, and `keychron-battery.exe` CLI subprocess validation.
+
+## [2.0.1] - 2026-12-06
+- Redesigned custom high-contrast `gui.ico` application icon and improved GUI visual polish, header pills, and pair-key controls.
+
+## [2.0.0] - 2026-11-29
+- Introduced the native 5-tab `keychron-mouse-gui.exe` M7 8K Configurator and 8,000 Hz Raw Input Aim Lab with RawAccel v1.7.0 integration alongside `keychron-battery-tray.exe` and `keychron-battery.exe`.

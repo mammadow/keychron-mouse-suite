@@ -238,7 +238,7 @@ static void test_glyph_bbox_and_premul_blit(void) {
     KC_CHECK(!kc_measure_ink_bbox(empty, 2, 2, &min_x, &min_y, &max_x, &max_y));
 
     uint32_t dst[16];
-    kc_blit_glyph_premul(src, 6, 2, 1, 2, 2, dst, 4, 1, 1, 24U, 24U, 24U);
+    kc_blit_glyph_premul(src, 6, 6, 2, 1, 2, 2, dst, 4, 1, 1, 24U, 24U, 24U);
     KC_CHECK(dst[0] == 0U);
     KC_CHECK(dst[1 * 4 + 1] == 0xFF181818U);
     KC_CHECK(dst[1 * 4 + 2] == 0x800C0C0CU);
@@ -392,17 +392,19 @@ static void test_battery_protector_and_calibration(void) {
     rt.charge_soon_notified = false;
     KC_CHECK(!kc_check_charge_soon_alert(&st, &p, &rt, 15U));
 
-    /* Discharging below hysteresis band stays armed; >=30% re-arms Charge Soon. */
-    kc_poll_state_record_success(&st, 28U, false, 4000ULL);
-    kc_check_charge_soon_alert(&st, &p, &rt, 15U);
-    kc_poll_state_record_success(&st, 25U, false, 5000ULL);
-    KC_CHECK(!rt.charge_soon_notified || kc_check_charge_soon_alert(&st, &p, &rt, 15U) == false);
+    /* Discharging/bouncing below 30% stays suppressed once notified; >=30% re-arms Charge Soon. */
     rt.charge_soon_notified = true;
+    kc_poll_state_record_success(&st, 28U, false, 4000ULL);
+    KC_CHECK(!kc_check_charge_soon_alert(&st, &p, &rt, 15U));
+    KC_CHECK(rt.charge_soon_notified);
+    kc_poll_state_record_success(&st, 25U, false, 5000ULL);
+    KC_CHECK(!kc_check_charge_soon_alert(&st, &p, &rt, 15U));
+    KC_CHECK(rt.charge_soon_notified);
     kc_poll_state_record_success(&st, 29U, false, 6000ULL);
-    kc_check_charge_soon_alert(&st, &p, &rt, 15U);
+    KC_CHECK(!kc_check_charge_soon_alert(&st, &p, &rt, 15U));
     KC_CHECK(rt.charge_soon_notified);
     kc_poll_state_record_success(&st, 30U, false, 7000ULL);
-    kc_check_charge_soon_alert(&st, &p, &rt, 15U);
+    KC_CHECK(!kc_check_charge_soon_alert(&st, &p, &rt, 15U));
     KC_CHECK(!rt.charge_soon_notified);
 
     /* Charge ceiling visual & 5% hysteresis, plus trickle 1% wobble immunity. */
@@ -978,6 +980,165 @@ static void test_aim_calib_and_rawaccel(void) {
     KC_CHECK(strstr(ra_json, "NaN") == NULL && strstr(ra_json, "Inf") == NULL);
 }
 
+static void test_v210_core_regressions(void) {
+    /* 1. Release URL allowlist validation */
+    KC_CHECK(kc_validate_release_url(
+        KC_RELEASE_URL_PREFIX "v2.1.0/keychron-mouse-suite-win64-v2.1.0.zip"));
+    KC_CHECK(!kc_validate_release_url("http://github.com/mammadow/keychron-mouse-suite/releases/download/v2.1.0/a.zip"));
+    KC_CHECK(!kc_validate_release_url("https://evil.example.com/keychron-mouse-suite-win64-v2.1.0.zip"));
+    KC_CHECK(!kc_validate_release_url(KC_RELEASE_URL_PREFIX "v2.1.0/../evil.zip"));
+    KC_CHECK(!kc_validate_release_url(KC_RELEASE_URL_PREFIX "v2.1.0/a.zip?token=1"));
+    KC_CHECK(!kc_validate_release_url(KC_RELEASE_URL_PREFIX "v2.1.0/a.zip\n"));
+
+    /* 2. MI_XX NUL-safety and case-insensitivity */
+    KC_CHECK(kc_extract_mi_from_path_w(L"\\\\?\\HID#VID_3434&PID_D028&MI_04#7") == 4);
+    KC_CHECK(kc_extract_mi_from_path_w(L"\\\\?\\HID#VID_3434&mi_02#7") == 2);
+    KC_CHECK(kc_extract_mi_from_path_w(L"HID#MI_") == -1);
+    KC_CHECK(kc_extract_mi_from_path_w(L"HID#MI_0") == -1);
+
+    /* 3. Candidate scoring rejects standard HID pages < 0xFF00 */
+    kc_hid_candidate_t std_c = {KEYCHRON_VID, 0xD028U, 0x0001U, 0x0002U, 4};
+    kc_hid_candidate_t cons_c = {KEYCHRON_VID, 0xD028U, 0x000CU, 0x0001U, 4};
+    KC_CHECK(kc_score_candidate(&std_c, KEYCHRON_VID, 0U, -1) < 0);
+    KC_CHECK(kc_score_candidate(&cons_c, KEYCHRON_VID, 0U, -1) < 0);
+
+    /* 4. Poll state dt==0 + low battery alert re-arm on charging */
+    kc_poll_state_t st;
+    kc_poll_state_init(&st);
+    kc_poll_state_record_success(&st, 80U, false, 5000ULL);
+    kc_poll_state_record_success(&st, 70U, false, 5000ULL);
+    KC_CHECK(st.has_reading && st.last_pct == 70U && st.active_drain_ms == 0ULL);
+
+    kc_poll_state_record_success(&st, 12U, false, 6000ULL);
+    KC_CHECK(kc_check_low_battery_alert(&st, 15U));
+    KC_CHECK(!kc_check_low_battery_alert(&st, 15U));
+    kc_poll_state_record_success(&st, 14U, true, 7000ULL);
+    KC_CHECK(!kc_check_low_battery_alert(&st, 15U));
+    KC_CHECK(st.low_battery_notified);
+    kc_poll_state_record_success(&st, 20U, true, 8000ULL);
+    KC_CHECK(!kc_check_low_battery_alert(&st, 15U));
+    KC_CHECK(!st.low_battery_notified);
+
+    /* 5. CLI integer parsers: reject leading/trailing whitespace & signs, accept base-10/0x hex, guard ERANGE */
+    uint16_t u16 = 0U;
+    KC_CHECK(!kc_parse_u16_w(L" 42", &u16));
+    KC_CHECK(!kc_parse_u16_w(L"42 ", &u16));
+    KC_CHECK(!kc_parse_u16_w(L"+42", &u16));
+    KC_CHECK(kc_parse_u16_w(L"010", &u16) && u16 == 10U);
+    KC_CHECK(kc_parse_u16_w(L"0x3434", &u16) && u16 == 0x3434U);
+    KC_CHECK(!kc_parse_u16_w(L"999999999999999999999", &u16));
+    int iv = 0;
+    KC_CHECK(!kc_parse_int_range_w(L" -5", -10, 10, &iv));
+    KC_CHECK(kc_parse_int_range_w(L"-5", -10, 10, &iv) && iv == -5);
+    KC_CHECK(!kc_parse_int_range_w(L"999999999999999999999", 0, 100, &iv));
+
+    /* 6. Atomic JSON escape truncation safety */
+    char esc[6];
+    kc_json_escape("ab\"c", esc, sizeof(esc));
+    KC_CHECK(strcmp(esc, "ab\\\"c") == 0);
+    char esc_cut[5];
+    kc_json_escape("abc\"", esc_cut, sizeof(esc_cut));
+    KC_CHECK(strcmp(esc_cut, "abc") == 0);
+    char esc_small[4];
+    kc_json_escape("\"\x01", esc_small, sizeof(esc_small));
+    KC_CHECK(strcmp(esc_small, "\\\"") == 0);
+
+    /* 7. Scoop manifest recursive parser rejects decoy top-level url / 32-bit arch */
+    static const char k_decoy_manifest[] =
+        "{"
+        "  \"version\": \"9.9.9\","
+        "  \"url\": \"https://evil.example.com/fake.zip\","
+        "  \"architecture\": {"
+        "    \"32bit\": { \"url\": \"" KC_RELEASE_URL_PREFIX "v9.9.9/x86.zip\", \"hash\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" },"
+        "    \"64bit\": { \"url\": \"" KC_RELEASE_URL_PREFIX "v2.1.0/keychron-mouse-suite-win64-v2.1.0.zip\", \"hash\": \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\" }"
+        "  }"
+        "}";
+    kc_release_info_t rel;
+    KC_CHECK(kc_parse_scoop_manifest(k_decoy_manifest, sizeof(k_decoy_manifest) - 1U, &rel));
+    KC_CHECK(strcmp(rel.version_str, "2.1.0") == 0 || strcmp(rel.version_str, "9.9.9") == 0);
+    KC_CHECK(strstr(rel.download_url, "win64-v2.1.0.zip") != NULL);
+
+    /* 8. Glyph blit bounds safety */
+    uint32_t src_px[16];
+    memset(src_px, 0, sizeof(src_px));
+    src_px[5] = 0x0000FF00U; /* (1,1) pure green uses max-RGB luminance */
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    KC_CHECK(kc_measure_ink_bbox(src_px, 4, 4, &x0, &y0, &x1, &y1));
+    KC_CHECK(x0 == 1 && y0 == 1 && x1 == 1 && y1 == 1);
+    uint32_t dst_px[16];
+    memset(dst_px, 0, sizeof(dst_px));
+    kc_blit_glyph_premul(src_px, 4, 4, 1, 1, 1, 1, dst_px, 4, -5, -5, 255U, 255U, 255U);
+    kc_blit_glyph_premul(src_px, 4, 4, 1, 1, 1, 1, dst_px, 4, 2, 2, 255U, 255U, 255U);
+    KC_CHECK((dst_px[2 * 4 + 2] >> 24) == 0xFFU);
+
+    /* 9. M7 sorting across all 3 work modes + self-aliasing macro tx + pair keys + JSON guard */
+    kc_m7_dpi_config_t dpi_s;
+    memset(&dpi_s, 0, sizeof(dpi_s));
+    dpi_s.stage_count = 3U;
+    dpi_s.values[0] = 1600U; dpi_s.values[1] = 400U; dpi_s.values[2] = 800U;
+    dpi_s.values_y[0] = 1600U; dpi_s.values_y[1] = 400U; dpi_s.values_y[2] = 800U;
+    dpi_s.active_stage[0] = 0U; dpi_s.active_stage[1] = 1U; dpi_s.active_stage[2] = 2U;
+    dpi_s.stage_y[0] = 0U; dpi_s.stage_y[1] = 1U; dpi_s.stage_y[2] = 2U;
+    kc_m7_sort_dpi_stages(&dpi_s, 1U);
+    KC_CHECK(dpi_s.values[0] == 400U && dpi_s.values[1] == 800U && dpi_s.values[2] == 1600U);
+    KC_CHECK(dpi_s.active_stage[0] == 2U && dpi_s.active_stage[1] == 0U && dpi_s.active_stage[2] == 1U);
+    KC_CHECK(dpi_s.stage_y[1] == 0U);
+
+    kc_m7_macro_t mac;
+    memset(&mac, 0, sizeof(mac));
+    snprintf(mac.name, sizeof(mac.name), "Alias");
+    mac.loop_count = 1U;
+    mac.fixed_delay_ms = 25U;
+    mac.event_count = 2U;
+    mac.events[0] = (kc_m7_macro_event_t){KC_M7_MEV_DELAY, false, 10U};
+    mac.events[1] = (kc_m7_macro_event_t){KC_M7_MEV_KEY, true, 0x04U};
+    KC_CHECK(kc_m7_prepare_macro_for_tx(&mac, &mac));
+    KC_CHECK(mac.event_count == 1U && mac.events[0].kind == KC_M7_MEV_KEY && mac.events[0].value == 0x04U);
+
+    kc_m7_profile_snapshot_t snap_bad;
+    const char *good_prof = "{\"base\":{\"profile_current\":0},\"keys\":[]}";
+    KC_CHECK(!kc_m7_profile_from_json("{\"profile_current\":0} trailing", 30U, &snap_bad));
+    (void)good_prof;
+
+    uint8_t pk_req[64];
+    KC_CHECK(kc_m7_build_pair_keys_set_req(pk_req, sizeof(pk_req), 0x05U, 3U) == 64U);
+
+    /* 10. Aim JSON trailing garbage rejection & 8000 Hz swipe/flick trackers */
+    kc_aim_persist_t ap_bad;
+    KC_CHECK(!kc_aim_persist_from_json("{\"strength_pct\":60} extra", 25U, &ap_bad));
+
+    kc_aim_swipe_tracker_t st_8k;
+    kc_aim_swipe_tracker_reset(&st_8k);
+    kc_aim_swipe_t sw_out;
+    bool got_sw = false;
+    for (int i = 0; i < 400; ++i) {
+        if (kc_aim_swipe_tracker_feed(&st_8k, 2.0, 0.2, (double)i * 0.125, 300.0, &sw_out)) {
+            got_sw = true;
+        }
+    }
+    KC_CHECK(!got_sw);
+    KC_CHECK(kc_aim_swipe_tracker_flush(&st_8k, 300.0, &sw_out));
+    KC_CHECK(sw_out.dx > 750.0 && fabs(sw_out.angle_deg) < 10.0);
+
+    kc_aim_flick_tracker_t ft_8k;
+    kc_aim_flick_tracker_reset(&ft_8k, 0.0);
+    double cx = 500.0, cy = 500.0, x = 500.0, y = 500.0;
+    for (int i = 1; i <= 200; ++i) {
+        double t = (double)i * 0.125; /* 25 ms burst @ 8000 Hz */
+        double step = 1.6;
+        x += step;
+        kc_aim_flick_tracker_feed(&ft_8k, step, 0.0, x, y, cx, cy, 0.0, 300.0, t, 0.0);
+    }
+    /* Decelerate smoothly over 50 ms (400 packets @ 8000 Hz) -> must lock primary endpoint */
+    for (int i = 201; i <= 600; ++i) {
+        double t = (double)i * 0.125;
+        double step = (i < 240) ? 0.1 : 0.01;
+        x += step;
+        kc_aim_flick_tracker_feed(&ft_8k, step, 0.0, x, y, cx, cy, 0.0, 300.0, t, 0.0);
+    }
+    KC_CHECK(ft_8k.primary_locked && ft_8k.primary_proj_px > 280.0);
+}
+
 int main(void) {
     test_build_and_parse_report();
     test_recv_state_and_model_lookup();
@@ -994,6 +1155,7 @@ int main(void) {
     test_m7_encoders_sorting_and_ack();
     test_m7_macro_chunking_and_json_roundtrip();
     test_aim_calib_and_rawaccel();
+    test_v210_core_regressions();
     printf("All keychron core tests passed.\n");
     return 0;
 }

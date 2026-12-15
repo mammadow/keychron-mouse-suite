@@ -12,20 +12,21 @@ Built directly against Win32, ComCtl32 v6, Windows HID, Raw Input, and CfgMgr32 
 
 | Binary | Size (Release x64) | Role |
 |---|---|---|
-| `keychron-battery-tray.exe` | `89.5 KB` | System tray battery monitor, Battery Protector, and launcher |
-| `keychron-mouse-gui.exe` | `387.5 KB` | Native 5-tab Keychron M7 8K configurator and Raw Input Aim Lab |
-| `keychron-battery.exe` | `44.0 KB` | Console/scripting utility (`--raw`, `--json`, `--watch`, `--list`) |
+| `keychron-battery-tray.exe` | `101.0 KB` | System tray battery monitor, Battery Protector, and launcher |
+| `keychron-mouse-gui.exe` | `413.0 KB` | Native 5-tab Keychron M7 8K configurator and Raw Input Aim Lab |
+| `keychron-battery.exe` | `48.5 KB` | Console/scripting utility (`--raw`, `--json`, `--watch`, `--list`) |
 
 ## Mouse Configurator & Aim Lab (`keychron-mouse-gui.exe`)
 
 Launch `keychron-mouse-gui.exe` directly or right-click the tray icon and choose **Configure Mouse...**. All vendor HID reads and writes share the named bus mutex `Local\KeychronVendorHidIoMutex` so the tray and GUI never collide on the receiver pipe.
 
-- **Profiles (`P1`–`P5`)**: switch active onboard profiles (`0x0E`), rename profiles locally, import/export JSON snapshots (`keychron-m7-8k-profile.json`), or dump live state cleanly from the command line with `--dump-json`.
-- **DPI & Polling**: configure 1–6 active DPI stages (split X/Y or locked, per-stage RGB indicator color, sensor preset reset) and independent wired/wireless polling rates (`125 Hz`–`8000 Hz`).
-- **Performance & Power**: Lift-Off Distance (`Low` / `Med` / `High`), Motion Sync, Angle Snap, Ripple Control, `20k` FPS sensor mode, debounce time (`0–50 ms` plus per-key debounce), wireless sleep timer (`0.5–30 min`), and Ultra-Link pair-key hold timing.
-- **Buttons**: full remap matrix with mouse, keyboard (`HidUsage` + 8-bit Left/Right modifier flags), DPI, profile cycle, macro slot, and disabled bindings, plus **Left-Click lock** confirmation before overwriting Button 1.
+- **Profiles (`P1`–`P5`)**: switch active onboard profiles (`0x0E`), rename profiles locally, import/export JSON snapshots (`keychron-m7-8k-profile.json`) with Left-Click safety validation, or inspect CLI flags (`--dump-json`, `--version`, `--help`).
+- **DPI & Polling**: configure 1–5 active DPI stages (split X/Y or locked, per-stage color indicator, sensor preset reset) and independent wired/wireless polling rates (`125 Hz`–`8000 Hz`).
+- **Performance & Power**: Lift-Off Distance (`0.7` / `1.0` / `2.0 mm`), Motion Sync, Angle Snap, Ripple Control, `20k` FPS sensor mode, debounce time (`0–20 ms` plus per-key debounce), wireless sleep timer (`1–240 min`), and Ultra-Link pair-key hold timing.
+- **Buttons**: full remap matrix with mouse, keyboard (`HidUsage` + 8-bit Left/Right modifier flags), DPI, profile cycle, macro slot, and disabled bindings, plus **Left-Click lock** confirmation before overwriting Button 1 and arrow-key navigation across the schematic.
 - **Macros**: live keyboard/mouse recorder, step editor, Fixed Interval vs Recorded Delay transmission handling, short (`0x54`) and multi-chunk long (`0x71`/`0x72`) macro upload/readback (`0x64`), and local macro library persistence.
-- **Aim Lab**: 8,000 Hz `WM_INPUT` 360-degree horizontal & directional sweep trainer that measures wrist-tilt angle, polar bias/skew, speed curve fit, blind A/B testing, and optional signed RawAccel v1.7.0 `settings.json` generation and `writer.exe` deployment scoped strictly to Keychron M7 8K / Ultra-Link 8K hardware IDs (`HID\VID_3434&PID_D028&MI_00`, `HID\VID_3434&PID_D056&MI_00`).
+- **Aim Lab**: 8,000 Hz `WM_INPUT` 360-degree horizontal & directional sweep trainer that measures wrist-tilt angle, polar bias/skew, speed curve fit, blind A/B testing, and asynchronous signed RawAccel v1.7.0 `settings.json` generation and `writer.exe` deployment scoped strictly to Keychron M7 8K / Ultra-Link 8K hardware IDs (`HID\VID_3434&PID_D028&MI_00`, `HID\VID_3434&PID_D056&MI_00`).
+- **Keyboard Shortcuts & Accessibility**: `Ctrl+1`–`Ctrl+5` and `Ctrl+Tab`/`Ctrl+Shift+Tab` switch tabs; `Tab`/`Shift+Tab` and arrow keys navigate all controls cleanly in Dark or Light mode.
 
 ## Battery Tray & Protector (`keychron-battery-tray.exe`)
 
@@ -64,7 +65,7 @@ Measured live on Windows x64 (`keychron-battery-tray.exe`, Ultra-Link 8K `2.4GHz
 - **Active drain estimator**: tracks discharging usage across connected intervals (excluding idle sleep and offline gaps) to estimate `%/h` drain rate and remaining active hours in the tray menu.
 - **Event-driven wakeups & instant exit**: uses `WM_POWERBROADCAST` resume, `GUID_CONSOLE_DISPLAY_STATE` Modern Standby wake (60s cooldown), VID-filtered `WM_DEVICECHANGE` hotplug (`1.5s` settle on USB unplug), on-demand Raw Input mouse wake (`VID_3434` only — ignores touchpads and other mice, and scales prolonged sleep backoff up to your `Poll interval` while armed), `TaskbarCreated` recovery, and `CancelIoEx` cancellation on quit.
 - **Per-Monitor V2 DPI & theme aware**: adapts live to `WM_DPICHANGED`, `WM_DISPLAYCHANGE`, and `ImmersiveColorSet` (`SystemUsesLightTheme`).
-- **Persisted state & self-update**: stores tray settings and Battery Protector counters under `HKCU\Software\KeychronMouseSuite`, GUI/Aim Lab configs (`m7_config.json`, `m7_aim_calib.json`, `rawaccel_m7_settings.json`) under `%APPDATA%\KeychronMouseSuite`, and auto-start under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\KeychronMouseSuite` (with automatic one-time migration from `KeychronBatteryTray`). Clicking **Check for updates...** lazy-loads `winhttp.dll` + `bcrypt.dll` to verify SHA-256 and update all suite binaries from GitHub Releases.
+- **Persisted state & native self-update**: stores tray settings and Battery Protector counters under `HKCU\Software\KeychronMouseSuite`, GUI/Aim Lab configs (`m7_config.json`, `m7_aim_calib.json`, `rawaccel_m7_settings.json`) under `%APPDATA%\KeychronMouseSuite`, and auto-start under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\KeychronMouseSuite` (with automatic one-time migration from `KeychronBatteryTray`). Clicking **Check for updates...** lazy-loads `winhttp.dll` + `bcrypt.dll`, validates the release URL and SHA-256 digest, and runs a native `--apply-update` atomic binary swap inside the install directory without spawning `cmd.exe`.
 
 ### Tray Menu
 
@@ -138,20 +139,21 @@ cmake --build --preset release --parallel
 ctest --preset release --verbose
 ```
 
-### Visual Studio / MSVC (x64 Native Tools Command Prompt)
+### Visual Studio / MSVC (CMake Preset or x64 Native Tools Command Prompt)
 
 ```powershell
-cmake -B build-msvc -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build-msvc --parallel
-ctest --test-dir build-msvc --output-on-failure --verbose
+# From an initialized MSVC x64 Developer Shell (Launch-VsDevShell.ps1 -Arch amd64):
+cmake --preset msvc-release
+cmake --build --preset msvc-release --parallel
+ctest --preset msvc-release --verbose
 ```
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `src/` | Pure C17 protocol/math (`protocol`, `m7_protocol`, `glyph_blit`, `aim_calib`) + Win32 implementation (`hid_win`, `m7_hid_win`, `aim_rawaccel_win`, `icon_render`, `settings_win`, `updater_win`, `gui_storage_win`, `gui_main`, `gui_tab_*`, `tray_main`, `cli_main`) |
-| `assets/` | PerMonitorV2 DPI manifests (`app.manifest`, `gui.manifest`), `app.ico`, version template (`version.h.in`, `version_info.rc`), and binary `.rc` files |
+| `src/` | Pure C17 protocol/math (`protocol`, `m7_protocol`, `glyph_blit`, `aim_calib`) + Win32 implementation (`hid_win`, `m7_hid_win`, `aim_rawaccel_win`, `icon_render`, `settings_win`, `updater_win`, `gui_storage_win`, `gui_theme`, `gui_main`, `gui_tab_*`, `tray_main`, `cli_main`) |
+| `assets/` | PerMonitorV2 DPI & `longPathAware` manifests (`app.manifest`, `gui.manifest`), icons (`app.ico`, `gui.ico`), version template (`version.h.in`, `version_info.rc`), and binary `.rc` files |
 | `tests/` | CTest suites (`test_core.c`, `test_win.c`) |
 | `packaging/scoop/` | Scoop package manifest template (`keychron-mouse-suite.json`) |
 | `.github/workflows/` | MinGW (Release/Debug) + MSVC CI and automated tag-release workflows |

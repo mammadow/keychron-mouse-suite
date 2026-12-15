@@ -35,8 +35,26 @@ static void kc_ra_wide_to_utf8(const wchar_t *w, char *out, size_t cap) {
         return;
     }
     int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL);
-    if (n <= 0) out[0] = '\0';
-    out[cap - 1U] = '\0';
+    if (n > 0) {
+        out[cap - 1U] = '\0';
+        return;
+    }
+    if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+        size_t wlen = wcslen(w);
+        while (wlen > 0U) {
+            if (w[wlen - 1U] >= 0xD800U && w[wlen - 1U] <= 0xDBFFU) {
+                wlen--;
+                if (wlen == 0U) break;
+            }
+            int u = WideCharToMultiByte(CP_UTF8, 0, w, (int)wlen, out, (int)(cap - 1U), NULL, NULL);
+            if (u > 0) {
+                out[u] = '\0';
+                return;
+            }
+            wlen--;
+        }
+    }
+    out[0] = '\0';
 }
 
 static void kc_ra_utf8_to_wide(const char *s, wchar_t *out, size_t cap) {
@@ -46,8 +64,26 @@ static void kc_ra_utf8_to_wide(const char *s, wchar_t *out, size_t cap) {
         return;
     }
     int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, (int)cap);
-    if (n <= 0) out[0] = L'\0';
-    out[cap - 1U] = L'\0';
+    if (n > 0) {
+        out[cap - 1U] = L'\0';
+        return;
+    }
+    if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+        size_t slen = strlen(s);
+        while (slen > 0U) {
+            while (slen > 0U && ((unsigned char)s[slen] & 0xC0U) == 0x80U) {
+                slen--;
+            }
+            if (slen == 0U) break;
+            int w = MultiByteToWideChar(CP_UTF8, 0, s, (int)slen, out, (int)(cap - 1U));
+            if (w > 0) {
+                out[w] = L'\0';
+                return;
+            }
+            slen--;
+        }
+    }
+    out[0] = L'\0';
 }
 
 static bool kc_ra_get_named_dir(const wchar_t *folder, wchar_t out_dir[MAX_PATH], bool create_dir) {
@@ -67,15 +103,19 @@ static bool kc_ra_get_config_dir(wchar_t out_dir[MAX_PATH], bool create_dir) {
 }
 
 static bool kc_ra_write_atomic(const wchar_t *path, const char *data, size_t len) {
-    if (!path || !data || len == 0U) return false;
-    wchar_t tmp[MAX_PATH];
-    _snwprintf(tmp, MAX_PATH, L"%ls.tmp", path);
-    tmp[MAX_PATH - 1U] = L'\0';
+    if (!path || !path[0] || !data || len == 0U) return false;
+    wchar_t tmp[MAX_PATH + 32];
+    int tn = _snwprintf(tmp, MAX_PATH + 32, L"%ls.%lu.tmp", path, (unsigned long)GetCurrentProcessId());
+    if (tn <= 0 || tn >= MAX_PATH + 32) return false;
+    tmp[MAX_PATH + 31] = L'\0';
 
     HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0U, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD wr = 0U;
     BOOL ok = WriteFile(h, data, (DWORD)len, &wr, NULL);
+    if (ok && wr == (DWORD)len) {
+        FlushFileBuffers(h);
+    }
     CloseHandle(h);
     if (!ok || wr != (DWORD)len) {
         DeleteFileW(tmp);
@@ -89,8 +129,8 @@ static bool kc_ra_write_atomic(const wchar_t *path, const char *data, size_t len
 }
 
 static bool kc_ra_read_file_utf8(const wchar_t *path, char **out_buf, size_t *out_len) {
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER sz;
     if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (LONGLONG)KC_AIM_MAX_JSON_BYTES) {
@@ -103,16 +143,20 @@ static bool kc_ra_read_file_utf8(const wchar_t *path, char **out_buf, size_t *ou
         CloseHandle(h);
         return false;
     }
-    DWORD rd = 0U;
-    BOOL ok = ReadFile(h, buf, (DWORD)len, &rd, NULL);
-    CloseHandle(h);
-    if (!ok || rd == 0U) {
-        free(buf);
-        return false;
+    size_t total_rd = 0U;
+    while (total_rd < len) {
+        DWORD chunk = 0U;
+        if (!ReadFile(h, buf + total_rd, (DWORD)(len - total_rd), &chunk, NULL) || chunk == 0U) {
+            CloseHandle(h);
+            free(buf);
+            return false;
+        }
+        total_rd += (size_t)chunk;
     }
-    buf[rd] = '\0';
+    CloseHandle(h);
+    buf[total_rd] = '\0';
     *out_buf = buf;
-    *out_len = (size_t)rd;
+    *out_len = total_rd;
     return true;
 }
 
@@ -120,7 +164,8 @@ void kc_ra_probe_status(const char *saved_writer_utf8, kc_ra_status_t *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
 
-    HANDLE drv = CreateFileW(L"\\\\.\\rawaccel", 0U, 0U, NULL, OPEN_EXISTING, 0U, NULL);
+    HANDLE drv = CreateFileW(L"\\\\.\\rawaccel", 0U, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             NULL, OPEN_EXISTING, 0U, NULL);
     if (drv != INVALID_HANDLE_VALUE) {
         out->driver_installed = true;
         CloseHandle(drv);
@@ -191,11 +236,34 @@ void kc_ra_probe_status(const char *saved_writer_utf8, kc_ra_status_t *out) {
         }
     }
 
-    if (SearchPathW(NULL, L"writer.exe", NULL, MAX_PATH, cand, NULL) > 0U &&
-        kc_ra_file_exists(cand)) {
-        wcsncpy(out->writer_path, cand, MAX_PATH - 1U);
-        out->writer_found = true;
+    wchar_t *path_env = (wchar_t *)calloc(32768U, sizeof(wchar_t));
+    if (path_env) {
+        DWORD plen = GetEnvironmentVariableW(L"PATH", path_env, 32768U);
+        if (plen > 0U && plen < 32768U) {
+            if (SearchPathW(path_env, L"writer.exe", NULL, MAX_PATH, cand, NULL) > 0U &&
+                kc_ra_file_exists(cand)) {
+                wcsncpy(out->writer_path, cand, MAX_PATH - 1U);
+                out->writer_path[MAX_PATH - 1U] = L'\0';
+                out->writer_found = true;
+            }
+        }
+        free(path_env);
     }
+}
+
+static bool kc_ra_is_keychron_mouse_hwid(const char *id_a) {
+    if (!id_a || !kc_ra_find_substr_ci_a(id_a, "VID_3434")) {
+        return false;
+    }
+    static const char *k_mouse_pids[] = {
+        "PID_D028", "PID_D056", "PID_D048", "PID_D049", "PID_D025", "PID_D026", "PID_D027"
+    };
+    for (size_t i = 0U; i < sizeof(k_mouse_pids) / sizeof(k_mouse_pids[0]); ++i) {
+        if (kc_ra_find_substr_ci_a(id_a, k_mouse_pids[i])) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void kc_ra_add_device_unique(kc_ra_device_entry_t *arr,
@@ -220,59 +288,78 @@ size_t kc_ra_collect_keychron_devices(kc_ra_device_entry_t *out, size_t max_out)
     size_t cnt = 0U;
 
     UINT num_devs = 0U;
-    if (GetRawInputDeviceList(NULL, &num_devs, (UINT)sizeof(RAWINPUTDEVICELIST)) == 0U && num_devs > 0U) {
-        RAWINPUTDEVICELIST *list = (RAWINPUTDEVICELIST *)calloc(num_devs, sizeof(RAWINPUTDEVICELIST));
-        if (list) {
-            if (GetRawInputDeviceList(list, &num_devs, (UINT)sizeof(RAWINPUTDEVICELIST)) != (UINT)-1) {
-                for (UINT i = 0U; i < num_devs; ++i) {
-                    if (list[i].dwType != RIM_TYPEMOUSE) continue;
+    RAWINPUTDEVICELIST *list = NULL;
+    for (int tries = 0; tries < 2; ++tries) {
+        if (GetRawInputDeviceList(NULL, &num_devs, (UINT)sizeof(RAWINPUTDEVICELIST)) != 0U || num_devs == 0U) {
+            break;
+        }
+        list = (RAWINPUTDEVICELIST *)calloc(num_devs, sizeof(RAWINPUTDEVICELIST));
+        if (!list) break;
+        UINT got = GetRawInputDeviceList(list, &num_devs, (UINT)sizeof(RAWINPUTDEVICELIST));
+        if (got != (UINT)-1) {
+            num_devs = got;
+            break;
+        }
+        DWORD err = GetLastError();
+        free(list);
+        list = NULL;
+        if (err != ERROR_INSUFFICIENT_BUFFER) {
+            num_devs = 0U;
+            break;
+        }
+    }
+    if (list) {
+        for (UINT i = 0U; i < num_devs; ++i) {
+            if (list[i].dwType != RIM_TYPEMOUSE) continue;
 
-                    UINT name_len = 0U;
-                    if (GetRawInputDeviceInfoW(list[i].hDevice, RIDI_DEVICENAME, NULL, &name_len) == (UINT)-1 ||
-                        name_len == 0U || name_len > 1024U) {
-                        continue;
-                    }
-                    wchar_t *iface = (wchar_t *)calloc(name_len + 1U, sizeof(wchar_t));
-                    if (!iface) continue;
+            UINT name_len = 0U;
+            if (GetRawInputDeviceInfoW(list[i].hDevice, RIDI_DEVICENAME, NULL, &name_len) == (UINT)-1 ||
+                name_len == 0U || name_len > 1024U) {
+                continue;
+            }
+            wchar_t *iface = (wchar_t *)calloc(name_len + 1U, sizeof(wchar_t));
+            if (!iface) continue;
 
-                    if (GetRawInputDeviceInfoW(list[i].hDevice, RIDI_DEVICENAME, iface, &name_len) != (UINT)-1) {
-                        DEVPROPTYPE ptype = 0U;
-                        ULONG id_bytes = 0U;
-                        CONFIGRET cr = CM_Get_Device_Interface_PropertyW(
-                            iface, &KC_RA_DEVPKEY_INSTANCE_ID, &ptype, NULL, &id_bytes, 0U);
-                        if ((cr == CR_BUFFER_SMALL || cr == CR_SUCCESS) && id_bytes > 0U && id_bytes < 1024U) {
-                            wchar_t id_w[512];
-                            memset(id_w, 0, sizeof(id_w));
-                            cr = CM_Get_Device_Interface_PropertyW(
-                                iface, &KC_RA_DEVPKEY_INSTANCE_ID, &ptype, (PBYTE)id_w, &id_bytes, 0U);
-                            if (cr == CR_SUCCESS) {
-                                /* Match RawAccel wrapper/input.h: strip trailing \<instance> */
-                                wchar_t *last_sl = wcsrchr(id_w, L'\\');
-                                if (last_sl) *last_sl = L'\0';
+            if (GetRawInputDeviceInfoW(list[i].hDevice, RIDI_DEVICENAME, iface, &name_len) != (UINT)-1) {
+                DEVPROPTYPE ptype = 0U;
+                ULONG id_bytes = 0U;
+                CONFIGRET cr = CM_Get_Device_Interface_PropertyW(
+                    iface, &KC_RA_DEVPKEY_INSTANCE_ID, &ptype, NULL, &id_bytes, 0U);
+                wchar_t id_w[512];
+                if ((cr == CR_BUFFER_SMALL || cr == CR_SUCCESS) &&
+                    id_bytes > 0U && id_bytes <= sizeof(id_w) - sizeof(wchar_t)) {
+                    memset(id_w, 0, sizeof(id_w));
+                    ULONG buf_sz = (ULONG)sizeof(id_w);
+                    cr = CM_Get_Device_Interface_PropertyW(
+                        iface, &KC_RA_DEVPKEY_INSTANCE_ID, &ptype, (PBYTE)id_w, &buf_sz, 0U);
+                    id_w[511] = L'\0';
+                    if (cr == CR_SUCCESS && ptype == DEVPROP_TYPE_STRING) {
+                        /* Match RawAccel wrapper/input.h: strip trailing \<instance> */
+                        wchar_t *last_sl = wcsrchr(id_w, L'\\');
+                        if (last_sl) *last_sl = L'\0';
 
-                                char id_a[200];
-                                kc_ra_wide_to_utf8(id_w, id_a, sizeof(id_a));
-                                if (kc_ra_find_substr_ci_a(id_a, "VID_3434")) {
-                                    char prod_a[128] = "Keychron M7 8K";
-                                    HANDLE hd = CreateFileW(iface, 0U, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                                            NULL, OPEN_EXISTING, 0U, NULL);
-                                    if (hd != INVALID_HANDLE_VALUE) {
-                                        wchar_t pw[128] = L"";
-                                        if (HidD_GetProductString(hd, pw, sizeof(pw)) && pw[0] != L'\0') {
-                                            kc_ra_wide_to_utf8(pw, prod_a, sizeof(prod_a));
-                                        }
-                                        CloseHandle(hd);
-                                    }
-                                    kc_ra_add_device_unique(out, &cnt, max_out, prod_a, id_a);
+                        char id_a[200];
+                        kc_ra_wide_to_utf8(id_w, id_a, sizeof(id_a));
+                        if (kc_ra_is_keychron_mouse_hwid(id_a)) {
+                            char prod_a[128] = "Keychron M7 8K";
+                            HANDLE hd = CreateFileW(iface, 0U, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                    NULL, OPEN_EXISTING, 0U, NULL);
+                            if (hd != INVALID_HANDLE_VALUE) {
+                                wchar_t pw[128] = L"";
+                                if (HidD_GetProductString(hd, pw, sizeof(pw)) && pw[0] != L'\0') {
+                                    pw[127] = L'\0';
+                                    kc_ra_wide_to_utf8(pw, prod_a, sizeof(prod_a));
                                 }
+                                CloseHandle(hd);
                             }
+                            kc_ra_add_device_unique(out, &cnt, max_out, prod_a, id_a);
                         }
                     }
-                    free(iface);
                 }
             }
-            free(list);
+            free(iface);
         }
+        free(list);
     }
 
     /* Always include both Keychron M7 8K wired & Ultra-Link 8K wireless IDs */
@@ -328,6 +415,16 @@ bool kc_ra_apply_via_writer(const wchar_t *writer_path,
     _snwprintf(cmd, sizeof(cmd) / sizeof(cmd[0]), L"\"%ls\" \"%ls\"", writer_path, json_path);
     cmd[(sizeof(cmd) / sizeof(cmd[0])) - 1U] = L'\0';
 
+    wchar_t writer_dir[MAX_PATH];
+    wcsncpy(writer_dir, writer_path, MAX_PATH - 1U);
+    writer_dir[MAX_PATH - 1U] = L'\0';
+    wchar_t *dsl = wcsrchr(writer_dir, L'\\');
+    const wchar_t *cwd_dir = NULL;
+    if (dsl) {
+        *dsl = L'\0';
+        cwd_dir = writer_dir;
+    }
+
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     memset(&si, 0, sizeof(si));
@@ -336,7 +433,7 @@ bool kc_ra_apply_via_writer(const wchar_t *writer_path,
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
 
-    if (!CreateProcessW(writer_path, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    if (!CreateProcessW(writer_path, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, cwd_dir, &si, &pi)) {
         if (err) {
             _snwprintf(err, 192, L"Failed to launch RawAccel writer.exe (error %lu).",
                        (unsigned long)GetLastError());
@@ -348,6 +445,10 @@ bool kc_ra_apply_via_writer(const wchar_t *writer_path,
     DWORD wait_res = WaitForSingleObject(pi.hProcess, 8000U);
     DWORD exit_code = 1U;
     bool ok = (wait_res == WAIT_OBJECT_0) && GetExitCodeProcess(pi.hProcess, &exit_code) && (exit_code == 0U);
+    if (wait_res != WAIT_OBJECT_0) {
+        TerminateProcess(pi.hProcess, 1U);
+        WaitForSingleObject(pi.hProcess, 2000U);
+    }
     if (!ok && err) {
         if (wait_res != WAIT_OBJECT_0) {
             wcsncpy(err, L"RawAccel writer.exe timed out (check driver installation or close blocking dialog).", 191);

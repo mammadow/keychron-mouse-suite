@@ -439,6 +439,10 @@ void kc_m7_format_binding(const kc_m7_key_binding_t *b, char *out, size_t cap) {
             kc_m7_format_modifiers(b->modifiers, mstr, sizeof(mstr));
             const char *k1 = (b->kb_keys[0] != 0U) ? kc_m7_hid_name(b->kb_keys[0]) : NULL;
             const char *k2 = (b->kb_keys[1] != 0U) ? kc_m7_hid_name(b->kb_keys[1]) : NULL;
+            if (!k1 && k2) {
+                k1 = k2;
+                k2 = NULL;
+            }
             if (mstr[0] != '\0' && k1 && k2) {
                 snprintf(out, cap, "%s+%s+%s", mstr, k1, k2);
             } else if (mstr[0] != '\0' && k1) {
@@ -626,24 +630,29 @@ bool kc_m7_parse_base_config_resp(const uint8_t *buf, size_t len, kc_m7_base_con
     out->profile_current = (r[1] < KC_M7_MAX_PROFILES) ? r[1] : 0U;
     out->profile_count = (r[50] >= 1U && r[50] <= KC_M7_MAX_PROFILES) ? r[50] : KC_M7_MAX_PROFILES;
 
-    for (size_t i = 0; i < 3U; ++i) {
-        out->dpi.active_stage[i] = (uint8_t)(r[2U + i] & 0x0FU);
-        out->dpi.stage_y[i] = out->dpi.active_stage[i];
-        out->polling.active_stage[i] = (uint8_t)((r[2U + i] >> 4) & 0x0FU);
-    }
-
     for (size_t i = 0; i < KC_M7_MAX_DPI_STAGES; ++i) {
         uint16_t val = kc_read_le16(&r[5U + 2U * i]);
         if (val < 50U) {
             val = 50U;
+        } else if (val > 30000U) {
+            val = 30000U;
         }
         out->dpi.values[i] = val;
         out->dpi.values_y[i] = val;
         out->dpi.xy_independent[i] = false;
     }
     out->dpi.stage_count = (r[16] >= 1U && r[16] <= KC_M7_MAX_DPI_STAGES) ? r[16] : KC_M7_MAX_DPI_STAGES;
+    out->polling.stage_count = (r[49] >= 1U && r[49] <= KC_M7_MAX_POLL_STAGES) ? r[49] : 6U;
+
+    for (size_t i = 0; i < 3U; ++i) {
+        uint8_t da = (uint8_t)(r[2U + i] & 0x0FU);
+        uint8_t pa = (uint8_t)((r[2U + i] >> 4) & 0x0FU);
+        out->dpi.active_stage[i] = (da < out->dpi.stage_count) ? da : 0U;
+        out->dpi.stage_y[i] = out->dpi.active_stage[i];
+        out->polling.active_stage[i] = (pa < out->polling.stage_count) ? pa : 0U;
+    }
     uint16_t raw_max = kc_read_le16(&r[40]);
-    out->dpi.max_dpi = (raw_max >= 400U) ? raw_max : 30000U;
+    out->dpi.max_dpi = (raw_max >= 400U && raw_max <= 30000U) ? raw_max : 30000U;
     out->dpi.step_dpi = (r[42] != 0U) ? (uint16_t)r[42] : 50U;
 
     uint8_t feat = r[15];
@@ -656,7 +665,7 @@ bool kc_m7_parse_base_config_resp(const uint8_t *buf, size_t len, kc_m7_base_con
     out->sensor.motion_sync = ((feat >> 4) & 1U) != 0U;
     out->sensor.scroll_reverse = ((feat >> 6) & 1U) != 0U;
     out->sensor.fps20k = (r[52] & 1U) != 0U;
-    out->sensor.angle = (r[55] > 90U) ? (int8_t)((int)r[55] - 256) : (int8_t)r[55];
+    out->sensor.angle = (r[55] >= 128U) ? (int8_t)((int)r[55] - 256) : (int8_t)r[55];
     out->sensor.lod_level = (uint8_t)(r[61] & 0x0FU);
     out->sensor.lod_count = (uint8_t)((r[61] >> 4) & 0x0FU);
 
@@ -673,7 +682,6 @@ bool kc_m7_parse_base_config_resp(const uint8_t *buf, size_t len, kc_m7_base_con
     for (size_t i = 0; i < KC_M7_MAX_POLL_STAGES; ++i) {
         out->polling.stage_codes[i] = (r[43U + i] < 7U) ? r[43U + i] : (uint8_t)i;
     }
-    out->polling.stage_count = (r[49] >= 1U && r[49] <= KC_M7_MAX_POLL_STAGES) ? r[49] : 6U;
 
     out->raw_feat1 = r[26];
     out->raw_feat2 = r[53];
@@ -716,27 +724,26 @@ void kc_m7_resolve_features(const kc_m7_device_info_t *info,
 }
 
 void kc_m7_sort_dpi_stages(kc_m7_dpi_config_t *dpi, uint8_t work_mode) {
+    (void)work_mode;
     if (!dpi) {
         return;
     }
-    uint8_t wm = (work_mode < 3U) ? work_mode : 0U;
     uint8_t n = (dpi->stage_count >= 1U && dpi->stage_count <= KC_M7_MAX_DPI_STAGES)
         ? dpi->stage_count : KC_M7_MAX_DPI_STAGES;
     dpi->stage_count = n;
-    uint8_t active = (dpi->active_stage[wm] < n) ? dpi->active_stage[wm] : 0U;
 
     typedef struct {
         uint16_t val;
         uint16_t val_y;
         bool xy;
-        bool is_sel;
+        uint8_t orig_idx;
     } dpi_slot_tmp_t;
     dpi_slot_tmp_t slots[KC_M7_MAX_DPI_STAGES];
     for (uint8_t i = 0U; i < n; ++i) {
         slots[i].val = dpi->values[i];
         slots[i].val_y = dpi->values_y[i];
         slots[i].xy = dpi->xy_independent[i];
-        slots[i].is_sel = (i == active);
+        slots[i].orig_idx = i;
     }
     for (uint8_t i = 0U; i + 1U < n; ++i) {
         for (uint8_t j = 0U; j + 1U < (uint8_t)(n - i); ++j) {
@@ -747,17 +754,19 @@ void kc_m7_sort_dpi_stages(kc_m7_dpi_config_t *dpi, uint8_t work_mode) {
             }
         }
     }
-    uint8_t new_active = 0U;
+    uint8_t remap[KC_M7_MAX_DPI_STAGES] = {0};
     for (uint8_t i = 0U; i < n; ++i) {
         dpi->values[i] = slots[i].val;
         dpi->values_y[i] = slots[i].val_y;
         dpi->xy_independent[i] = slots[i].xy;
-        if (slots[i].is_sel) {
-            new_active = i;
-        }
+        remap[slots[i].orig_idx] = i;
     }
-    dpi->active_stage[wm] = new_active;
-    dpi->stage_y[wm] = new_active;
+    for (size_t w = 0U; w < 3U; ++w) {
+        uint8_t ax = (dpi->active_stage[w] < n) ? dpi->active_stage[w] : 0U;
+        uint8_t ay = (dpi->stage_y[w] < n) ? dpi->stage_y[w] : ax;
+        dpi->active_stage[w] = remap[ax];
+        dpi->stage_y[w] = remap[ay];
+    }
 }
 
 void kc_m7_sort_polling_stages(kc_m7_polling_config_t *poll, uint8_t work_mode, bool separate_tab) {
@@ -849,14 +858,22 @@ bool kc_m7_parse_dpi_xy_resp(const uint8_t *buf, size_t len, kc_m7_dpi_config_t 
         return false;
     }
     const uint8_t *r = buf + 1;
-    for (size_t i = 0; i < 3U; ++i) {
-        io_dpi->active_stage[i] = (uint8_t)(r[1U + i] & 0x0FU);
-        io_dpi->stage_y[i] = (uint8_t)((r[1U + i] >> 4) & 0x0FU);
-    }
     io_dpi->stage_count = (r[4] >= 1U && r[4] <= KC_M7_MAX_DPI_STAGES) ? r[4] : KC_M7_MAX_DPI_STAGES;
+    for (size_t i = 0; i < 3U; ++i) {
+        uint8_t ax = (uint8_t)(r[1U + i] & 0x0FU);
+        uint8_t ay = (uint8_t)((r[1U + i] >> 4) & 0x0FU);
+        io_dpi->active_stage[i] = (ax < io_dpi->stage_count) ? ax : 0U;
+        io_dpi->stage_y[i] = (ay < io_dpi->stage_count) ? ay : io_dpi->active_stage[i];
+    }
     for (size_t i = 0; i < KC_M7_MAX_DPI_STAGES; ++i) {
-        io_dpi->values[i] = kc_read_le16(&r[5U + 2U * i]);
-        io_dpi->values_y[i] = kc_read_le16(&r[21U + 2U * i]);
+        uint16_t vx = kc_read_le16(&r[5U + 2U * i]);
+        uint16_t vy = kc_read_le16(&r[21U + 2U * i]);
+        if (vx < 50U) vx = 50U;
+        if (vx > 30000U) vx = 30000U;
+        if (vy < 50U) vy = 50U;
+        if (vy > 30000U) vy = 30000U;
+        io_dpi->values[i] = vx;
+        io_dpi->values_y[i] = vy;
         if (fw_protocol_ver >= 6U) {
             bool linked = ((r[37] >> i) & 1U) != 0U;
             io_dpi->xy_independent[i] = !linked;
@@ -944,10 +961,10 @@ bool kc_m7_parse_polling_sep_resp(const uint8_t *buf, size_t len, kc_m7_polling_
     }
     const uint8_t *r = buf + 1;
     io_poll->has_separate = true;
-    io_poll->wired_active = r[1];
-    io_poll->wireless_active = r[2];
     io_poll->wired_count = (r[3] >= 1U && r[3] <= KC_M7_MAX_POLL_STAGES) ? r[3] : 6U;
     io_poll->wireless_count = (r[4] >= 1U && r[4] <= KC_M7_MAX_POLL_STAGES) ? r[4] : 6U;
+    io_poll->wired_active = (r[1] < io_poll->wired_count) ? r[1] : 0U;
+    io_poll->wireless_active = (r[2] < io_poll->wireless_count) ? r[2] : 0U;
     for (size_t i = 0; i < KC_M7_MAX_POLL_STAGES; ++i) {
         io_poll->wired_codes[i] = (r[5U + i] < 7U) ? r[5U + i] : (uint8_t)i;
         io_poll->wireless_codes[i] = (r[11U + i] < 7U) ? r[11U + i] : (uint8_t)i;
@@ -1076,7 +1093,7 @@ size_t kc_m7_build_pair_keys_set_req(uint8_t *buf, size_t cap, uint8_t mask, uin
     if (n > 0U) {
         uint8_t clean = (uint8_t)(mask & 0x1FU);
         buf[2] = 1U;
-        buf[3] = (clean != 0U) ? clean : 17U;
+        buf[3] = (clean != 0U) ? clean : 0x09U;
         buf[4] = hold_sec;
     }
     return n;
@@ -1104,10 +1121,6 @@ size_t kc_m7_build_reset_req(uint8_t *buf, size_t cap, bool factory_all, uint8_t
         }
     }
     return n;
-}
-
-size_t kc_m7_build_keys_all_get_req(uint8_t *buf, size_t cap) {
-    return kc_init_report64(buf, cap, KEYCHRON_REPORT_ID_CMD, KC_M7_CMD_KEYS_READ_ALL);
 }
 
 size_t kc_m7_build_key_get_req(uint8_t *buf, size_t cap, uint8_t btn_idx) {
@@ -1213,7 +1226,7 @@ size_t kc_m7_build_key_set_req(uint8_t *buf, size_t cap, const kc_m7_key_binding
             p[0] = (b->loop_op >= 1U && b->loop_op <= 3U) ? b->loop_op : (uint8_t)KC_M7_LOOP_CYCLE;
             break;
         case KC_M7_FUN_GAME:
-            p[0] = b->game_type;
+            p[0] = (b->game_type == KC_M7_GAME_KEYBOARD) ? (uint8_t)KC_M7_GAME_KEYBOARD : (uint8_t)KC_M7_GAME_MOUSE;
             p[1] = b->game_key;
             p[2] = (uint8_t)(b->game_rate_ms & 0xFFU);
             p[3] = (uint8_t)((b->game_rate_ms >> 8) & 0xFFU);
@@ -1243,24 +1256,26 @@ bool kc_m7_prepare_macro_for_tx(const kc_m7_macro_t *src, kc_m7_macro_t *dst) {
     if (!src || !dst) {
         return false;
     }
-    memset(dst, 0, sizeof(*dst));
-    snprintf(dst->name, sizeof(dst->name), "%s", src->name);
-    dst->loop_mode = src->loop_mode;
-    dst->loop_count = src->loop_count;
-    dst->fixed_delay_ms = src->fixed_delay_ms;
+    kc_m7_macro_t tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    snprintf(tmp.name, sizeof(tmp.name), "%s", src->name);
+    tmp.loop_mode = src->loop_mode;
+    tmp.loop_count = src->loop_count;
+    tmp.fixed_delay_ms = src->fixed_delay_ms;
 
     uint16_t src_cnt = (src->event_count <= KC_M7_MAX_MACRO_EVENTS) ? src->event_count : KC_M7_MAX_MACRO_EVENTS;
     if (src->fixed_delay_ms > 0U) {
         for (uint16_t i = 0U; i < src_cnt; ++i) {
             if (src->events[i].kind != KC_M7_MEV_DELAY) {
-                dst->events[dst->event_count++] = src->events[i];
+                tmp.events[tmp.event_count++] = src->events[i];
             }
         }
     } else {
         for (uint16_t i = 0U; i < src_cnt; ++i) {
-            dst->events[dst->event_count++] = src->events[i];
+            tmp.events[tmp.event_count++] = src->events[i];
         }
     }
+    *dst = tmp;
     return dst->event_count > 0U;
 }
 
@@ -1363,6 +1378,7 @@ bool kc_m7_decode_macro_body(const uint8_t *body, size_t body_len, kc_m7_macro_t
     if (!body || !out_macro || body_len < 6U) {
         return false;
     }
+    memset(out_macro, 0, sizeof(*out_macro));
     uint16_t loop_bits = kc_read_le16(&body[1]);
     uint16_t fixed_delay = kc_read_le16(&body[3]);
     uint8_t count = body[5];
@@ -1382,43 +1398,48 @@ bool kc_m7_decode_macro_body(const uint8_t *body, size_t body_len, kc_m7_macro_t
     out_macro->loop_mode = loop_mode;
     out_macro->loop_count = loop_count;
     out_macro->fixed_delay_ms = fixed_delay;
-    out_macro->event_count = count;
+    uint16_t decoded_n = 0U;
 
     for (uint8_t i = 0U; i < count; ++i) {
         const uint8_t *e = &body[6U + (size_t)i * 4U];
-        kc_m7_macro_event_t *dst = &out_macro->events[i];
+        kc_m7_macro_event_t ev;
         uint8_t tag = (uint8_t)(e[1] & 0x0FU);
         bool press = ((e[1] >> 7) & 1U) != 0U;
         if (tag == 15U) {
-            dst->kind = KC_M7_MEV_DELAY;
-            dst->press = false;
-            dst->value = kc_read_le16(&e[2]);
+            ev.kind = KC_M7_MEV_DELAY;
+            ev.press = false;
+            ev.value = kc_read_le16(&e[2]);
         } else if (tag == 2U) {
-            dst->kind = KC_M7_MEV_KEY;
-            dst->press = press;
-            uint8_t hid = 224U;
+            uint8_t hid = 0U;
             for (uint8_t bit = 0U; bit < 8U; ++bit) {
                 if ((e[2] & (1U << bit)) != 0U) {
                     hid = (uint8_t)(224U + bit);
                     break;
                 }
             }
-            dst->value = hid;
+            if (hid == 0U) {
+                continue;
+            }
+            ev.kind = KC_M7_MEV_KEY;
+            ev.press = press;
+            ev.value = hid;
         } else if (tag == 5U) {
-            dst->kind = KC_M7_MEV_MOUSE_SCROLL;
-            dst->press = true;
-            dst->value = (e[2] == 1U) ? 1U : 0U;
+            ev.kind = KC_M7_MEV_MOUSE_SCROLL;
+            ev.press = true;
+            ev.value = (e[2] == 1U) ? 1U : 0U;
         } else if (tag == 8U) {
-            dst->kind = KC_M7_MEV_MOUSE_BTN;
-            dst->press = press;
-            dst->value = e[2];
+            ev.kind = KC_M7_MEV_MOUSE_BTN;
+            ev.press = press;
+            ev.value = e[2];
         } else {
-            dst->kind = KC_M7_MEV_KEY;
-            dst->press = press;
-            dst->value = e[2];
+            ev.kind = KC_M7_MEV_KEY;
+            ev.press = press;
+            ev.value = e[2];
         }
+        out_macro->events[decoded_n++] = ev;
     }
-    return true;
+    out_macro->event_count = decoded_n;
+    return decoded_n > 0U;
 }
 
 void kc_m7_macro_library_init(kc_m7_macro_library_t *lib) {
@@ -1497,7 +1518,11 @@ static void kc_jb_fmt(kc_jbuf_t *jb, const char *fmt, unsigned val) {
 
 static void kc_jb_str(kc_jbuf_t *jb, const char *s) {
     char esc[256];
-    kc_json_escape(s ? s : "", esc, sizeof(esc));
+    size_t needed = kc_json_escape(s ? s : "", esc, sizeof(esc));
+    if (needed >= sizeof(esc)) {
+        jb->overflow = true;
+        return;
+    }
     kc_jb_raw(jb, "\"");
     kc_jb_raw(jb, esc);
     kc_jb_raw(jb, "\"");
@@ -1688,12 +1713,16 @@ static bool kc_js_string(kc_jscan_t *js, char *out, size_t cap) {
     }
     size_t pos = 0U;
     while (js->p < js->end) {
-        char c = *js->p++;
+        unsigned char uc = (unsigned char)*js->p++;
+        char c = (char)uc;
         if (c == '"') {
             if (out && cap > 0U) {
                 out[pos < cap ? pos : cap - 1U] = '\0';
             }
             return true;
+        }
+        if (uc < 0x20U) {
+            return false;
         }
         if (c == '\\') {
             if (js->p >= js->end) {
@@ -1721,6 +1750,7 @@ static bool kc_js_string(kc_jscan_t *js, char *out, size_t cap) {
                         else return false;
                     }
                     js->p += 4;
+                    if (code == 0U) return false;
                     c = (code < 0x80U) ? (char)code : '?';
                     break;
                 }
@@ -1736,6 +1766,7 @@ static bool kc_js_string(kc_jscan_t *js, char *out, size_t cap) {
 
 static bool kc_js_u32(kc_jscan_t *js, uint32_t *out) {
     kc_js_ws(js);
+    const char *save = js->p;
     if (js->p >= js->end || !isdigit((unsigned char)*js->p)) {
         return false;
     }
@@ -1743,9 +1774,14 @@ static bool kc_js_u32(kc_jscan_t *js, uint32_t *out) {
     while (js->p < js->end && isdigit((unsigned char)*js->p)) {
         acc = acc * 10ULL + (uint64_t)(*js->p - '0');
         if (acc > 0xFFFFFFFFULL) {
+            js->p = save;
             return false;
         }
         js->p++;
+    }
+    if (js->p < js->end && (*js->p == '.' || *js->p == 'e' || *js->p == 'E')) {
+        js->p = save;
+        return false;
     }
     if (out) {
         *out = (uint32_t)acc;
@@ -1794,6 +1830,13 @@ static bool kc_js_skip_value(kc_jscan_t *js, int depth) {
         while (js->p < js->end && isdigit((unsigned char)*js->p)) js->p++;
         if (js->p < js->end && *js->p == '.') {
             js->p++;
+            if (js->p >= js->end || !isdigit((unsigned char)*js->p)) return false;
+            while (js->p < js->end && isdigit((unsigned char)*js->p)) js->p++;
+        }
+        if (js->p < js->end && (*js->p == 'e' || *js->p == 'E')) {
+            js->p++;
+            if (js->p < js->end && (*js->p == '+' || *js->p == '-')) js->p++;
+            if (js->p >= js->end || !isdigit((unsigned char)*js->p)) return false;
             while (js->p < js->end && isdigit((unsigned char)*js->p)) js->p++;
         }
         return true;
@@ -1945,7 +1988,7 @@ static bool kc_js_parse_button_obj(kc_jscan_t *js,
             } else if (strcmp(key, "prof") == 0) {
                 k->target_profile = (v < KC_M7_MAX_PROFILES) ? (uint8_t)v : 0U;
             } else if (strcmp(key, "gtype") == 0) {
-                k->game_type = (uint8_t)(v & 0xFFU);
+                k->game_type = (v == KC_M7_GAME_KEYBOARD) ? (uint8_t)KC_M7_GAME_KEYBOARD : (uint8_t)KC_M7_GAME_MOUSE;
             } else if (strcmp(key, "gkey") == 0) {
                 k->game_key = (uint8_t)(v & 0xFFU);
             } else if (strcmp(key, "grate") == 0) {
@@ -2061,6 +2104,7 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
             } else if (strcmp(key, "dpi_active") == 0) {
                 for (size_t w = 0U; w < 3U; ++w) {
                     out->base.dpi.active_stage[w] = (v < KC_M7_MAX_DPI_STAGES) ? (uint8_t)v : 0U;
+                    out->base.dpi.stage_y[w] = out->base.dpi.active_stage[w];
                 }
             } else if (strcmp(key, "dpi_stage_count") == 0) {
                 out->base.dpi.stage_count = (v >= 1U && v <= KC_M7_MAX_DPI_STAGES) ? (uint8_t)v : 5U;
@@ -2109,6 +2153,21 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
             }
         }
         if (kc_js_consume(&js, '}')) {
+            kc_js_ws(&js);
+            if (js.p != js.end) {
+                return false;
+            }
+            for (size_t w = 0U; w < 3U; ++w) {
+                if (out->base.dpi.active_stage[w] >= out->base.dpi.stage_count) {
+                    out->base.dpi.active_stage[w] = 0U;
+                }
+                if (out->base.dpi.stage_y[w] >= out->base.dpi.stage_count) {
+                    out->base.dpi.stage_y[w] = out->base.dpi.active_stage[w];
+                }
+                if (out->base.polling.active_stage[w] >= out->base.polling.stage_count) {
+                    out->base.polling.active_stage[w] = 0U;
+                }
+            }
             if (has_format && !saw_sep_poll) {
                 out->base.polling.wired_count = out->base.polling.stage_count;
                 out->base.polling.wireless_count = out->base.polling.stage_count;
@@ -2117,6 +2176,13 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
                 for (size_t i = 0U; i < KC_M7_MAX_POLL_STAGES; ++i) {
                     out->base.polling.wired_codes[i] = out->base.polling.stage_codes[i];
                     out->base.polling.wireless_codes[i] = out->base.polling.stage_codes[i];
+                }
+            } else if (has_format) {
+                if (out->base.polling.wired_active >= out->base.polling.wired_count) {
+                    out->base.polling.wired_active = 0U;
+                }
+                if (out->base.polling.wireless_active >= out->base.polling.wireless_count) {
+                    out->base.polling.wireless_active = 0U;
                 }
             }
             return has_format;
@@ -2186,7 +2252,8 @@ bool kc_m7_library_from_json(const char *json, size_t len, kc_m7_macro_library_t
             if (!kc_js_skip_value(&js, 1)) return false;
         }
         if (kc_js_consume(&js, '}')) {
-            return has_format;
+            kc_js_ws(&js);
+            return has_format && (js.p == js.end);
         }
         if (!kc_js_consume(&js, ',')) {
             return false;

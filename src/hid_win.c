@@ -14,6 +14,7 @@
 #define KC_HID_PAGE_GENERIC_DEV    0x0006U
 #define KC_HID_USAGE_BATTERY       0x0020U
 #define KC_FALLBACK_COOLDOWN_MS    (5ULL * 60ULL * 1000ULL)
+#define KC_BTH_GATT_FLAG_FORCE_READ 0x00000004U
 
 static const GUID KC_GUID_BTHLE_DEV = {
     0x781aee18U, 0x7733U, 0x4ce4U, {0xad, 0xd0, 0x91, 0xf4, 0x1c, 0x67, 0xb5, 0x92}
@@ -43,7 +44,10 @@ static bool kc_is_cancelled(HANDLE cancel_event) {
 static bool kc_probe_hid_path(const wchar_t *path,
                               uint16_t filter_vid,
                               kc_hid_device_info_t *out_info) {
-    if (!kc_path_might_match_vid_w(path, filter_vid)) {
+    if (!path || !out_info || !kc_path_might_match_vid_w(path, filter_vid)) {
+        return false;
+    }
+    if (wcslen(path) >= KC_HID_PATH_CAP) {
         return false;
     }
 
@@ -67,7 +71,8 @@ static bool kc_probe_hid_path(const wchar_t *path,
         (filter_vid == 0U || attrs.VendorID == filter_vid)) {
         matched = true;
         memset(out_info, 0, sizeof(*out_info));
-        wcsncpy(out_info->path, path, MAX_PATH - 1);
+        wcsncpy(out_info->path, path, KC_HID_PATH_CAP - 1U);
+        out_info->path[KC_HID_PATH_CAP - 1U] = L'\0';
         out_info->vid = attrs.VendorID;
         out_info->pid = attrs.ProductID;
         out_info->interface_number = kc_extract_mi_from_path_w(path);
@@ -138,7 +143,7 @@ static wchar_t *kc_cm_get_interface_list(const GUID *iface_guid) {
             chars <= 1U) {
             return NULL;
         }
-        wchar_t *list = (wchar_t *)calloc((size_t)chars + 1U, sizeof(wchar_t));
+        wchar_t *list = (wchar_t *)calloc((size_t)chars + 2U, sizeof(wchar_t));
         if (!list) {
             return NULL;
         }
@@ -146,6 +151,7 @@ static wchar_t *kc_cm_get_interface_list(const GUID *iface_guid) {
             &guid_copy, NULL, list, chars, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
         if (cr == CR_SUCCESS) {
             list[chars] = L'\0';
+            list[chars + 1U] = L'\0';
             return list;
         }
         free(list);
@@ -202,30 +208,42 @@ bool kc_hid_find_best_device(uint16_t vid,
     if (!out_info) {
         return false;
     }
-    kc_hid_device_info_t list[32];
-    size_t found = kc_hid_list_devices(vid, list, sizeof(list) / sizeof(list[0]));
-    size_t limit = found < (sizeof(list) / sizeof(list[0])) ? found : (sizeof(list) / sizeof(list[0]));
+    GUID hid_guid;
+    HidD_GetHidGuid(&hid_guid);
+
+    wchar_t *paths = kc_cm_get_interface_list(&hid_guid);
+    if (!paths) {
+        return false;
+    }
 
     int best_score = -1;
-    size_t best_idx = 0;
-    for (size_t i = 0; i < limit; ++i) {
+    kc_hid_device_info_t best_info;
+    memset(&best_info, 0, sizeof(best_info));
+
+    for (const wchar_t *p = paths; *p != L'\0'; p += wcslen(p) + 1U) {
+        kc_hid_device_info_t info;
+        if (!kc_probe_hid_path(p, vid, &info)) {
+            continue;
+        }
         kc_hid_candidate_t cand = {
-            .vid = list[i].vid,
-            .pid = list[i].pid,
-            .usage_page = list[i].usage_page,
-            .usage = list[i].usage,
-            .interface_number = list[i].interface_number,
+            .vid = info.vid,
+            .pid = info.pid,
+            .usage_page = info.usage_page,
+            .usage = info.usage,
+            .interface_number = info.interface_number,
         };
         int score = kc_score_candidate(&cand, vid, pid, interface_num);
         if (score > best_score) {
             best_score = score;
-            best_idx = i;
+            best_info = info;
         }
     }
+
+    free(paths);
     if (best_score < 0) {
         return false;
     }
-    *out_info = list[best_idx];
+    *out_info = best_info;
     return true;
 }
 
@@ -244,7 +262,7 @@ static bool kc_overlapped_write(HANDLE h,
 
     DWORD written = 0;
     if (WriteFile(h, buf, len, &written, &ov)) {
-        return written > 0;
+        return written == len;
     }
     DWORD err = GetLastError();
     if (err != ERROR_IO_PENDING) {
@@ -255,7 +273,7 @@ static bool kc_overlapped_write(HANDLE h,
     DWORD n_handles = cancel_event ? 2U : 1U;
     DWORD wait_res = WaitForMultipleObjects(n_handles, handles, FALSE, 500);
     if (wait_res == WAIT_OBJECT_0) {
-        return GetOverlappedResult(h, &ov, &written, FALSE) && written > 0;
+        return GetOverlappedResult(h, &ov, &written, FALSE) && written == len;
     }
 
     /* Always cancel and drain overlapped state before stack OVERLAPPED expires. */
@@ -310,7 +328,10 @@ static kc_read_wait_result_t kc_overlapped_read(HANDLE h,
     }
 
     CancelIoEx(h, &ov);
-    GetOverlappedResult(h, &ov, &read_bytes, TRUE);
+    if (GetOverlappedResult(h, &ov, &read_bytes, TRUE) && read_bytes > 0U) {
+        *out_bytes = read_bytes;
+        return KC_READ_PACKET;
+    }
     if (wait_res == WAIT_OBJECT_0 + 1) {
         return KC_READ_CANCELLED;
     }
@@ -419,7 +440,8 @@ static bool kc_ble_read_char_from_service(const kc_bt_api_t *bt,
     hr = bt->get_characteristics(
         h, svc, n_chars, chars, &actual_chars, BLUETOOTH_GATT_FLAG_NONE);
     if (SUCCEEDED(hr)) {
-        for (USHORT i = 0; i < actual_chars; ++i) {
+        USHORT limit_chars = (actual_chars <= n_chars) ? actual_chars : n_chars;
+        for (USHORT i = 0; i < limit_chars; ++i) {
             if (!chars[i].IsReadable ||
                 !kc_uuid_matches_short(&chars[i].CharacteristicUuid, KC_BT_UUID_BATTERY_LEVEL)) {
                 continue;
@@ -427,7 +449,8 @@ static bool kc_ble_read_char_from_service(const kc_bt_api_t *bt,
             USHORT val_sz = 0;
             hr = bt->get_characteristic_value(
                 h, &chars[i], 0, NULL, &val_sz, BLUETOOTH_GATT_FLAG_NONE);
-            if ((hr != S_OK && hr != HRESULT_FROM_WIN32(ERROR_MORE_DATA)) || val_sz == 0U) {
+            size_t min_val_sz = offsetof(BTH_LE_GATT_CHARACTERISTIC_VALUE, Data) + 1U;
+            if ((hr != S_OK && hr != HRESULT_FROM_WIN32(ERROR_MORE_DATA)) || (size_t)val_sz < min_val_sz) {
                 continue;
             }
             PBTH_LE_GATT_CHARACTERISTIC_VALUE val = (PBTH_LE_GATT_CHARACTERISTIC_VALUE)calloc(1, val_sz);
@@ -436,8 +459,15 @@ static bool kc_ble_read_char_from_service(const kc_bt_api_t *bt,
             }
             USHORT actual_sz = 0;
             hr = bt->get_characteristic_value(
-                h, &chars[i], val_sz, val, &actual_sz, BLUETOOTH_GATT_FLAG_NONE);
-            if (SUCCEEDED(hr) && val->DataSize >= 1U && val->Data[0] <= 100U) {
+                h, &chars[i], val_sz, val, &actual_sz, KC_BTH_GATT_FLAG_FORCE_READ);
+            if (FAILED(hr)) {
+                actual_sz = 0;
+                memset(val, 0, val_sz);
+                hr = bt->get_characteristic_value(
+                    h, &chars[i], val_sz, val, &actual_sz, BLUETOOTH_GATT_FLAG_NONE);
+            }
+            if (SUCCEEDED(hr) && (size_t)actual_sz >= min_val_sz &&
+                val->DataSize >= 1U && val->Data[0] <= 100U) {
                 *out_pct = val->Data[0];
                 ok = true;
             }
@@ -553,7 +583,8 @@ static bool kc_ble_read_device_path(const wchar_t *path,
                 USHORT actual_svcs = 0;
                 if (SUCCEEDED(bt->get_services(
                         h, n_svcs, svcs, &actual_svcs, BLUETOOTH_GATT_FLAG_NONE))) {
-                    for (USHORT s = 0; s < actual_svcs; ++s) {
+                    USHORT limit_svcs = (actual_svcs <= n_svcs) ? actual_svcs : n_svcs;
+                    for (USHORT s = 0; s < limit_svcs; ++s) {
                         if (kc_uuid_matches_short(&svcs[s].ServiceUuid,
                                                   KC_BT_UUID_BATTERY_SERVICE) &&
                             kc_ble_read_char_from_service(bt, h, &svcs[s], out_pct)) {
@@ -571,9 +602,13 @@ static bool kc_ble_read_device_path(const wchar_t *path,
 }
 
 static bool kc_try_ble_gatt_fallback(kc_hid_session_t *session,
+                                     HANDLE cancel_event,
                                      bool debug,
                                      FILE *debug_stream,
                                      uint8_t *out_pct) {
+    if (kc_is_cancelled(cancel_event)) {
+        return false;
+    }
     if (session && session->cached_ble_path[0] != L'\0') {
         if (kc_ble_read_device_path(session->cached_ble_path,
                                     session->cached_ble_is_svc, out_pct)) {
@@ -581,6 +616,7 @@ static bool kc_try_ble_gatt_fallback(kc_hid_session_t *session,
                 fprintf(debug_stream, "[debug] BLE GATT Battery Service 0x180F (cached) -> %u%%\n",
                         (unsigned)*out_pct);
             }
+            session->cached_path[0] = L'\0';
             session->active_link = KC_LINK_BLE;
             session->paired_probed = false;
             session->paired_vid = 0U;
@@ -596,13 +632,16 @@ static bool kc_try_ble_gatt_fallback(kc_hid_session_t *session,
 
     /* First try per-service GATT interface (Battery Service 0x180F), then device interface. */
     const GUID *guids[2] = {&KC_GUID_BTH_GATT_SVC, &KC_GUID_BTHLE_DEV};
-    for (int g = 0; g < 2; ++g) {
+    for (int g = 0; g < 2 && !kc_is_cancelled(cancel_event); ++g) {
         wchar_t *paths = kc_cm_get_interface_list(guids[g]);
         if (!paths) {
             continue;
         }
 
-        for (const wchar_t *p = paths; *p != L'\0'; p += wcslen(p) + 1U) {
+        for (const wchar_t *p = paths; *p != L'\0' && !kc_is_cancelled(cancel_event); p += wcslen(p) + 1U) {
+            if (wcslen(p) >= KC_HID_PATH_CAP) {
+                continue;
+            }
             if (g == 0 && !kc_contains_ascii_ci_w(p, "0000180f")) {
                 continue;
             }
@@ -618,13 +657,16 @@ static bool kc_try_ble_gatt_fallback(kc_hid_session_t *session,
                             (unsigned)*out_pct);
                 }
                 if (session) {
-                    wcsncpy(session->cached_ble_path, p, MAX_PATH - 1);
-                    session->cached_ble_path[MAX_PATH - 1] = L'\0';
+                    session->cached_path[0] = L'\0';
+                    wcsncpy(session->cached_ble_path, p, KC_HID_PATH_CAP - 1U);
+                    session->cached_ble_path[KC_HID_PATH_CAP - 1U] = L'\0';
                     session->cached_ble_is_svc = (g == 0);
                     memset(&session->cached_info, 0, sizeof(session->cached_info));
-                    wcsncpy(session->cached_info.path, p, MAX_PATH - 1);
+                    wcsncpy(session->cached_info.path, p, KC_HID_PATH_CAP - 1U);
+                    session->cached_info.path[KC_HID_PATH_CAP - 1U] = L'\0';
                     wcsncpy(session->cached_info.product,
                             dev_name[0] ? dev_name : L"Keychron Bluetooth", 127);
+                    session->cached_info.product[127] = L'\0';
                     session->cached_info.vid = KEYCHRON_VID;
                     session->cached_info.interface_number = -1;
                     session->has_info = true;
@@ -644,18 +686,30 @@ static bool kc_try_ble_gatt_fallback(kc_hid_session_t *session,
 
 static bool kc_try_std_hid_battery_fallback(kc_hid_session_t *session,
                                             uint16_t vid,
+                                            HANDLE cancel_event,
                                             bool debug,
                                             FILE *debug_stream,
                                             uint8_t *out_pct) {
-    kc_hid_device_info_t list[32];
-    size_t found = kc_hid_list_devices(vid, list, sizeof(list) / sizeof(list[0]));
-    size_t limit = found < (sizeof(list) / sizeof(list[0])) ? found : (sizeof(list) / sizeof(list[0]));
+    if (kc_is_cancelled(cancel_event)) {
+        return false;
+    }
+    GUID hid_guid;
+    HidD_GetHidGuid(&hid_guid);
+    wchar_t *paths = kc_cm_get_interface_list(&hid_guid);
+    if (!paths) {
+        return false;
+    }
 
-    for (size_t i = 0; i < limit; ++i) {
-        if (list[i].input_report_len < 2U || list[i].input_report_len > KC_HID_MAX_REPORT) {
+    bool matched_any = false;
+    for (const wchar_t *p = paths; *p != L'\0' && !kc_is_cancelled(cancel_event); p += wcslen(p) + 1U) {
+        kc_hid_device_info_t info;
+        if (!kc_probe_hid_path(p, vid, &info)) {
             continue;
         }
-        HANDLE h = CreateFileW(list[i].path,
+        if (info.input_report_len < 2U || info.input_report_len > KC_HID_MAX_REPORT) {
+            continue;
+        }
+        HANDLE h = CreateFileW(info.path,
                                GENERIC_READ,
                                FILE_SHARE_READ | FILE_SHARE_WRITE,
                                NULL,
@@ -677,20 +731,38 @@ static bool kc_try_std_hid_battery_fallback(kc_hid_session_t *session,
                 uint8_t rep[KC_HID_MAX_REPORT];
                 memset(rep, 0, sizeof(rep));
                 rep[0] = vcaps[0].ReportID;
-                if (HidD_GetInputReport(h, rep, list[i].input_report_len)) {
-                    ULONG raw = 0;
-                    if (HidP_GetUsageValue(
-                            HidP_Input, KC_HID_PAGE_GENERIC_DEV, 0, KC_HID_USAGE_BATTERY,
-                            &raw, ppd, (PCHAR)rep, list[i].input_report_len) == HIDP_STATUS_SUCCESS) {
-                        LONG lmin = vcaps[0].LogicalMin;
-                        LONG lmax = vcaps[0].LogicalMax;
-                        LONG sraw = (LONG)raw;
-                        if (lmax > lmin && sraw >= lmin && sraw <= lmax) {
-                            *out_pct = (uint8_t)(((sraw - lmin) * 100L + (lmax - lmin) / 2L) / (lmax - lmin));
+                if (HidD_GetInputReport(h, rep, info.input_report_len)) {
+                    LONG lmin = vcaps[0].LogicalMin;
+                    LONG lmax = vcaps[0].LogicalMax;
+                    if (lmin < 0) {
+                        LONG sraw = 0;
+                        if (HidP_GetScaledUsageValue(
+                                HidP_Input, KC_HID_PAGE_GENERIC_DEV, 0, KC_HID_USAGE_BATTERY,
+                                &sraw, ppd, (PCHAR)rep, info.input_report_len) == HIDP_STATUS_SUCCESS &&
+                            lmax > lmin && sraw >= lmin && sraw <= lmax) {
+                            int64_t span = (int64_t)lmax - (int64_t)lmin;
+                            int64_t pct = (((int64_t)sraw - (int64_t)lmin) * 100 + span / 2) / span;
+                            if (pct < 0) pct = 0;
+                            if (pct > 100) pct = 100;
+                            *out_pct = (uint8_t)pct;
                             ok = true;
-                        } else if (raw <= 100UL) {
-                            *out_pct = (uint8_t)raw;
-                            ok = true;
+                        }
+                    } else {
+                        ULONG raw = 0;
+                        if (HidP_GetUsageValue(
+                                HidP_Input, KC_HID_PAGE_GENERIC_DEV, 0, KC_HID_USAGE_BATTERY,
+                                &raw, ppd, (PCHAR)rep, info.input_report_len) == HIDP_STATUS_SUCCESS) {
+                            if (lmax > lmin && (int64_t)raw >= (int64_t)lmin && (int64_t)raw <= (int64_t)lmax) {
+                                int64_t span = (int64_t)lmax - (int64_t)lmin;
+                                int64_t pct = (((int64_t)raw - (int64_t)lmin) * 100 + span / 2) / span;
+                                if (pct < 0) pct = 0;
+                                if (pct > 100) pct = 100;
+                                *out_pct = (uint8_t)pct;
+                                ok = true;
+                            } else if (raw <= 100UL) {
+                                *out_pct = (uint8_t)raw;
+                                ok = true;
+                            }
                         }
                     }
                 }
@@ -705,26 +777,30 @@ static bool kc_try_std_hid_battery_fallback(kc_hid_session_t *session,
                         (unsigned)*out_pct);
             }
             if (session) {
-                session->cached_info = list[i];
+                session->cached_path[0] = L'\0';
+                session->cached_info = info;
                 session->has_info = true;
-                session->active_link = kc_infer_hid_link(&list[i]);
+                session->active_link = kc_infer_hid_link(&info);
                 session->paired_probed = false;
                 session->paired_vid = 0U;
                 session->paired_pid = 0U;
             }
-            return true;
+            matched_any = true;
+            break;
         }
     }
-    return false;
+    free(paths);
+    return matched_any;
 }
 
 static bool kc_try_any_fallback(kc_hid_session_t *session,
                                 uint16_t vid,
+                                HANDLE cancel_event,
                                 bool debug,
                                 FILE *debug_stream,
                                 uint8_t *out_pct) {
-    return kc_try_std_hid_battery_fallback(session, vid, debug, debug_stream, out_pct) ||
-           kc_try_ble_gatt_fallback(session, debug, debug_stream, out_pct);
+    return kc_try_std_hid_battery_fallback(session, vid, cancel_event, debug, debug_stream, out_pct) ||
+           kc_try_ble_gatt_fallback(session, cancel_event, debug, debug_stream, out_pct);
 }
 
 static HANDLE kc_open_cached_or_discover(kc_hid_session_t *session,
@@ -774,8 +850,8 @@ static HANDLE kc_open_cached_or_discover(kc_hid_session_t *session,
     }
 
     if (session) {
-        wcsncpy(session->cached_path, info.path, MAX_PATH - 1);
-        session->cached_path[MAX_PATH - 1] = L'\0';
+        wcsncpy(session->cached_path, info.path, KC_HID_PATH_CAP - 1U);
+        session->cached_path[KC_HID_PATH_CAP - 1U] = L'\0';
         session->cached_vid = vid;
         session->cached_pid = pid;
         session->cached_interface = interface_num;
@@ -996,7 +1072,6 @@ static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
         return KC_HID_IO_ERROR;
     }
 
-    HANDLE bus_mtx = kc_hid_lock_vendor_bus(2000U);
     kc_hid_status_t final_status = KC_HID_TIMEOUT;
     for (uint32_t attempt = 0; attempt < retries; ++attempt) {
         if (kc_is_cancelled(cancel_event)) {
@@ -1005,6 +1080,16 @@ static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
         }
         if (debug && debug_stream) {
             fprintf(debug_stream, "[debug] attempt %u/%u\n", attempt + 1U, retries);
+        }
+
+        kc_hid_status_t lock_st = KC_HID_OK;
+        HANDLE bus_mtx = kc_hid_lock_vendor_bus_ex(2000U, cancel_event, &lock_st);
+        if (!bus_mtx) {
+            final_status = lock_st;
+            if (final_status == KC_HID_CANCELLED) {
+                break;
+            }
+            goto next_attempt;
         }
 
         kc_battery_parse_ctx_t bctx;
@@ -1025,18 +1110,21 @@ static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
             kc_probe_receiver_paired_model(
                 session, h, in_len, out_len, feat_len, io_event,
                 cancel_event, debug, debug_stream);
+            kc_hid_unlock_vendor_bus(bus_mtx);
             break;
         }
+        kc_hid_unlock_vendor_bus(bus_mtx);
         if (final_status == KC_HID_CANCELLED || final_status == KC_HID_IO_ERROR) {
             break;
         }
 
         if (!session->transport_verified &&
             attempt == 0U &&
-            session->preferred_transport == KC_XPORT_WRITE) {
+            session->preferred_transport != KC_XPORT_AUTO) {
             session->preferred_transport = KC_XPORT_AUTO;
         }
 
+next_attempt:
         if (attempt + 1U < retries) {
             if (cancel_event) {
                 if (WaitForSingleObject(cancel_event, 150) == WAIT_OBJECT_0) {
@@ -1049,13 +1137,16 @@ static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
         }
     }
 
-    kc_hid_unlock_vendor_bus(bus_mtx);
+    if (final_status != KC_HID_OK && !session->transport_verified) {
+        session->preferred_transport = KC_XPORT_AUTO;
+    }
     CloseHandle(io_event);
     return final_status;
 }
 
 static bool kc_try_any_fallback_throttled(kc_hid_session_t *session,
                                           uint16_t vid,
+                                          HANDLE cancel_event,
                                           bool debug,
                                           FILE *debug_stream,
                                           uint8_t *out_pct) {
@@ -1064,13 +1155,13 @@ static bool kc_try_any_fallback_throttled(kc_hid_session_t *session,
         now_ms < session->next_fallback_probe_ms) {
         return false;
     }
-    if (kc_try_any_fallback(session, vid, debug, debug_stream, out_pct)) {
+    if (kc_try_any_fallback(session, vid, cancel_event, debug, debug_stream, out_pct)) {
         if (session) {
             session->next_fallback_probe_ms = 0ULL;
         }
         return true;
     }
-    if (session) {
+    if (session && !kc_is_cancelled(cancel_event)) {
         session->next_fallback_probe_ms = now_ms + KC_FALLBACK_COOLDOWN_MS;
     }
     return false;
@@ -1109,15 +1200,21 @@ kc_hid_status_t kc_hid_query_battery(kc_hid_session_t *session,
         session = &local_session;
     }
 
-    /* Fast path when already operating in Bluetooth LE mode with a cached GATT path. */
+    /* Fast path when already operating in Bluetooth LE mode with a cached GATT path,
+       unless a direct wired Keychron mouse is now plugged in. */
     if (pid == 0U && interface_num < 0 &&
         session->active_link == KC_LINK_BLE &&
         session->cached_ble_path[0] != L'\0') {
-        if (kc_try_ble_gatt_fallback(session, debug, debug_stream, out_pct)) {
+        kc_hid_device_info_t wired;
+        if (kc_hid_find_best_device(vid, 0U, -1, &wired) &&
+            wired.pid != KEYCHRON_RECEIVER_PID) {
+            kc_hid_session_invalidate(session);
+        } else if (kc_try_ble_gatt_fallback(session, cancel_event, debug, debug_stream, out_pct)) {
             session->next_fallback_probe_ms = 0ULL;
             return KC_HID_OK;
+        } else {
+            kc_hid_session_invalidate(session);
         }
-        kc_hid_session_invalidate(session);
     }
 
     for (int pass = 0; pass < 2; ++pass) {
@@ -1127,7 +1224,7 @@ kc_hid_status_t kc_hid_query_battery(kc_hid_session_t *session,
             session, vid, pid, interface_num, &used_cache, &open_err);
         if (h == INVALID_HANDLE_VALUE) {
             if (open_err == KC_HID_NOT_FOUND && pid == 0U && interface_num < 0 &&
-                kc_try_any_fallback_throttled(session, vid, debug, debug_stream, out_pct)) {
+                kc_try_any_fallback_throttled(session, vid, cancel_event, debug, debug_stream, out_pct)) {
                 return KC_HID_OK;
             }
             return open_err;
@@ -1149,6 +1246,15 @@ kc_hid_status_t kc_hid_query_battery(kc_hid_session_t *session,
             kc_hid_session_invalidate(session);
             continue;
         }
+        if (st == KC_HID_TIMEOUT && used_cache && pass == 0 &&
+            pid == 0U && interface_num < 0 && !kc_is_cancelled(cancel_event)) {
+            kc_hid_device_info_t best;
+            if (kc_hid_find_best_device(vid, 0U, -1, &best) &&
+                _wcsicmp(best.path, session->cached_path) != 0) {
+                kc_hid_session_invalidate(session);
+                continue;
+            }
+        }
         if (st == KC_HID_IO_ERROR && used_cache) {
             kc_hid_session_invalidate(session);
         }
@@ -1156,7 +1262,7 @@ kc_hid_status_t kc_hid_query_battery(kc_hid_session_t *session,
         if (st == KC_HID_TIMEOUT && pid == 0U && interface_num < 0 &&
             session->has_info && session->cached_info.pid == KEYCHRON_RECEIVER_PID &&
             !kc_is_cancelled(cancel_event) &&
-            kc_try_any_fallback_throttled(session, vid, debug, debug_stream, out_pct)) {
+            kc_try_any_fallback_throttled(session, vid, cancel_event, debug, debug_stream, out_pct)) {
             return KC_HID_OK;
         }
         return st;
@@ -1195,17 +1301,42 @@ const char *kc_hid_link_label_a(kc_hid_link_t link) {
     }
 }
 
-HANDLE kc_hid_lock_vendor_bus(DWORD timeout_ms) {
+HANDLE kc_hid_lock_vendor_bus_ex(DWORD timeout_ms, HANDLE cancel_event, kc_hid_status_t *out_status) {
+    if (out_status) {
+        *out_status = KC_HID_OK;
+    }
     HANDLE mtx = CreateMutexW(NULL, FALSE, L"Local\\KeychronVendorHidIoMutex");
     if (!mtx) {
+        if (out_status) *out_status = KC_HID_IO_ERROR;
         return NULL;
     }
-    DWORD w = WaitForSingleObject(mtx, timeout_ms);
-    if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) {
+    DWORD w = 0U;
+    if (cancel_event) {
+        HANDLE waits[2] = {mtx, cancel_event};
+        w = WaitForMultipleObjects(2U, waits, FALSE, timeout_ms);
+        if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED_0) {
+            return mtx;
+        }
         CloseHandle(mtx);
+        if (out_status) {
+            *out_status = (w == WAIT_OBJECT_0 + 1U) ? KC_HID_CANCELLED
+                        : ((w == WAIT_TIMEOUT) ? KC_HID_TIMEOUT : KC_HID_IO_ERROR);
+        }
         return NULL;
     }
-    return mtx;
+    w = WaitForSingleObject(mtx, timeout_ms);
+    if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) {
+        return mtx;
+    }
+    CloseHandle(mtx);
+    if (out_status) {
+        *out_status = (w == WAIT_TIMEOUT) ? KC_HID_TIMEOUT : KC_HID_IO_ERROR;
+    }
+    return NULL;
+}
+
+HANDLE kc_hid_lock_vendor_bus(DWORD timeout_ms) {
+    return kc_hid_lock_vendor_bus_ex(timeout_ms, NULL, NULL);
 }
 
 void kc_hid_unlock_vendor_bus(HANDLE mtx) {

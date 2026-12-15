@@ -22,6 +22,7 @@ bool kc_measure_ink_bbox(const uint32_t *src_xrgb,
  */
 void kc_blit_glyph_premul(const uint32_t *src_xrgb,
                           int src_stride,
+                          int src_height,
                           int src_x0,
                           int src_y0,
                           int gw,

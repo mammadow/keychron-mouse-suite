@@ -16,6 +16,11 @@ typedef struct kc_tray_settings {
 
 void kc_settings_load(kc_tray_settings_t *out);
 void kc_settings_save(const kc_tray_settings_t *s);
+void kc_settings_load_migrating(const wchar_t *primary_subkey,
+                                const wchar_t *legacy_subkey,
+                                kc_tray_settings_t *out);
+void kc_settings_load_at(const wchar_t *subkey, kc_tray_settings_t *out);
+void kc_settings_save_at(const wchar_t *subkey, const kc_tray_settings_t *s);
 
 /** Load/save Battery Protector & calibration counters under HKCU\Software\KeychronMouseSuite (with fallback migration from KeychronBatteryTray). */
 void kc_protector_load(kc_protector_persist_t *out, uint64_t now_unix);
@@ -32,6 +37,7 @@ void kc_protector_load_at(const wchar_t *subkey, kc_protector_persist_t *out, ui
 void kc_protector_save_at(const wchar_t *subkey, const kc_protector_persist_t *p);
 
 bool kc_autostart_is_enabled(void);
-void kc_autostart_set(bool enable, uint16_t vid, uint16_t pid, int interface_num);
+bool kc_autostart_set(bool enable, uint16_t vid, uint16_t pid, int interface_num);
+void kc_autostart_migrate_legacy_if_needed(uint16_t vid, uint16_t pid, int interface_num);
 
 #endif /* KEYCHRON_SETTINGS_WIN_H */

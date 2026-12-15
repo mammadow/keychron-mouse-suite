@@ -8,6 +8,7 @@
 #include <stdio.h>
 
 #define KC_HID_MAX_REPORT 256U
+#define KC_HID_PATH_CAP   512U
 
 typedef enum kc_hid_status {
     KC_HID_OK = 0,
@@ -32,7 +33,7 @@ typedef enum kc_hid_link {
 } kc_hid_link_t;
 
 typedef struct kc_hid_device_info {
-    wchar_t path[MAX_PATH];
+    wchar_t path[KC_HID_PATH_CAP];
     wchar_t product[128];
     uint16_t vid;
     uint16_t pid;
@@ -45,7 +46,7 @@ typedef struct kc_hid_device_info {
 } kc_hid_device_info_t;
 
 typedef struct kc_hid_session {
-    wchar_t cached_path[MAX_PATH];
+    wchar_t cached_path[KC_HID_PATH_CAP];
     uint16_t cached_vid;
     uint16_t cached_pid;
     int cached_interface;
@@ -54,7 +55,7 @@ typedef struct kc_hid_session {
     kc_hid_device_info_t cached_info;
     bool has_info;
     kc_hid_link_t active_link;
-    wchar_t cached_ble_path[MAX_PATH];
+    wchar_t cached_ble_path[KC_HID_PATH_CAP];
     bool cached_ble_is_svc;
     bool paired_probed;
     uint16_t paired_vid;
@@ -109,6 +110,7 @@ const char *kc_hid_link_label_a(kc_hid_link_t link);
  * HID (MI_04 / 0xFFC1) request/response traffic across tray, CLI, and GUI.
  */
 HANDLE kc_hid_lock_vendor_bus(DWORD timeout_ms);
+HANDLE kc_hid_lock_vendor_bus_ex(DWORD timeout_ms, HANDLE cancel_event, kc_hid_status_t *out_status);
 void kc_hid_unlock_vendor_bus(HANDLE mtx);
 
 #endif /* KEYCHRON_HID_WIN_H */

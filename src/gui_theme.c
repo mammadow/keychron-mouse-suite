@@ -318,11 +318,21 @@ void kc_theme_draw_card(HDC hdc, const kc_gui_app_t *app, const kc_gui_card_t *c
     if (card->subtitle[0] != L'\0') {
         HFONT sf = (HFONT)SelectObject(hdc, app->font_small);
         SetTextColor(hdc, th->text_muted);
-        RECT sub_calc = {0, 0, cw / 2, hdr_h};
-        DrawTextW(hdc, card->subtitle, -1, &sub_calc, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+        int max_sw = cw / 2;
+        if (max_sw < kc_scale(app, 40)) max_sw = kc_scale(app, 40);
+        RECT sub_calc = {0, 0, max_sw, hdr_h};
+        DrawTextW(hdc, card->subtitle, -1, &sub_calc,
+                  DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
         int sw = sub_calc.right - sub_calc.left;
+        if (sw > max_sw) sw = max_sw;
+        if (title_right - sw < title_left + kc_scale(app, 60)) {
+            int avail = title_right - (title_left + kc_scale(app, 60));
+            if (avail < 0) avail = 0;
+            if (sw > avail) sw = avail;
+        }
         RECT sub_rc = {title_right - sw, rc->top + 1, title_right, rc->top + hdr_h};
-        DrawTextW(hdc, card->subtitle, -1, &sub_rc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(hdc, card->subtitle, -1, &sub_rc,
+                  DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
         title_right = sub_rc.left - kc_scale(app, 10);
         SelectObject(hdc, sf);
     }
@@ -359,6 +369,8 @@ static LRESULT CALLBACK kc_btn_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam,
     (void)uid;
     (void)dwref;
     switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
         case WM_MOUSEMOVE: {
             uintptr_t v = (uintptr_t)GetPropW(hwnd, KC_BTN_STATE_PROP);
             if ((v & 0x100U) == 0U) {
@@ -382,6 +394,16 @@ static LRESULT CALLBACK kc_btn_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam,
             break;
         }
         case WM_ENABLE:
+            if (!wparam) {
+                uintptr_t v = (uintptr_t)GetPropW(hwnd, KC_BTN_STATE_PROP);
+                if ((v & 0x100U) != 0U) {
+                    SetPropW(hwnd, KC_BTN_STATE_PROP, (HANDLE)(v & 0xFFU));
+                }
+            }
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
         case WM_SETTEXT:
             InvalidateRect(hwnd, NULL, FALSE);
             break;
@@ -429,12 +451,13 @@ static COLORREF kc_btn_outer_surface(const kc_gui_app_t *app, HWND btn, kc_btn_r
     return th->bg_canvas;
 }
 
-static void kc_draw_theme_icon(HDC hdc, const RECT *rc, bool is_dark, COLORREF bg, COLORREF col, int scale_px) {
+static void kc_draw_theme_icon(const kc_gui_app_t *app, HDC hdc, const RECT *rc,
+                                 bool is_dark, COLORREF bg, COLORREF col) {
     int cx = (rc->left + rc->right) / 2;
     int cy = (rc->top + rc->bottom) / 2;
     if (is_dark) {
         /* Draw Sun in dark mode (clicking switches to light) */
-        int r = scale_px;
+        int r = kc_scale(app, 4);
         HBRUSH br = CreateSolidBrush(col);
         HPEN pen = CreatePen(PS_SOLID, 1, col);
         HGDIOBJ ob = SelectObject(hdc, br);
@@ -445,8 +468,8 @@ static void kc_draw_theme_icon(HDC hdc, const RECT *rc, bool is_dark, COLORREF b
         DeleteObject(br);
 
         op = SelectObject(hdc, pen);
-        int d1 = r + 2;
-        int d2 = r + 5;
+        int d1 = r + kc_scale(app, 2);
+        int d2 = r + kc_scale(app, 5);
         int c1 = (d1 * 71) / 100;
         int c2 = (d2 * 71) / 100;
         MoveToEx(hdc, cx - d2, cy, NULL); LineTo(hdc, cx - d1, cy);
@@ -461,7 +484,10 @@ static void kc_draw_theme_icon(HDC hdc, const RECT *rc, bool is_dark, COLORREF b
         DeleteObject(pen);
     } else {
         /* Draw Crescent Moon on light mode */
-        int r = scale_px + 2;
+        int r = kc_scale(app, 6);
+        int off_x = r / 3;
+        int off_y = kc_scale(app, 2);
+        int cut_r_add = kc_scale(app, 4);
         HBRUSH br = CreateSolidBrush(col);
         HPEN pen = CreatePen(PS_SOLID, 1, col);
         HGDIOBJ ob = SelectObject(hdc, br);
@@ -476,7 +502,7 @@ static void kc_draw_theme_icon(HDC hdc, const RECT *rc, bool is_dark, COLORREF b
         HPEN cpen = CreatePen(PS_SOLID, 1, bg);
         ob = SelectObject(hdc, cbr);
         op = SelectObject(hdc, cpen);
-        Ellipse(hdc, cx - r / 3, cy - r - 2, cx + r + 4, cy + r - 1);
+        Ellipse(hdc, cx - off_x, cy - r - off_y, cx + r + cut_r_add, cy + r - kc_scale(app, 1));
         SelectObject(hdc, ob);
         SelectObject(hdc, op);
         DeleteObject(cbr);
@@ -510,6 +536,11 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     /* Double-buffer to avoid flicker on hover/focus */
     HDC mem = CreateCompatibleDC(dis->hDC);
     HBITMAP bmp = CreateCompatibleBitmap(dis->hDC, w, h);
+    if (!mem || !bmp) {
+        if (bmp) DeleteObject(bmp);
+        if (mem) DeleteDC(mem);
+        return true;
+    }
     HGDIOBJ obmp = SelectObject(mem, bmp);
     RECT lrc = {0, 0, w, h};
 
@@ -558,6 +589,10 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         RECT trc = {0, 0, w, h - kc_scale(app, 2)};
         DrawTextW(mem, txt, -1, &trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         SelectObject(mem, of);
+        if (focused && !disabled && (dis->itemState & ODS_NOFOCUSRECT) == 0U) {
+            RECT frc = {kc_scale(app, 4), kc_scale(app, 5), w - kc_scale(app, 4), h - kc_scale(app, 6)};
+            DrawFocusRect(mem, &frc);
+        }
 
         BitBlt(dis->hDC, rc->left, rc->top, w, h, mem, 0, 0, SRCCOPY);
         SelectObject(mem, obmp);
@@ -631,8 +666,11 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             break;
     }
 
-    if (focused && !disabled && role != KC_BTN_PRIMARY) {
-        bd = th->border_focus;
+    if (focused && !disabled) {
+        if (role != KC_BTN_PRIMARY) {
+            bd = th->border_focus;
+        }
+        bd_w = 2;
     }
 
     int rad = kc_scale(app, 7);
@@ -647,9 +685,8 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     DeleteObject(fpen);
 
     if (role == KC_BTN_THEME_TOGGLE) {
-        kc_draw_theme_icon(mem, &lrc, th->dark, bg,
-                           th->dark ? RGB(251, 191, 36) : RGB(226, 232, 240),
-                           kc_scale(app, 4));
+        kc_draw_theme_icon(app, mem, &lrc, th->dark, bg,
+                           th->dark ? RGB(251, 191, 36) : RGB(226, 232, 240));
     } else {
         wchar_t txt[128] = L"";
         GetWindowTextW(dis->hwndItem, txt, 128);
@@ -661,6 +698,11 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         RECT trc = {kc_scale(app, 6), 0, w - kc_scale(app, 6), h};
         DrawTextW(mem, txt, -1, &trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         SelectObject(mem, of);
+    }
+
+    if (focused && !disabled && (dis->itemState & ODS_NOFOCUSRECT) == 0U) {
+        RECT frc = {kc_scale(app, 3), kc_scale(app, 3), w - kc_scale(app, 3), h - kc_scale(app, 3)};
+        DrawFocusRect(mem, &frc);
     }
 
     BitBlt(dis->hDC, rc->left, rc->top, w, h, mem, 0, 0, SRCCOPY);
@@ -695,14 +737,24 @@ static LRESULT CALLBACK kc_toggle_subclass_proc(HWND hwnd, UINT msg, WPARAM wpar
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             break;
-        case BM_SETCHECK: {
-            LRESULT lr = DefSubclassProc(hwnd, msg, wparam, lparam);
-            InvalidateRect(hwnd, NULL, FALSE);
-            return lr;
-        }
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP:
+        case WM_KEYDOWN:
+        case WM_KEYUP:
+        case BM_SETCHECK:
         case WM_SETFOCUS:
         case WM_KILLFOCUS:
-        case WM_ENABLE:
+        case WM_ENABLE: {
+            if (msg == WM_ENABLE && !wparam && GetPropW(hwnd, KC_TOG_HOV_PROP)) {
+                RemovePropW(hwnd, KC_TOG_HOV_PROP);
+            }
+            SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
+            LRESULT lr = DefSubclassProc(hwnd, msg, wparam, lparam);
+            SendMessageW(hwnd, WM_SETREDRAW, TRUE, 0);
+            InvalidateRect(hwnd, NULL, FALSE);
+            UpdateWindow(hwnd);
+            return lr;
+        }
         case WM_SETTEXT:
             InvalidateRect(hwnd, NULL, FALSE);
             break;
@@ -721,6 +773,12 @@ static LRESULT CALLBACK kc_toggle_subclass_proc(HWND hwnd, UINT msg, WPARAM wpar
 
             HDC mem = CreateCompatibleDC(hdc);
             HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+            if (!mem || !bmp) {
+                if (bmp) DeleteObject(bmp);
+                if (mem) DeleteDC(mem);
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
             HGDIOBJ obmp = SelectObject(mem, bmp);
 
             const kc_gui_theme_t *th = &app->theme;
@@ -862,9 +920,14 @@ static LRESULT CALLBACK kc_combo_subclass_proc(HWND hwnd, UINT msg, WPARAM wpara
             InvalidateRect(hwnd, NULL, FALSE);
             return lr;
         }
+        case WM_ENABLE:
+            if (!wparam && GetPropW(hwnd, KC_CB_HOV_PROP)) {
+                RemovePropW(hwnd, KC_CB_HOV_PROP);
+            }
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
         case WM_SETFOCUS:
         case WM_KILLFOCUS:
-        case WM_ENABLE:
             InvalidateRect(hwnd, NULL, FALSE);
             break;
         case WM_PAINT: {
@@ -882,6 +945,12 @@ static LRESULT CALLBACK kc_combo_subclass_proc(HWND hwnd, UINT msg, WPARAM wpara
 
             HDC mem = CreateCompatibleDC(hdc);
             HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+            if (!mem || !bmp) {
+                if (bmp) DeleteObject(bmp);
+                if (mem) DeleteDC(mem);
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
             HGDIOBJ obmp = SelectObject(mem, bmp);
 
             const kc_gui_theme_t *th = &app->theme;
@@ -980,12 +1049,19 @@ static LRESULT CALLBACK kc_edit_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam
                 GetWindowRect(hwnd, &rc);
                 int w = rc.right - rc.left;
                 int h = rc.bottom - rc.top;
+                wchar_t cls[32] = L"";
+                GetClassNameW(hwnd, cls, 32);
+                bool is_edit = (_wcsicmp(cls, L"Edit") == 0);
                 bool focus = (GetFocus() == hwnd);
-                bool ro = (GetWindowLongPtrW(hwnd, GWL_STYLE) & ES_READONLY) != 0;
+                bool ro = is_edit && ((GetWindowLongPtrW(hwnd, GWL_STYLE) & ES_READONLY) != 0);
                 COLORREF bcol = (focus && !ro) ? app->theme.border_focus : app->theme.border_ctrl;
                 HBRUSH br = CreateSolidBrush(bcol);
                 RECT frm = {0, 0, w, h};
                 FrameRect(hdc, &frm, br);
+                if (focus && !ro && app->dpi >= 144U) {
+                    InflateRect(&frm, -1, -1);
+                    FrameRect(hdc, &frm, br);
+                }
                 DeleteObject(br);
                 ReleaseDC(hwnd, hdc);
             }
@@ -1184,6 +1260,12 @@ bool kc_theme_handle_trackbar_customdraw(const kc_gui_app_t *app,
 
         HDC mem = CreateCompatibleDC(cd->hdc);
         HBITMAP bmp = CreateCompatibleBitmap(cd->hdc, w, h);
+        if (!mem || !bmp) {
+            if (bmp) DeleteObject(bmp);
+            if (mem) DeleteDC(mem);
+            *out_res = CDRF_DODEFAULT;
+            return true;
+        }
         HGDIOBJ obmp = SelectObject(mem, bmp);
 
         HBRUSH bg = CreateSolidBrush(th->bg_card);
@@ -1192,11 +1274,14 @@ bool kc_theme_handle_trackbar_customdraw(const kc_gui_app_t *app,
 
         bool enabled = IsWindowEnabled(bar) != FALSE;
         bool focused = (GetFocus() == bar);
-        int pad_x = kc_scale(app, 9);
+        RECT ch_rc = {0, 0, 0, 0};
+        SendMessageW(bar, TBM_GETCHANNELRECT, 0, (LPARAM)&ch_rc);
         int bar_h = kc_scale(app, 6);
         if (bar_h < 4) bar_h = 4;
-        int mid_y = h / 2;
-        RECT track_rc = {pad_x, mid_y - bar_h / 2, w - pad_x, mid_y + (bar_h + 1) / 2};
+        int mid_y = (ch_rc.bottom > ch_rc.top) ? ((ch_rc.top + ch_rc.bottom) / 2) : (h / 2);
+        int ch_l = (ch_rc.right > ch_rc.left) ? ch_rc.left : kc_scale(app, 9);
+        int ch_r = (ch_rc.right > ch_rc.left) ? ch_rc.right : (w - kc_scale(app, 9));
+        RECT track_rc = {ch_l, mid_y - bar_h / 2, ch_r, mid_y + (bar_h + 1) / 2};
 
         HBRUSH tbr = CreateSolidBrush(th->bg_card_alt);
         HPEN tpen = CreatePen(PS_SOLID, 1, th->border_ctrl);
@@ -1260,6 +1345,13 @@ bool kc_theme_handle_trackbar_customdraw(const kc_gui_app_t *app,
         SelectObject(mem, op);
         DeleteObject(ibr);
         DeleteObject(ipen);
+
+        if (focused && enabled) {
+            RECT frc = {0, 0, w, h};
+            SetBkColor(mem, th->bg_card);
+            SetTextColor(mem, th->border_focus);
+            DrawFocusRect(mem, &frc);
+        }
 
         BitBlt(cd->hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
         SelectObject(mem, obmp);

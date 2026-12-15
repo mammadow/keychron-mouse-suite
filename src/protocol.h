@@ -350,4 +350,7 @@ int kc_compare_semver(kc_semver_t a, kc_semver_t b);
  */
 bool kc_parse_scoop_manifest(const char *json, size_t len, kc_release_info_t *out);
 
+/** Validate that a release download URL matches KC_RELEASE_URL_PREFIX safely (no traversal/query). */
+bool kc_validate_release_url(const char *url);
+
 #endif /* KEYCHRON_PROTOCOL_H */

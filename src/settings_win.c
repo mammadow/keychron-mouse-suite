@@ -67,8 +67,10 @@ static bool kc_reg_read_qword_fb(const wchar_t *primary,
     return false;
 }
 
-void kc_settings_load(kc_tray_settings_t *out) {
-    if (!out) {
+void kc_settings_load_migrating(const wchar_t *primary_subkey,
+                                const wchar_t *legacy_subkey,
+                                kc_tray_settings_t *out) {
+    if (!primary_subkey || !out) {
         return;
     }
     out->poll_minutes = 30U;
@@ -79,33 +81,41 @@ void kc_settings_load(kc_tray_settings_t *out) {
 
     DWORD val = 0;
     bool migrated = false;
-    if (kc_reg_read_dword_fb(KC_SETTINGS_SUBKEY, KC_SETTINGS_LEGACY_SUBKEY, L"PollMinutes", &val, &migrated)) {
+    if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"PollMinutes", &val, &migrated)) {
         out->poll_minutes = kc_clamp_poll_minutes(val);
     }
-    if (kc_reg_read_dword_fb(KC_SETTINGS_SUBKEY, KC_SETTINGS_LEGACY_SUBKEY, L"LowAlertPct", &val, &migrated)) {
+    if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"LowAlertPct", &val, &migrated)) {
         out->low_alert_pct = kc_clamp_low_alert(val);
     }
-    if (kc_reg_read_dword_fb(KC_SETTINGS_SUBKEY, KC_SETTINGS_LEGACY_SUBKEY, L"NotifyFull", &val, &migrated)) {
+    if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"NotifyFull", &val, &migrated)) {
         out->notify_full = (val != 0UL);
     }
-    if (kc_reg_read_dword_fb(KC_SETTINGS_SUBKEY, KC_SETTINGS_LEGACY_SUBKEY, L"TargetPid", &val, &migrated) && val <= 0xFFFFUL) {
+    if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"TargetPid", &val, &migrated) && val <= 0xFFFFUL) {
         out->target_pid = (uint16_t)val;
     }
-    if (kc_reg_read_dword_fb(KC_SETTINGS_SUBKEY, KC_SETTINGS_LEGACY_SUBKEY, L"TargetInterface", &val, &migrated)) {
+    if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"TargetInterface", &val, &migrated)) {
         int32_t iface = (int32_t)val;
         out->target_interface = (iface >= 0 && iface <= 255) ? iface : -1;
     }
     if (migrated) {
-        kc_settings_save(out);
+        kc_settings_save_at(primary_subkey, out);
     }
 }
 
-void kc_settings_save(const kc_tray_settings_t *s) {
-    if (!s) {
+void kc_settings_load_at(const wchar_t *subkey, kc_tray_settings_t *out) {
+    kc_settings_load_migrating(subkey, NULL, out);
+}
+
+void kc_settings_load(kc_tray_settings_t *out) {
+    kc_settings_load_migrating(KC_SETTINGS_SUBKEY, KC_SETTINGS_LEGACY_SUBKEY, out);
+}
+
+void kc_settings_save_at(const wchar_t *subkey, const kc_tray_settings_t *s) {
+    if (!subkey || !s) {
         return;
     }
     HKEY key = NULL;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, KC_SETTINGS_SUBKEY, 0, NULL, 0,
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, subkey, 0, NULL, 0,
                         KEY_SET_VALUE, NULL, &key, NULL) != ERROR_SUCCESS) {
         return;
     }
@@ -124,45 +134,59 @@ void kc_settings_save(const kc_tray_settings_t *s) {
     RegCloseKey(key);
 }
 
+void kc_settings_save(const kc_tray_settings_t *s) {
+    kc_settings_save_at(KC_SETTINGS_SUBKEY, s);
+}
+
 static bool kc_run_value_present(const wchar_t *name) {
-    wchar_t buf[MAX_PATH + 64];
-    DWORD size = sizeof(buf);
+    DWORD size = 0;
     LSTATUS st = RegGetValueW(
         HKEY_CURRENT_USER,
         KC_RUN_SUBKEY,
         name,
         RRF_RT_REG_SZ,
         NULL,
-        buf,
+        NULL,
         &size);
-    return st == ERROR_SUCCESS && buf[0] != L'\0';
+    if (st != ERROR_SUCCESS && st != ERROR_MORE_DATA) {
+        return false;
+    }
+    return size > sizeof(wchar_t);
 }
 
 bool kc_autostart_is_enabled(void) {
     return kc_run_value_present(KC_RUN_VALUE) || kc_run_value_present(KC_RUN_LEGACY_VALUE);
 }
 
-void kc_autostart_set(bool enable, uint16_t vid, uint16_t pid, int interface_num) {
+bool kc_autostart_set(bool enable, uint16_t vid, uint16_t pid, int interface_num) {
     HKEY key = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, KC_RUN_SUBKEY, 0,
-                      KEY_QUERY_VALUE | KEY_SET_VALUE, &key) != ERROR_SUCCESS) {
-        return;
+    LSTATUS open_st;
+    if (enable) {
+        open_st = RegCreateKeyExW(HKEY_CURRENT_USER, KC_RUN_SUBKEY, 0, NULL, 0,
+                                  KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &key, NULL);
+    } else {
+        open_st = RegOpenKeyExW(HKEY_CURRENT_USER, KC_RUN_SUBKEY, 0,
+                                KEY_QUERY_VALUE | KEY_SET_VALUE, &key);
+    }
+    if (open_st != ERROR_SUCCESS) {
+        return !enable && (open_st == ERROR_FILE_NOT_FOUND);
     }
 
     if (!enable) {
         RegDeleteValueW(key, KC_RUN_VALUE);
         RegDeleteValueW(key, KC_RUN_LEGACY_VALUE);
         RegCloseKey(key);
-        return;
+        return true;
     }
 
+    bool ok = false;
     wchar_t exe_path[MAX_PATH];
     DWORD len = GetModuleFileNameW(NULL, exe_path, MAX_PATH);
     if (len > 0U && len < MAX_PATH) {
         wchar_t cmd[MAX_PATH + 80];
         size_t cap = sizeof(cmd) / sizeof(cmd[0]);
         int pos = _snwprintf(cmd, cap, L"\"%ls\"", exe_path);
-        if (pos > 0 && (size_t)pos < cap && vid != KEYCHRON_VID) {
+        if (pos > 0 && (size_t)pos < cap && vid != KEYCHRON_VID && vid != 0U) {
             int n = _snwprintf(cmd + pos, cap - (size_t)pos, L" --vid 0x%04x", vid);
             if (n > 0) pos += n;
         }
@@ -170,16 +194,24 @@ void kc_autostart_set(bool enable, uint16_t vid, uint16_t pid, int interface_num
             int n = _snwprintf(cmd + pos, cap - (size_t)pos, L" --pid 0x%04x", pid);
             if (n > 0) pos += n;
         }
-        if (pos > 0 && (size_t)pos < cap && interface_num >= 0) {
+        if (pos > 0 && (size_t)pos < cap && interface_num >= 0 && interface_num <= 255) {
             _snwprintf(cmd + pos, cap - (size_t)pos, L" --interface %d", interface_num);
         }
         cmd[cap - 1U] = L'\0';
         DWORD bytes = (DWORD)((wcslen(cmd) + 1U) * sizeof(wchar_t));
         if (RegSetValueExW(key, KC_RUN_VALUE, 0, REG_SZ, (const BYTE *)cmd, bytes) == ERROR_SUCCESS) {
             RegDeleteValueW(key, KC_RUN_LEGACY_VALUE);
+            ok = true;
         }
     }
     RegCloseKey(key);
+    return ok;
+}
+
+void kc_autostart_migrate_legacy_if_needed(uint16_t vid, uint16_t pid, int interface_num) {
+    if (!kc_run_value_present(KC_RUN_VALUE) && kc_run_value_present(KC_RUN_LEGACY_VALUE)) {
+        (void)kc_autostart_set(true, vid, pid, interface_num);
+    }
 }
 
 void kc_protector_load_migrating(const wchar_t *primary_subkey,
@@ -208,13 +240,15 @@ void kc_protector_load_migrating(const wchar_t *primary_subkey,
         out->cum_charged_pct = (uint32_t)val;
     }
     uint64_t qv = 0ULL;
+    bool has_last_cal = false;
     if (kc_reg_read_qword_fb(primary_subkey, legacy_subkey, L"ProtectorLastCalUnix", &qv, &migrated)) {
         out->last_cal_unix = qv;
+        has_last_cal = (qv > 0ULL);
     }
     if (kc_reg_read_qword_fb(primary_subkey, legacy_subkey, L"ProtectorSnoozeUntil", &qv, &migrated)) {
         out->cal_snooze_until = qv;
     }
-    if (migrated) {
+    if (migrated || (!has_last_cal && now_unix > 0ULL)) {
         kc_protector_save_at(primary_subkey, out);
     }
 }

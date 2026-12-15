@@ -6,6 +6,7 @@
 *.manifest text
 
 *.exe binary
+*.ico binary
 *.zip binary
 
 # Keep archived Python reference scripts out of GitHub's language bar

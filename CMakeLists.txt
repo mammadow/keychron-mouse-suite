@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_mouse_suite VERSION 2.0.1 LANGUAGES C)
+project(keychron_mouse_suite VERSION 2.1.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -27,27 +27,34 @@ configure_file(
 include_directories(${CMAKE_CURRENT_BINARY_DIR}/generated)
 set_source_files_properties(
     assets/tray.rc
+    PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h;${CMAKE_CURRENT_SOURCE_DIR}/assets/version_info.rc;${CMAKE_CURRENT_SOURCE_DIR}/assets/app.manifest;${CMAKE_CURRENT_SOURCE_DIR}/assets/app.ico"
+)
+set_source_files_properties(
     assets/cli.rc
-    PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h;${CMAKE_CURRENT_SOURCE_DIR}/assets/app.ico"
+    PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h;${CMAKE_CURRENT_SOURCE_DIR}/assets/version_info.rc;${CMAKE_CURRENT_SOURCE_DIR}/assets/app.ico"
 )
 set_source_files_properties(
     assets/gui.rc
-    PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h;${CMAKE_CURRENT_SOURCE_DIR}/assets/gui.ico"
+    PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h;${CMAKE_CURRENT_SOURCE_DIR}/assets/version_info.rc;${CMAKE_CURRENT_SOURCE_DIR}/assets/gui.manifest;${CMAKE_CURRENT_SOURCE_DIR}/assets/gui.ico"
 )
 
 if(MSVC)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
     set(KC_WARN_FLAGS /W4 /WX /utf-8)
-    set(KC_OPT_FLAGS $<$<CONFIG:Release>:/O2>)
-    set(KC_LINK_OPT_FLAGS "")
+    set(KC_OPT_FLAGS $<$<CONFIG:Release>:/O2> /guard:cf)
+    set(KC_LINK_OPT_FLAGS /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /GUARD:CF)
 else()
-    set(KC_WARN_FLAGS -Wall -Wextra -Wpedantic -Wshadow -Wundef -Werror)
+    set(KC_WARN_FLAGS -Wall -Wextra -Wpedantic -Wshadow -Wundef -Wstrict-prototypes -Wformat -Wformat-security -Werror)
     set(KC_OPT_FLAGS
         $<$<CONFIG:Release>:-Os>
         $<$<CONFIG:Release>:-ffunction-sections>
         $<$<CONFIG:Release>:-fdata-sections>
     )
     set(KC_LINK_OPT_FLAGS
+        -Wl,--nxcompat
+        -Wl,--dynamicbase
+        -Wl,--high-entropy-va
+        -Wl,--tsaware
         $<$<CONFIG:Release>:-Wl,--gc-sections>
         $<$<CONFIG:Release>:-s>
     )
@@ -83,7 +90,7 @@ add_executable(keychron-battery-tray WIN32
 )
 target_compile_options(keychron-battery-tray PRIVATE ${KC_WARN_FLAGS} ${KC_OPT_FLAGS})
 if(MSVC)
-    target_link_options(keychron-battery-tray PRIVATE /MANIFEST:NO /ENTRY:wWinMainCRTStartup)
+    target_link_options(keychron-battery-tray PRIVATE /MANIFEST:NO /ENTRY:wWinMainCRTStartup ${KC_LINK_OPT_FLAGS})
 else()
     target_link_options(keychron-battery-tray PRIVATE -municode -mwindows ${KC_LINK_OPT_FLAGS})
 endif()
@@ -95,7 +102,7 @@ add_executable(keychron-battery
 )
 target_compile_options(keychron-battery PRIVATE ${KC_WARN_FLAGS} ${KC_OPT_FLAGS})
 if(MSVC)
-    target_link_options(keychron-battery PRIVATE /ENTRY:wmainCRTStartup)
+    target_link_options(keychron-battery PRIVATE /ENTRY:wmainCRTStartup ${KC_LINK_OPT_FLAGS})
 else()
     target_link_options(keychron-battery PRIVATE -municode ${KC_LINK_OPT_FLAGS})
 endif()
@@ -113,7 +120,7 @@ add_executable(keychron-mouse-gui WIN32
 )
 target_compile_options(keychron-mouse-gui PRIVATE ${KC_WARN_FLAGS} ${KC_OPT_FLAGS})
 if(MSVC)
-    target_link_options(keychron-mouse-gui PRIVATE /MANIFEST:NO /ENTRY:wWinMainCRTStartup)
+    target_link_options(keychron-mouse-gui PRIVATE /MANIFEST:NO /ENTRY:wWinMainCRTStartup ${KC_LINK_OPT_FLAGS})
 else()
     target_link_options(keychron-mouse-gui PRIVATE -municode -mwindows ${KC_LINK_OPT_FLAGS})
 endif()
@@ -131,7 +138,10 @@ add_test(NAME core_tests COMMAND keychron_tests)
 
 add_executable(keychron_win_tests
     tests/test_win.c
+    src/gui_storage_win.c
 )
 target_compile_options(keychron_win_tests PRIVATE ${KC_WARN_FLAGS})
-target_link_libraries(keychron_win_tests PRIVATE keychron_win)
+target_compile_definitions(keychron_win_tests PRIVATE KC_TEST_CLI_EXE="$<TARGET_FILE:keychron-battery>")
+target_link_libraries(keychron_win_tests PRIVATE keychron_win comdlg32)
+add_dependencies(keychron_win_tests keychron-battery)
 add_test(NAME win_icon_tests COMMAND keychron_win_tests)

@@ -20,14 +20,17 @@
 #define WM_APP_POLL_RESULT         (WM_APP + 1)
 #define WM_APP_UPDATE_CHECK_DONE   (WM_APP + 2)
 #define WM_APP_UPDATE_INSTALL_DONE (WM_APP + 3)
+#define WM_APP_REMOTE_REFRESH      (WM_APP + 4)
 
 #define IDI_APP_ICON          101U
 #define TRAY_ICON_UID         1U
 #define TIMER_RESUME_REFRESH  1U
 #define TIMER_USB_REFRESH     2U
 #define TIMER_INPUT_WAKE      3U
+#define TIMER_TRAY_RETRY      4U
 
 #define KC_RAW_CACHE_CAP      8U
+#define KC_GUI_WND_CLASS      L"KeychronMouseGuiWnd"
 
 #define IDM_STATUS            1001U
 #define IDM_REFRESH           1002U
@@ -105,6 +108,7 @@ typedef struct kc_tray_app {
     kc_tray_settings_t settings;
     kc_protector_persist_t prot_persist;
     kc_protector_runtime_t prot_rt;
+    bool prot_dirty;
     bool has_sys_battery;
     bool on_laptop_battery;
     uint8_t laptop_pct;
@@ -115,6 +119,7 @@ typedef struct kc_tray_app {
     kc_icon_cache_t icon_cache;
 
     bool tray_added;
+    uint8_t tray_retry_count;
     bool refresh_in_flight;
     bool pending_refresh;
     bool cli_target_override;
@@ -127,14 +132,17 @@ typedef struct kc_tray_app {
     wchar_t last_tip[128];
     HICON last_hicon;
     int icon_size;
+    int last_icon_size;
     bool light_taskbar;
+    bool last_light_taskbar;
     kc_icon_tone_t last_tone;
 
     bool raw_watch_armed;
     kc_raw_dev_entry_t raw_cache[KC_RAW_CACHE_CAP];
     size_t raw_cache_count;
+    size_t raw_cache_next_evict;
 
-    bool menu_open;
+    int modal_depth;
     kc_upd_ui_state_t update_ui_state;
     HANDLE update_thread;
 } kc_tray_app_t;
@@ -174,11 +182,28 @@ static void kc_parse_tray_args(kc_tray_app_t *app) {
     LocalFree(argv);
 }
 
-static const wchar_t *kc_device_label(const kc_tray_app_t *app) {
-    if (app->device_product[0] != L'\0' && wcscmp(app->device_product, L"?") != 0) {
-        return app->device_product;
+static void kc_escape_menu_amp(const wchar_t *src, wchar_t *dst, size_t cap) {
+    if (!dst || cap == 0U) return;
+    if (!src) {
+        dst[0] = L'\0';
+        return;
     }
-    return L"Keychron mouse";
+    size_t j = 0U;
+    for (size_t i = 0U; src[i] != L'\0' && j + 1U < cap; ++i) {
+        if (src[i] == L'&') {
+            if (j + 2U >= cap) break;
+            dst[j++] = L'&';
+            dst[j++] = L'&';
+        } else {
+            dst[j++] = src[i];
+        }
+    }
+    dst[j] = L'\0';
+}
+
+static const wchar_t *kc_device_label(const kc_tray_app_t *app) {
+    return (app->device_product[0] != L'\0' && wcscmp(app->device_product, L"?") != 0)
+        ? app->device_product : L"Keychron mouse";
 }
 
 static uint64_t kc_unix_now_sec(void) {
@@ -433,26 +458,26 @@ static void kc_build_display_state(kc_tray_app_t *app,
                 app->prot_rt.pending_cal_complete = false;
                 *out_toast = KC_TOAST_CAL_COMPLETE;
             }
-            if (kc_check_low_battery_alert(&app->poll_state, app->settings.low_alert_pct) &&
-                *out_toast == KC_TOAST_NONE) {
+            if (*out_toast == KC_TOAST_NONE &&
+                kc_check_low_battery_alert(&app->poll_state, app->settings.low_alert_pct)) {
                 *out_toast = KC_TOAST_LOW;
             }
-            if (kc_check_charge_limit_alert(&app->poll_state, &app->prot_persist, &app->prot_rt) &&
-                *out_toast == KC_TOAST_NONE) {
+            if (*out_toast == KC_TOAST_NONE &&
+                kc_check_charge_limit_alert(&app->poll_state, &app->prot_persist, &app->prot_rt)) {
                 *out_toast = KC_TOAST_CHARGE_LIMIT;
             }
-            if (kc_check_laptop_guard_alert(&app->poll_state, &app->prot_persist, &app->prot_rt,
-                                            app->has_sys_battery, app->on_laptop_battery, app->laptop_pct) &&
-                *out_toast == KC_TOAST_NONE) {
+            if (*out_toast == KC_TOAST_NONE &&
+                kc_check_laptop_guard_alert(&app->poll_state, &app->prot_persist, &app->prot_rt,
+                                            app->has_sys_battery, app->on_laptop_battery, app->laptop_pct)) {
                 *out_toast = KC_TOAST_LAPTOP_GUARD;
             }
-            if (kc_check_charge_soon_alert(&app->poll_state, &app->prot_persist, &app->prot_rt,
-                                           app->settings.low_alert_pct) &&
-                *out_toast == KC_TOAST_NONE) {
+            if (*out_toast == KC_TOAST_NONE &&
+                kc_check_charge_soon_alert(&app->poll_state, &app->prot_persist, &app->prot_rt,
+                                           app->settings.low_alert_pct)) {
                 *out_toast = KC_TOAST_CHARGE_SOON;
             }
-            if (!cal_done && kc_check_full_battery_alert(&app->poll_state, app->settings.notify_full) &&
-                *out_toast == KC_TOAST_NONE) {
+            if (*out_toast == KC_TOAST_NONE && !cal_done &&
+                kc_check_full_battery_alert(&app->poll_state, app->settings.notify_full)) {
                 *out_toast = KC_TOAST_FULL;
             }
             if (*out_toast == KC_TOAST_NONE &&
@@ -484,12 +509,15 @@ static void kc_sync_tray_icon(kc_tray_app_t *app, bool force_add) {
     HICON hicon = kc_icon_cache_get(
         &app->icon_cache, glyph, app->icon_size, app->light_taskbar, tone);
     if (!hicon) {
+        app->last_hicon = NULL;
         kc_rollback_toast(app, toast);
         return;
     }
 
     bool icon_changed = (hicon != app->last_hicon) ||
                         (tone != app->last_tone) ||
+                        (app->icon_size != app->last_icon_size) ||
+                        (app->light_taskbar != app->last_light_taskbar) ||
                         (strcmp(glyph, app->last_glyph) != 0);
     bool tip_changed = (wcscmp(tip, app->last_tip) != 0);
 
@@ -518,8 +546,14 @@ static void kc_sync_tray_icon(kc_tray_app_t *app, bool force_add) {
         }
         if (Shell_NotifyIconW(NIM_ADD, &nid)) {
             app->tray_added = true;
+            app->tray_retry_count = 0U;
+            KillTimer(app->hwnd, TIMER_TRAY_RETRY);
         } else {
             kc_rollback_toast(app, toast);
+            if (app->tray_retry_count < 15U) {
+                app->tray_retry_count++;
+                SetTimer(app->hwnd, TIMER_TRAY_RETRY, 2000U, NULL);
+            }
             return;
         }
     } else {
@@ -542,8 +576,14 @@ static void kc_sync_tray_icon(kc_tray_app_t *app, bool force_add) {
             }
             if (Shell_NotifyIconW(NIM_ADD, &nid)) {
                 app->tray_added = true;
+                app->tray_retry_count = 0U;
+                KillTimer(app->hwnd, TIMER_TRAY_RETRY);
             } else {
                 kc_rollback_toast(app, toast);
+                if (app->tray_retry_count < 15U) {
+                    app->tray_retry_count++;
+                    SetTimer(app->hwnd, TIMER_TRAY_RETRY, 2000U, NULL);
+                }
                 return;
             }
         }
@@ -551,6 +591,8 @@ static void kc_sync_tray_icon(kc_tray_app_t *app, bool force_add) {
 
     app->last_hicon = hicon;
     app->last_tone = tone;
+    app->last_icon_size = app->icon_size;
+    app->last_light_taskbar = app->light_taskbar;
     strncpy(app->last_glyph, glyph, sizeof(app->last_glyph) - 1);
     app->last_glyph[sizeof(app->last_glyph) - 1] = '\0';
     wcsncpy(app->last_tip, tip, 127);
@@ -564,13 +606,18 @@ static void kc_show_custom_balloon(kc_tray_app_t *app,
     if (!app || !app->hwnd) {
         return;
     }
+    const char *fallback_glyph = app->last_glyph[0] ? app->last_glyph : "--";
+    HICON hicon = kc_icon_cache_get(
+        &app->icon_cache, fallback_glyph, app->icon_size, app->light_taskbar, app->last_tone);
+    app->last_hicon = hicon;
+
     NOTIFYICONDATAW nid;
     memset(&nid, 0, sizeof(nid));
     nid.cbSize = sizeof(nid);
     nid.hWnd = app->hwnd;
     nid.uID = TRAY_ICON_UID;
     nid.uCallbackMessage = WM_TRAY_CALLBACK;
-    nid.hIcon = app->last_hicon;
+    nid.hIcon = hicon;
     wcsncpy(nid.szTip, app->last_tip[0] ? app->last_tip : L"Keychron Mouse Suite", 127);
     nid.szTip[127] = L'\0';
     nid.dwInfoFlags = info_flags | NIIF_RESPECT_QUIET_TIME;
@@ -600,6 +647,7 @@ static DWORD WINAPI kc_update_check_proc(LPVOID param) {
     kc_update_check_result_t *heap_res =
         (kc_update_check_result_t *)calloc(1, sizeof(kc_update_check_result_t));
     if (!heap_res) {
+        PostMessageW(app->hwnd, WM_APP_UPDATE_CHECK_DONE, 0, 0);
         return 0;
     }
     *heap_res = res;
@@ -621,6 +669,7 @@ static DWORD WINAPI kc_update_install_proc(LPVOID param) {
         if (res.ok) {
             kc_updater_cleanup_dir(res.work_dir);
         }
+        PostMessageW(g_app.hwnd, WM_APP_UPDATE_INSTALL_DONE, 0, 0);
         return 0;
     }
     *heap_res = res;
@@ -638,10 +687,12 @@ static void kc_show_update_msgbox(kc_tray_app_t *app,
                                   const wchar_t *text,
                                   const wchar_t *title,
                                   UINT flags) {
-    app->menu_open = true;
+    app->modal_depth++;
     SetForegroundWindow(hwnd);
     MessageBoxW(hwnd, text, title, flags | MB_SETFOREGROUND);
-    app->menu_open = false;
+    if (app->modal_depth > 0) {
+        app->modal_depth--;
+    }
 }
 
 static void kc_start_update_check(kc_tray_app_t *app) {
@@ -771,21 +822,20 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
         bool rerun_now = app->pending_refresh;
         app->pending_refresh = false;
         bool epoch_match = (app->session_epoch == start_epoch);
-        bool prot_dirty = false;
-        kc_protector_persist_t prot_copy;
-        memset(&prot_copy, 0, sizeof(prot_copy));
         if (epoch_match) {
+            app->last_status = st;
             if (st == KC_HID_OK) {
+                GetLocalTime(&app->last_reading_time);
+                app->has_reading_time = true;
                 kc_poll_state_record_success(&app->poll_state, pct, charging, GetTickCount64());
                 bool cal_completed = false;
-                prot_dirty = kc_protector_record_sample(
-                    &app->prot_persist, &app->prot_rt, pct, charging, kc_unix_now_sec(),
-                    &cal_completed);
+                if (kc_protector_record_sample(
+                        &app->prot_persist, &app->prot_rt, pct, charging, kc_unix_now_sec(),
+                        &cal_completed)) {
+                    app->prot_dirty = true;
+                }
                 if (cal_completed) {
                     app->poll_state.full_battery_notified = true;
-                }
-                if (prot_dirty) {
-                    prot_copy = app->prot_persist;
                 }
             } else {
                 kc_poll_state_record_failure(&app->poll_state);
@@ -796,12 +846,8 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
             &app->poll_state, normal_ms, app->raw_watch_armed);
         LeaveCriticalSection(&app->state_lock);
 
-        if (prot_dirty) {
-            kc_protector_save(&prot_copy);
-        }
-
         if (epoch_match) {
-            PostMessageW(app->hwnd, WM_APP_POLL_RESULT, (WPARAM)st, (LPARAM)pct);
+            PostMessageW(app->hwnd, WM_APP_POLL_RESULT, (WPARAM)start_epoch, (LPARAM)st);
         }
 
         if (rerun_now) {
@@ -898,14 +944,16 @@ static void kc_populate_device_submenu(kc_tray_app_t *app,
             base_name = cached_name;
         }
 
-        wchar_t label[160];
+        wchar_t raw_label[160];
         if (list[i].interface_number >= 0) {
-            _snwprintf(label, 160, L"%ls (0x%04X, MI_%02d)",
+            _snwprintf(raw_label, 160, L"%ls (0x%04X, MI_%02d)",
                        base_name, (unsigned)list[i].pid, list[i].interface_number);
         } else {
-            _snwprintf(label, 160, L"%ls (0x%04X)", base_name, (unsigned)list[i].pid);
+            _snwprintf(raw_label, 160, L"%ls (0x%04X)", base_name, (unsigned)list[i].pid);
         }
-        label[159] = L'\0';
+        raw_label[159] = L'\0';
+        wchar_t label[200];
+        kc_escape_menu_amp(raw_label, label, sizeof(label) / sizeof(label[0]));
 
         UINT item_id = IDM_DEV_AUTO + 1U + (UINT)(*out_count);
         out_devs[*out_count].pid = list[i].pid;
@@ -953,10 +1001,10 @@ static void kc_populate_device_submenu(kc_tray_app_t *app,
 }
 
 static void kc_copy_diagnostics(kc_tray_app_t *app) {
-    char prod_utf8[256] = "";
-    char prod_esc[512] = "";
-    char status_utf8[128] = "";
-    char status_esc[256] = "";
+    char prod_utf8[512] = "";
+    char prod_esc[1024] = "";
+    char status_utf8[256] = "";
+    char status_esc[512] = "";
     char link_str[16] = "";
 
     EnterCriticalSection(&app->state_lock);
@@ -988,8 +1036,12 @@ static void kc_copy_diagnostics(kc_tray_app_t *app) {
     uint32_t cal_days = 0U, cal_cyc_x10 = 0U;
     bool cal_due = kc_protector_is_cal_due(&prot, now_unix, &cal_days, &cal_cyc_x10);
 
-    WideCharToMultiByte(CP_UTF8, 0, prod_w, -1, prod_utf8, sizeof(prod_utf8), NULL, NULL);
-    WideCharToMultiByte(CP_UTF8, 0, status_w, -1, status_utf8, sizeof(status_utf8), NULL, NULL);
+    if (WideCharToMultiByte(CP_UTF8, 0, prod_w, -1, prod_utf8, sizeof(prod_utf8), NULL, NULL) <= 0) {
+        prod_utf8[0] = '\0';
+    }
+    if (WideCharToMultiByte(CP_UTF8, 0, status_w, -1, status_utf8, sizeof(status_utf8), NULL, NULL) <= 0) {
+        status_utf8[0] = '\0';
+    }
     kc_json_escape(prod_utf8, prod_esc, sizeof(prod_esc));
     kc_json_escape(status_utf8, status_esc, sizeof(status_esc));
     const char *link_a = kc_hid_link_label_a(link);
@@ -1015,22 +1067,24 @@ static void kc_copy_diagnostics(kc_tray_app_t *app) {
                  on_batt ? "true" : "false", (unsigned)lap_pct);
     }
 
-    char json[1536];
-    snprintf(json, sizeof(json),
-             "{\"version\":\"%s\",\"vid\":\"0x%04x\",\"pid\":\"0x%04x\",\"interface\":%d,"
-             "\"link\":\"%s\",\"product\":\"%s\"%s,\"has_reading\":%s,\"battery\":%u,"
-             "\"charging\":%s,\"status\":\"%s\",\"failures\":%u,\"raw_wake_armed\":%s%s,"
-             "\"protector_mode\":\"%s\",\"calibrating\":%s,\"cycles\":%u.%u,"
-             "\"days_since_cal\":%u,\"cal_due\":%s%s}",
-             KC_APP_VERSION, (unsigned)vid, (unsigned)pid, iface,
-             link_str, prod_esc, paired_buf,
-             has_reading ? "true" : "false", (unsigned)pct,
-             charging ? "true" : "false", status_esc, (unsigned)fails,
-             raw_armed ? "true" : "false", est_buf,
-             prot_mode_s, prot.calibrating ? "true" : "false",
-             (unsigned)(cal_cyc_x10 / 10U), (unsigned)(cal_cyc_x10 % 10U),
-             (unsigned)cal_days, cal_due ? "true" : "false", host_buf);
-    json[sizeof(json) - 1U] = '\0';
+    char json[2048];
+    int jn = snprintf(json, sizeof(json),
+                      "{\"version\":\"%s\",\"vid\":\"0x%04x\",\"pid\":\"0x%04x\",\"interface\":%d,"
+                      "\"link\":\"%s\",\"product\":\"%s\"%s,\"has_reading\":%s,\"battery\":%u,"
+                      "\"charging\":%s,\"status\":\"%s\",\"failures\":%u,\"raw_wake_armed\":%s%s,"
+                      "\"protector_mode\":\"%s\",\"calibrating\":%s,\"cycles\":%u.%u,"
+                      "\"days_since_cal\":%u,\"cal_due\":%s%s}",
+                      KC_APP_VERSION, (unsigned)vid, (unsigned)pid, iface,
+                      link_str, prod_esc, paired_buf,
+                      has_reading ? "true" : "false", (unsigned)pct,
+                      charging ? "true" : "false", status_esc, (unsigned)fails,
+                      raw_armed ? "true" : "false", est_buf,
+                      prot_mode_s, prot.calibrating ? "true" : "false",
+                      (unsigned)(cal_cyc_x10 / 10U), (unsigned)(cal_cyc_x10 % 10U),
+                      (unsigned)cal_days, cal_due ? "true" : "false", host_buf);
+    if (jn <= 0 || (size_t)jn >= sizeof(json)) {
+        return;
+    }
 
     int wchars = MultiByteToWideChar(CP_UTF8, 0, json, -1, NULL, 0);
     if (wchars <= 0) {
@@ -1233,7 +1287,9 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
                 IDM_ALERT_FULL,
                 L"Notify when full (100%)");
 
-    AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_STATUS, status_line);
+    wchar_t esc_status_line[160];
+    kc_escape_menu_amp(status_line, esc_status_line, sizeof(esc_status_line) / sizeof(esc_status_line[0]));
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_STATUS, esc_status_line);
     if (has_est) {
         AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_STATUS_EST, est_line);
     }
@@ -1262,7 +1318,7 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
     POINT pt;
     GetCursorPos(&pt);
     SetForegroundWindow(app->hwnd);
-    app->menu_open = true;
+    app->modal_depth++;
     UINT cmd = (UINT)TrackPopupMenuEx(
         menu,
         TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
@@ -1270,7 +1326,9 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
         pt.y,
         app->hwnd,
         NULL);
-    app->menu_open = false;
+    if (app->modal_depth > 0) {
+        app->modal_depth--;
+    }
     PostMessageW(app->hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
 
@@ -1294,11 +1352,14 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
             kc_poll_state_init(&app->poll_state);
             kc_protector_runtime_reset_session(&app->prot_rt);
             app->raw_cache_count = 0U;
+            app->raw_cache_next_evict = 0U;
             kc_sync_tray_icon(app, false);
             LeaveCriticalSection(&app->state_lock);
             kc_set_raw_mouse_watch(app, false);
             if (kc_autostart_is_enabled()) {
-                kc_autostart_set(true, app->target_vid, app->target_pid, app->target_interface);
+                kc_autostart_set(true, app->target_vid,
+                                 app->cli_target_override ? app->target_pid : 0U,
+                                 app->cli_target_override ? app->target_interface : -1);
             }
             kc_request_refresh(app, true);
         }
@@ -1319,6 +1380,7 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
             }
             app->prot_rt.charge_soon_notified = false;
             app->prot_rt.charge_limit_notified = false;
+            app->prot_dirty = false;
             kc_protector_save(&app->prot_persist);
             kc_sync_tray_icon(app, false);
             LeaveCriticalSection(&app->state_lock);
@@ -1328,6 +1390,7 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
             EnterCriticalSection(&app->state_lock);
             app->prot_persist.laptop_guard = !app->prot_persist.laptop_guard;
             app->prot_rt.laptop_guard_notified = false;
+            app->prot_dirty = false;
             kc_protector_save(&app->prot_persist);
             kc_sync_tray_icon(app, false);
             LeaveCriticalSection(&app->state_lock);
@@ -1336,6 +1399,7 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
             EnterCriticalSection(&app->state_lock);
             kc_protector_set_calibrating(&app->prot_persist, &app->prot_rt,
                                          !app->prot_persist.calibrating);
+            app->prot_dirty = false;
             kc_protector_save(&app->prot_persist);
             kc_sync_tray_icon(app, false);
             LeaveCriticalSection(&app->state_lock);
@@ -1343,6 +1407,7 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
         case IDM_PROT_CAL_SNOOZE:
             EnterCriticalSection(&app->state_lock);
             kc_protector_snooze_calibration(&app->prot_persist, &app->prot_rt, kc_unix_now_sec());
+            app->prot_dirty = false;
             kc_protector_save(&app->prot_persist);
             kc_sync_tray_icon(app, false);
             LeaveCriticalSection(&app->state_lock);
@@ -1350,6 +1415,7 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
         case IDM_PROT_CAL_RESET:
             EnterCriticalSection(&app->state_lock);
             kc_protector_reset_calibration(&app->prot_persist, &app->prot_rt, kc_unix_now_sec());
+            app->prot_dirty = false;
             kc_protector_save(&app->prot_persist);
             kc_sync_tray_icon(app, false);
             LeaveCriticalSection(&app->state_lock);
@@ -1370,8 +1436,14 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
             kc_start_update_check(app);
             break;
         case IDM_AUTOSTART:
-            kc_autostart_set(!kc_autostart_is_enabled(),
-                             app->target_vid, app->target_pid, app->target_interface);
+            if (!kc_autostart_set(!kc_autostart_is_enabled(),
+                                  app->target_vid,
+                                  app->cli_target_override ? app->target_pid : 0U,
+                                  app->cli_target_override ? app->target_interface : -1)) {
+                kc_show_update_msgbox(app, app->hwnd,
+                                      L"Could not update Windows startup setting in Registry.",
+                                      L"Windows Startup", MB_OK | MB_ICONWARNING);
+            }
             break;
         case IDM_POLL_5:
         case IDM_POLL_15:
@@ -1452,6 +1524,10 @@ static void kc_set_raw_mouse_watch(kc_tray_app_t *app, bool enable) {
     if (RegisterRawInputDevices(&rid, 1U, sizeof(rid))) {
         EnterCriticalSection(&app->state_lock);
         app->raw_watch_armed = enable;
+        if (enable) {
+            app->raw_cache_count = 0U;
+            app->raw_cache_next_evict = 0U;
+        }
         LeaveCriticalSection(&app->state_lock);
     }
 }
@@ -1478,6 +1554,11 @@ static bool kc_raw_device_is_keychron(kc_tray_app_t *app, HANDLE hdev) {
         app->raw_cache[app->raw_cache_count].hdevice = hdev;
         app->raw_cache[app->raw_cache_count].is_match = matched;
         app->raw_cache_count++;
+    } else {
+        size_t slot = app->raw_cache_next_evict % KC_RAW_CACHE_CAP;
+        app->raw_cache[slot].hdevice = hdev;
+        app->raw_cache[slot].is_match = matched;
+        app->raw_cache_next_evict = (slot + 1U) % KC_RAW_CACHE_CAP;
     }
     return matched;
 }
@@ -1507,6 +1588,8 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     if (msg != 0U && msg == app->wm_taskbar_created) {
         app->tray_added = false;
         EnterCriticalSection(&app->state_lock);
+        app->icon_size = kc_query_tray_icon_size(hwnd);
+        app->light_taskbar = kc_is_taskbar_light();
         kc_sync_tray_icon(app, true);
         LeaveCriticalSection(&app->state_lock);
         return 0;
@@ -1514,7 +1597,7 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
     switch (msg) {
         case WM_TRAY_CALLBACK:
-            if (app->menu_open) {
+            if (app->modal_depth > 0) {
                 return 0;
             }
             if (lparam == WM_LBUTTONUP) {
@@ -1525,6 +1608,13 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             } else if (lparam == WM_RBUTTONUP) {
                 kc_show_context_menu(app);
             }
+            return 0;
+
+        case WM_APP_REMOTE_REFRESH:
+            EnterCriticalSection(&app->state_lock);
+            app->hid_session.next_fallback_probe_ms = 0ULL;
+            LeaveCriticalSection(&app->state_lock);
+            kc_request_refresh(app, false);
             return 0;
 
         case WM_APP_UPDATE_CHECK_DONE: {
@@ -1563,12 +1653,15 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                        ver_w, KC_WIDE(KC_APP_VERSION));
             prompt[319] = L'\0';
 
-            app->menu_open = true;
+            app->modal_depth++;
             SetForegroundWindow(hwnd);
             int ans = MessageBoxW(hwnd, prompt, L"Keychron Mouse Suite Update",
                                   MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND);
-            app->menu_open = false;
-            if (ans == IDYES) {
+            if (app->modal_depth > 0) {
+                app->modal_depth--;
+            }
+            if (ans == IDYES && IsWindow(hwnd) &&
+                WaitForSingleObject(app->stop_event, 0) != WAIT_OBJECT_0) {
                 kc_release_info_t *rel_arg =
                     (kc_release_info_t *)calloc(1, sizeof(kc_release_info_t));
                 if (!rel_arg) {
@@ -1611,10 +1704,18 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                                       MB_OK | MB_ICONERROR);
                 return 0;
             }
-            if (!kc_updater_launch_script(res.script_path)) {
+            /* Politely close Configurator GUI if open; atomic rename-aside also protects running EXEs. */
+            HWND gui_hwnd = FindWindowW(KC_GUI_WND_CLASS, NULL);
+            if (gui_hwnd) {
+                PostMessageW(gui_hwnd, WM_CLOSE, 0, 0);
+                for (int w = 0; w < 10 && IsWindow(gui_hwnd); ++w) {
+                    Sleep(50U);
+                }
+            }
+            if (!kc_updater_launch_apply_helper(&res, GetCurrentProcessId())) {
                 kc_updater_cleanup_dir(res.work_dir);
                 kc_show_update_msgbox(app, hwnd,
-                                      L"Could not launch update installer script.",
+                                      L"Could not launch update installer helper.",
                                       L"Update Failed", MB_OK | MB_ICONERROR);
                 return 0;
             }
@@ -1624,17 +1725,29 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
         case WM_APP_POLL_RESULT: {
             bool arm_raw_watch = false;
+            bool save_prot = false;
+            kc_protector_persist_t prot_snap;
+            memset(&prot_snap, 0, sizeof(prot_snap));
+
             EnterCriticalSection(&app->state_lock);
-            app->last_status = (kc_hid_status_t)wparam;
-            if (app->last_status == KC_HID_OK) {
-                GetLocalTime(&app->last_reading_time);
-                app->has_reading_time = true;
-            } else if (app->last_status != KC_HID_NOT_FOUND &&
-                       app->poll_state.consecutive_failures > 0U) {
-                arm_raw_watch = true;
+            uint32_t msg_epoch = (uint32_t)wparam;
+            if (msg_epoch == app->session_epoch) {
+                kc_hid_status_t st = (kc_hid_status_t)lparam;
+                if (st != KC_HID_OK && st != KC_HID_NOT_FOUND &&
+                    app->poll_state.consecutive_failures > 0U) {
+                    arm_raw_watch = true;
+                }
+                kc_sync_tray_icon(app, false);
+                if (app->prot_dirty) {
+                    app->prot_dirty = false;
+                    prot_snap = app->prot_persist;
+                    save_prot = true;
+                }
             }
-            kc_sync_tray_icon(app, false);
             LeaveCriticalSection(&app->state_lock);
+            if (save_prot) {
+                kc_protector_save(&prot_snap);
+            }
             kc_set_raw_mouse_watch(app, arm_raw_watch);
             return 0;
         }
@@ -1644,16 +1757,27 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             return DefWindowProcW(hwnd, msg, wparam, lparam);
 
         case WM_POWERBROADCAST:
-            if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+            if (wparam == PBT_APMSUSPEND) {
+                EnterCriticalSection(&app->state_lock);
+                app->poll_state.drain_gap_tainted = true;
+                LeaveCriticalSection(&app->state_lock);
+            } else if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+                EnterCriticalSection(&app->state_lock);
+                app->poll_state.drain_gap_tainted = true;
+                LeaveCriticalSection(&app->state_lock);
                 SetTimer(hwnd, TIMER_RESUME_REFRESH, 1500U, NULL);
             } else if (wparam == PBT_POWERSETTINGCHANGE && lparam != 0) {
                 const POWERBROADCAST_SETTING *pbs = (const POWERBROADCAST_SETTING *)lparam;
                 if (IsEqualGUID(&pbs->PowerSetting, &KC_GUID_CONSOLE_DISPLAY_STATE) &&
-                    pbs->DataLength >= sizeof(DWORD) &&
-                    *(const DWORD *)pbs->Data != 0U) {
+                    pbs->DataLength >= sizeof(DWORD)) {
+                    DWORD disp_state = 0U;
+                    memcpy(&disp_state, pbs->Data, sizeof(disp_state));
                     EnterCriticalSection(&app->state_lock);
-                    bool stale = !app->poll_state.has_reading ||
-                        ((GetTickCount64() - app->poll_state.last_success_ms) >= KC_DISPLAY_WAKE_COOLDOWN_MS);
+                    if (disp_state == 0U) {
+                        app->poll_state.drain_gap_tainted = true;
+                    }
+                    bool stale = (disp_state != 0U) && (!app->poll_state.has_reading ||
+                        ((GetTickCount64() - app->poll_state.last_success_ms) >= KC_DISPLAY_WAKE_COOLDOWN_MS));
                     LeaveCriticalSection(&app->state_lock);
                     if (stale) {
                         SetTimer(hwnd, TIMER_RESUME_REFRESH, 1500U, NULL);
@@ -1669,14 +1793,17 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             return TRUE;
 
         case WM_DEVICECHANGE:
-            if ((wparam == DBT_DEVICEARRIVAL || wparam == DBT_DEVICEREMOVECOMPLETE) &&
-                kc_is_relevant_hid_event(app, lparam)) {
+            if (wparam == DBT_DEVICEARRIVAL || wparam == DBT_DEVICEREMOVECOMPLETE) {
                 EnterCriticalSection(&app->state_lock);
-                bool was_usb = (app->hid_session.active_link == KC_LINK_USB);
                 app->raw_cache_count = 0U;
+                app->raw_cache_next_evict = 0U;
+                bool relevant = kc_is_relevant_hid_event(app, lparam);
+                bool was_usb = (app->hid_session.active_link == KC_LINK_USB);
                 LeaveCriticalSection(&app->state_lock);
-                UINT delay_ms = (wparam == DBT_DEVICEREMOVECOMPLETE && was_usb) ? 1500U : 500U;
-                SetTimer(hwnd, TIMER_USB_REFRESH, delay_ms, NULL);
+                if (relevant) {
+                    UINT delay_ms = (wparam == DBT_DEVICEREMOVECOMPLETE && was_usb) ? 1500U : 500U;
+                    SetTimer(hwnd, TIMER_USB_REFRESH, delay_ms, NULL);
+                }
             }
             return TRUE;
 
@@ -1685,7 +1812,17 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 wparam == TIMER_USB_REFRESH ||
                 wparam == TIMER_INPUT_WAKE) {
                 KillTimer(hwnd, wparam);
-                kc_request_refresh(app, wparam == TIMER_USB_REFRESH);
+                if (wparam == TIMER_RESUME_REFRESH) {
+                    EnterCriticalSection(&app->state_lock);
+                    app->hid_session.next_fallback_probe_ms = 0ULL;
+                    LeaveCriticalSection(&app->state_lock);
+                }
+                kc_request_refresh(app, wparam == TIMER_USB_REFRESH || wparam == TIMER_RESUME_REFRESH);
+            } else if (wparam == TIMER_TRAY_RETRY) {
+                KillTimer(hwnd, wparam);
+                EnterCriticalSection(&app->state_lock);
+                kc_sync_tray_icon(app, true);
+                LeaveCriticalSection(&app->state_lock);
             }
             return 0;
 
@@ -1728,7 +1865,20 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             return 0;
 
         case WM_DESTROY:
+            KillTimer(hwnd, TIMER_RESUME_REFRESH);
+            KillTimer(hwnd, TIMER_USB_REFRESH);
+            KillTimer(hwnd, TIMER_INPUT_WAKE);
+            KillTimer(hwnd, TIMER_TRAY_RETRY);
             kc_set_raw_mouse_watch(app, false);
+            EnterCriticalSection(&app->state_lock);
+            if (app->prot_dirty) {
+                app->prot_dirty = false;
+                kc_protector_persist_t snap = app->prot_persist;
+                LeaveCriticalSection(&app->state_lock);
+                kc_protector_save(&snap);
+            } else {
+                LeaveCriticalSection(&app->state_lock);
+            }
             if (app->tray_added) {
                 NOTIFYICONDATAW nid;
                 memset(&nid, 0, sizeof(nid));
@@ -1739,6 +1889,7 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 app->tray_added = false;
             }
             SetEvent(app->stop_event);
+            kc_updater_cancel_active_http();
             PostQuitMessage(0);
             return 0;
 
@@ -1752,10 +1903,60 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     (void)cmdline;
     (void)show;
 
+    SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
+    SetDllDirectoryW(L"");
+
+    int argc = 0;
+    LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    wchar_t cleanup_work_dir[MAX_PATH] = L"";
+    if (argv) {
+        for (int i = 1; i < argc; ++i) {
+            if (wcscmp(argv[i], L"--apply-update") == 0 && i + 3 < argc) {
+                DWORD parent_pid = (DWORD)_wcstoui64(argv[i + 1], NULL, 10);
+                wchar_t idir[MAX_PATH], wdir[MAX_PATH];
+                wcsncpy(idir, argv[i + 2], MAX_PATH - 1U);
+                idir[MAX_PATH - 1U] = L'\0';
+                wcsncpy(wdir, argv[i + 3], MAX_PATH - 1U);
+                wdir[MAX_PATH - 1U] = L'\0';
+                LocalFree(argv);
+                return kc_updater_run_apply_mode(parent_pid, idir, wdir);
+            } else if (wcscmp(argv[i], L"--cleanup-update") == 0 && i + 1 < argc) {
+                wcsncpy(cleanup_work_dir, argv[i + 1], MAX_PATH - 1U);
+                cleanup_work_dir[MAX_PATH - 1U] = L'\0';
+            }
+        }
+        LocalFree(argv);
+    }
+
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     memset(&g_app, 0, sizeof(g_app));
     g_app.hinst = hinst;
+    g_app.mutex = CreateMutexW(NULL, FALSE, L"Local\\KeychronBatteryTrayMutex");
+    if (!g_app.mutex) {
+        return 1;
+    }
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND existing = FindWindowW(L"KeychronBatteryTrayWindow", NULL);
+        if (existing) {
+            PostMessageW(existing, WM_APP_REMOTE_REFRESH, 0, 0);
+        }
+        CloseHandle(g_app.mutex);
+        return 0;
+    }
+
+    {
+        wchar_t exe_dir[MAX_PATH];
+        DWORD elen = GetModuleFileNameW(NULL, exe_dir, MAX_PATH);
+        if (elen > 0U && elen < MAX_PATH) {
+            wchar_t *sl = wcsrchr(exe_dir, L'\\');
+            if (sl) {
+                *sl = L'\0';
+                kc_updater_cleanup_stale(exe_dir, cleanup_work_dir[0] ? cleanup_work_dir : NULL);
+            }
+        }
+    }
+
     kc_settings_load(&g_app.settings);
     kc_protector_load(&g_app.prot_persist, kc_unix_now_sec());
     kc_protector_runtime_init(&g_app.prot_rt);
@@ -1764,15 +1965,10 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     g_app.target_pid = g_app.settings.target_pid;
     g_app.target_interface = (int)g_app.settings.target_interface;
     kc_parse_tray_args(&g_app);
-
-    g_app.mutex = CreateMutexW(NULL, FALSE, L"Local\\KeychronBatteryTrayMutex");
-    if (!g_app.mutex) {
-        return 1;
-    }
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        CloseHandle(g_app.mutex);
-        return 0;
-    }
+    kc_autostart_migrate_legacy_if_needed(
+        g_app.target_vid,
+        g_app.cli_target_override ? g_app.target_pid : 0U,
+        g_app.cli_target_override ? g_app.target_interface : -1);
 
     InitializeCriticalSection(&g_app.state_lock);
     kc_hid_session_init(&g_app.hid_session);
@@ -1799,7 +1995,11 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     wc.hIcon = LoadIconW(hinst, MAKEINTRESOURCEW(IDI_APP_ICON));
     wc.hIconSm = (HICON)LoadImageW(
         hinst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
-        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+        LR_DEFAULTCOLOR | LR_SHARED);
+    if (!wc.hIconSm) {
+        wc.hIconSm = wc.hIcon;
+    }
     wc.lpszClassName = L"KeychronBatteryTrayWindow";
 
     if (!RegisterClassExW(&wc)) {
@@ -1830,6 +2030,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     }
 
     ChangeWindowMessageFilterEx(g_app.hwnd, g_app.wm_taskbar_created, MSGFLT_ALLOW, NULL);
+    ChangeWindowMessageFilterEx(g_app.hwnd, WM_APP_REMOTE_REFRESH, MSGFLT_ALLOW, NULL);
 
     GUID hid_guid;
     HidD_GetHidGuid(&hid_guid);
@@ -1847,6 +2048,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     kc_sync_tray_icon(&g_app, true);
 
     g_app.worker_thread = CreateThread(NULL, 0, kc_worker_proc, &g_app, 0, NULL);
+    if (!g_app.worker_thread) {
+        EnterCriticalSection(&g_app.state_lock);
+        g_app.poll_state.consecutive_failures = 1U;
+        g_app.last_status = KC_HID_IO_ERROR;
+        kc_sync_tray_icon(&g_app, false);
+        LeaveCriticalSection(&g_app.state_lock);
+    }
 
     MSG msg;
     BOOL ret;
@@ -1856,13 +2064,33 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     }
 
     SetEvent(g_app.stop_event);
+    kc_updater_cancel_active_http();
+    bool upd_done = true;
+    bool wrk_done = true;
     if (g_app.update_thread) {
-        WaitForSingleObject(g_app.update_thread, 2000);
-        CloseHandle(g_app.update_thread);
+        upd_done = (WaitForSingleObject(g_app.update_thread, 8000U) == WAIT_OBJECT_0);
+        if (upd_done) {
+            CloseHandle(g_app.update_thread);
+            g_app.update_thread = NULL;
+        }
     }
     if (g_app.worker_thread) {
-        WaitForSingleObject(g_app.worker_thread, 2000);
-        CloseHandle(g_app.worker_thread);
+        wrk_done = (WaitForSingleObject(g_app.worker_thread, 8000U) == WAIT_OBJECT_0);
+        if (wrk_done) {
+            CloseHandle(g_app.worker_thread);
+            g_app.worker_thread = NULL;
+        }
+    }
+    while (PeekMessageW(&msg, NULL, WM_APP_UPDATE_CHECK_DONE, WM_APP_UPDATE_INSTALL_DONE, PM_REMOVE)) {
+        if (msg.message == WM_APP_UPDATE_CHECK_DONE && msg.lParam) {
+            free((void *)msg.lParam);
+        } else if (msg.message == WM_APP_UPDATE_INSTALL_DONE && msg.lParam) {
+            kc_update_install_result_t *res = (kc_update_install_result_t *)msg.lParam;
+            if (res->ok) {
+                kc_updater_cleanup_dir(res->work_dir);
+            }
+            free(res);
+        }
     }
     if (g_app.power_notify) {
         UnregisterPowerSettingNotification(g_app.power_notify);
@@ -1873,9 +2101,11 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
 
     kc_icon_cache_destroy(&g_app.icon_cache);
     UnregisterClassW(wc.lpszClassName, hinst);
-    CloseHandle(g_app.wake_event);
-    CloseHandle(g_app.stop_event);
-    DeleteCriticalSection(&g_app.state_lock);
+    if (upd_done && wrk_done) {
+        CloseHandle(g_app.wake_event);
+        CloseHandle(g_app.stop_event);
+        DeleteCriticalSection(&g_app.state_lock);
+    }
     CloseHandle(g_app.mutex);
     return 0;
 }

@@ -37,7 +37,6 @@
 #define KC_M7_CMD_POLLING_SEP_RD   0x4BU
 #define KC_M7_CMD_KEY_WRITE        0x52U
 #define KC_M7_CMD_MACRO_WRITE      0x54U
-#define KC_M7_CMD_KEYS_READ_ALL    0x61U
 #define KC_M7_CMD_KEY_READ         0x62U
 #define KC_M7_CMD_MACRO_READ       0x64U
 #define KC_M7_CMD_LONG_CHUNK       0x71U
@@ -297,7 +296,6 @@ size_t kc_m7_build_pair_keys_get_req(uint8_t *buf, size_t cap);
 size_t kc_m7_build_pair_keys_set_req(uint8_t *buf, size_t cap, uint8_t mask, uint8_t hold_sec);
 size_t kc_m7_build_profile_set_req(uint8_t *buf, size_t cap, uint8_t prof_idx, uint8_t prof_count);
 size_t kc_m7_build_reset_req(uint8_t *buf, size_t cap, bool factory_all, uint8_t prof_idx, uint8_t flags1, uint8_t flags2);
-size_t kc_m7_build_keys_all_get_req(uint8_t *buf, size_t cap);
 size_t kc_m7_build_key_get_req(uint8_t *buf, size_t cap, uint8_t btn_idx);
 size_t kc_m7_build_key_set_req(uint8_t *buf, size_t cap, const kc_m7_key_binding_t *binding);
 size_t kc_m7_build_macro_get_req(uint8_t *buf, size_t cap, uint8_t btn_idx);

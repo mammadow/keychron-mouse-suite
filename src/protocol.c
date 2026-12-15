@@ -1,9 +1,11 @@
 #include "protocol.h"
 
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wctype.h>
 
 static wchar_t kc_towupper_ascii(wchar_t ch) {
     if (ch >= L'a' && ch <= L'z') {
@@ -143,11 +145,13 @@ int kc_extract_mi_from_path_w(const wchar_t *path) {
             kc_towupper_ascii(path[i + 2]) == L'I' &&
             path[i + 3] == L'_') {
             int hi = kc_hex_val(path[i + 4]);
-            int lo = kc_hex_val(path[i + 5]);
-            if (hi >= 0 && lo >= 0) {
-                wchar_t next = path[i + 6];
-                if (next == L'\0' || next == L'&' || next == L'#' || next == L'\\') {
-                    return (hi << 4) | lo;
+            if (hi >= 0) {
+                int lo = kc_hex_val(path[i + 5]);
+                if (lo >= 0) {
+                    wchar_t next = path[i + 6];
+                    if (next == L'\0' || next == L'&' || next == L'#' || next == L'\\') {
+                        return (hi << 4) | lo;
+                    }
                 }
             }
         }
@@ -164,7 +168,10 @@ static bool kc_find_hex_tag_u16_w(const wchar_t *path, const char *tag3, uint16_
     wchar_t t2 = (wchar_t)(unsigned char)tag3[2];
 
     for (size_t i = 0; path[i] != L'\0'; ++i) {
-        if (kc_towupper_ascii(path[i]) == t0 &&
+        bool at_boundary = (i == 0U || path[i - 1U] == L'&' || path[i - 1U] == L'_' ||
+                            path[i - 1U] == L'#' || path[i - 1U] == L'\\');
+        if (at_boundary &&
+            kc_towupper_ascii(path[i]) == t0 &&
             kc_towupper_ascii(path[i + 1]) == t1 &&
             kc_towupper_ascii(path[i + 2]) == t2 &&
             (path[i + 3] == L'_' || path[i + 3] == L'&')) {
@@ -302,15 +309,15 @@ int kc_score_candidate(const kc_hid_candidate_t *cand,
         return (cand->usage_page >= 0xFF00U) ? 1000 : 500;
     }
 
-    /* Auto-detection must never touch standard mouse/keyboard/consumer collections. */
-    if (cand->usage_page == 0x0001U || cand->usage_page == 0x000CU) {
+    /* Auto-detection must strictly inspect vendor-defined usage pages (>= 0xFF00). */
+    if (cand->usage_page < 0xFF00U) {
         return -1;
     }
 
     int score = 10;
     if (cand->usage_page == KEYCHRON_VENDOR_USAGE_PAGE) {
         score += 1000;
-    } else if (cand->usage_page >= 0xFF00U) {
+    } else {
         score += 200;
         if (cand->usage_page != KEYCHRON_VIA_USAGE_PAGE) {
             score += 100;
@@ -351,11 +358,18 @@ void kc_poll_state_record_success(kc_poll_state_t *st,
         st->active_drain_ms = 0ULL;
         st->drain_gap_tainted = false;
     } else if (st->has_reading) {
-        uint64_t dt = (now_ms > st->last_success_ms) ? (now_ms - st->last_success_ms) : 0ULL;
-        if (!st->drain_gap_tainted && dt > 0ULL && dt <= KEYCHRON_DRAIN_MAX_GAP_MS) {
-            st->active_drain_ms += dt;
+        if (now_ms >= st->last_success_ms) {
+            uint64_t dt = now_ms - st->last_success_ms;
+            if (!st->drain_gap_tainted && dt <= KEYCHRON_DRAIN_MAX_GAP_MS) {
+                st->active_drain_ms += dt;
+            } else if (pct < st->last_pct) {
+                /* Exclude drops that happened while disconnected or asleep > max gap. */
+                uint8_t lost_offline = (uint8_t)(st->last_pct - pct);
+                st->drain_anchor_pct = (st->drain_anchor_pct >= lost_offline)
+                    ? (uint8_t)(st->drain_anchor_pct - lost_offline)
+                    : pct;
+            }
         } else if (pct < st->last_pct) {
-            /* Exclude drops that happened while disconnected or asleep > max gap. */
             uint8_t lost_offline = (uint8_t)(st->last_pct - pct);
             st->drain_anchor_pct = (st->drain_anchor_pct >= lost_offline)
                 ? (uint8_t)(st->drain_anchor_pct - lost_offline)
@@ -435,19 +449,19 @@ bool kc_should_show_error_glyph(const kc_poll_state_t *st) {
 }
 
 bool kc_check_low_battery_alert(kc_poll_state_t *st, uint8_t threshold_pct) {
-    if (!st || threshold_pct == 0U || !st->has_reading ||
-        st->last_charging || st->consecutive_failures > 0U) {
+    if (!st || threshold_pct == 0U || !st->has_reading || st->consecutive_failures > 0U) {
         return false;
     }
-    if (st->last_pct <= threshold_pct) {
-        if (!st->low_battery_notified) {
-            st->low_battery_notified = true;
-            return true;
-        }
-        return false;
-    }
-    if (st->last_pct >= (uint8_t)(threshold_pct + KEYCHRON_LOW_BATTERY_HYST)) {
+    if ((unsigned)st->last_pct >= (unsigned)threshold_pct + KEYCHRON_LOW_BATTERY_HYST) {
         st->low_battery_notified = false;
+        return false;
+    }
+    if (st->last_charging) {
+        return false;
+    }
+    if (st->last_pct <= threshold_pct && !st->low_battery_notified) {
+        st->low_battery_notified = true;
+        return true;
     }
     return false;
 }
@@ -501,12 +515,18 @@ bool kc_estimate_drain(const kc_poll_state_t *st,
 }
 
 bool kc_parse_u16_w(const wchar_t *arg, uint16_t *out) {
-    if (!arg || !out || !arg[0] || arg[0] == L'-') {
+    if (!arg || !out || !arg[0] || iswspace((wint_t)arg[0]) ||
+        arg[0] == L'-' || arg[0] == L'+') {
         return false;
     }
+    int base = (arg[0] == L'0' && (arg[1] == L'x' || arg[1] == L'X')) ? 16 : 10;
+    if (base == 16 && arg[2] == L'\0') {
+        return false;
+    }
+    errno = 0;
     wchar_t *end = NULL;
-    unsigned long val = wcstoul(arg, &end, 0);
-    if (!end || *end != L'\0' || val > 0xFFFFUL) {
+    unsigned long val = wcstoul(arg, &end, base);
+    if (errno == ERANGE || !end || end == arg || *end != L'\0' || val > 0xFFFFUL) {
         return false;
     }
     *out = (uint16_t)val;
@@ -514,12 +534,21 @@ bool kc_parse_u16_w(const wchar_t *arg, uint16_t *out) {
 }
 
 bool kc_parse_int_range_w(const wchar_t *arg, int min_val, int max_val, int *out) {
-    if (!arg || !out || !arg[0]) {
+    if (!arg || !out || !arg[0] || iswspace((wint_t)arg[0]) || arg[0] == L'+') {
         return false;
     }
+    int base = 10;
+    if (arg[0] == L'0' && (arg[1] == L'x' || arg[1] == L'X')) {
+        if (arg[2] == L'\0') {
+            return false;
+        }
+        base = 16;
+    }
+    errno = 0;
     wchar_t *end = NULL;
-    long val = wcstol(arg, &end, 0);
-    if (!end || *end != L'\0' || val < (long)min_val || val > (long)max_val) {
+    long val = wcstol(arg, &end, base);
+    if (errno == ERANGE || !end || end == arg || *end != L'\0' ||
+        val < (long)min_val || val > (long)max_val) {
         return false;
     }
     *out = (int)val;
@@ -531,6 +560,8 @@ size_t kc_json_escape(const char *src, char *dst, size_t dst_cap) {
         src = "";
     }
     size_t out_idx = 0U;
+    size_t written = 0U;
+    bool trunc = false;
     for (const unsigned char *p = (const unsigned char *)src; *p != '\0'; ++p) {
         unsigned char c = *p;
         char seq[7];
@@ -562,16 +593,31 @@ size_t kc_json_escape(const char *src, char *dst, size_t dst_cap) {
             seq_len = 1U;
         }
 
-        if (dst && dst_cap > 0U && out_idx < dst_cap - 1U) {
-            size_t avail = (dst_cap - 1U) - out_idx;
-            size_t copy_n = seq_len < avail ? seq_len : avail;
-            memcpy(dst + out_idx, seq, copy_n);
+        if (!trunc && dst && dst_cap > 0U) {
+            size_t extra_bytes = 0U;
+            if (c >= 0xC0U && seq_len == 1U) {
+                /* Keep multi-byte UTF-8 sequences whole so truncation never splits codepoints. */
+                size_t seq_bytes = ((c & 0xE0U) == 0xC0U) ? 2U
+                    : (((c & 0xF0U) == 0xE0U) ? 3U
+                    : (((c & 0xF8U) == 0xF0U) ? 4U : 1U));
+                size_t rem_src = 1U;
+                while (rem_src < seq_bytes && (p[rem_src] & 0xC0U) == 0x80U) {
+                    rem_src++;
+                }
+                extra_bytes = (rem_src == seq_bytes) ? (seq_bytes - 1U) : 0U;
+            }
+            size_t avail = (dst_cap - 1U) - written;
+            if (seq_len + extra_bytes <= avail) {
+                memcpy(dst + written, seq, seq_len);
+                written += seq_len;
+            } else {
+                trunc = true;
+            }
         }
         out_idx += seq_len;
     }
     if (dst && dst_cap > 0U) {
-        size_t term = out_idx < dst_cap - 1U ? out_idx : dst_cap - 1U;
-        dst[term] = '\0';
+        dst[written] = '\0';
     }
     return out_idx;
 }
@@ -808,12 +854,19 @@ bool kc_check_charge_soon_alert(const kc_poll_state_t *poll,
                                 kc_protector_runtime_t *rt,
                                 uint8_t low_alert_pct) {
     if (!poll || !p || !rt || p->mode == (uint8_t)KC_PROT_OFF ||
-        !poll->has_reading || poll->last_charging || poll->consecutive_failures > 0U) {
+        !poll->has_reading || poll->consecutive_failures > 0U) {
         return false;
     }
     uint8_t min_p = 0U;
     kc_protector_bounds(p->mode, &min_p, NULL);
     if (min_p == 0U) {
+        return false;
+    }
+    if ((unsigned)poll->last_pct >= (unsigned)min_p + KC_PROT_HYST_PCT) {
+        rt->charge_soon_notified = false;
+        return false;
+    }
+    if (poll->last_charging) {
         return false;
     }
     if (poll->last_pct <= min_p) {
@@ -825,10 +878,6 @@ bool kc_check_charge_soon_alert(const kc_poll_state_t *poll,
             rt->charge_soon_notified = true;
             return true;
         }
-        return false;
-    }
-    if (poll->last_pct >= (uint8_t)(min_p + KC_PROT_HYST_PCT)) {
-        rt->charge_soon_notified = false;
     }
     return false;
 }
@@ -966,106 +1015,375 @@ static bool kc_is_hex64(const char *s, char out_lower[65]) {
     return true;
 }
 
-static bool kc_read_json_str(const char *json, size_t len, size_t *pos, char *dst, size_t cap) {
-    size_t i = *pos;
-    if (i >= len || json[i] != '"') {
+bool kc_validate_release_url(const char *url) {
+    if (!url || url[0] == '\0') {
         return false;
     }
-    i++;
-    size_t out_n = 0U;
-    while (i < len) {
-        char c = json[i++];
-        if (c == '"') {
-            dst[out_n] = '\0';
-            *pos = i;
-            return true;
-        }
-        if (c == '\\') {
-            if (i >= len) return false;
-            c = json[i++];
-        }
-        if ((unsigned char)c < 0x20U || out_n + 1U >= cap) {
+    size_t pfx_len = strlen(KC_RELEASE_URL_PREFIX);
+    size_t vlen = strlen(url);
+    if (vlen <= pfx_len + 4U || vlen >= 512U) {
+        return false;
+    }
+    if (strncmp(url, KC_RELEASE_URL_PREFIX, pfx_len) != 0) {
+        return false;
+    }
+    if (strcmp(url + vlen - 4U, ".zip") != 0) {
+        return false;
+    }
+    const char *rest = url + pfx_len;
+    for (size_t i = 0; rest[i] != '\0'; ++i) {
+        unsigned char c = (unsigned char)rest[i];
+        if (c <= 0x20U || c == 0x7FU || c == '\\' || c == '?' || c == '#' ||
+            c == '@' || c == '$' || c == '"' || c == '\'') {
             return false;
         }
-        dst[out_n++] = c;
+        if (rest[i] == '.' && rest[i + 1] == '.') {
+            char prev = (i == 0U) ? '/' : rest[i - 1U];
+            char next = rest[i + 2U];
+            if ((prev == '/' || i == 0U) && (next == '/' || next == '\0')) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+typedef struct kc_manifest_scan {
+    const char *p;
+    const char *end;
+} kc_manifest_scan_t;
+
+static void kc_ms_ws(kc_manifest_scan_t *ms) {
+    while (ms->p < ms->end &&
+           (*ms->p == ' ' || *ms->p == '\t' || *ms->p == '\r' || *ms->p == '\n')) {
+        ms->p++;
+    }
+}
+
+static bool kc_ms_consume(kc_manifest_scan_t *ms, char ch) {
+    kc_ms_ws(ms);
+    if (ms->p < ms->end && *ms->p == ch) {
+        ms->p++;
+        return true;
     }
     return false;
 }
 
+static bool kc_ms_read_string(kc_manifest_scan_t *ms, char *dst, size_t cap, bool *out_truncated) {
+    if (out_truncated) {
+        *out_truncated = false;
+    }
+    if (!kc_ms_consume(ms, '"')) {
+        return false;
+    }
+    size_t out_n = 0U;
+    bool truncated = false;
+    while (ms->p < ms->end) {
+        unsigned char uc = (unsigned char)*ms->p++;
+        if (uc == '"') {
+            if (dst && cap > 0U) {
+                dst[(out_n < cap) ? out_n : (cap - 1U)] = '\0';
+            }
+            if (out_truncated) {
+                *out_truncated = truncated;
+            }
+            return true;
+        }
+        if (uc < 0x20U) {
+            return false;
+        }
+        char decoded = (char)uc;
+        if (uc == '\\') {
+            if (ms->p >= ms->end) {
+                return false;
+            }
+            char esc = *ms->p++;
+            switch (esc) {
+                case '"':  decoded = '"'; break;
+                case '\\': decoded = '\\'; break;
+                case '/':  decoded = '/'; break;
+                case 'b':  decoded = '\b'; break;
+                case 'f':  decoded = '\f'; break;
+                case 'n':  decoded = '\n'; break;
+                case 'r':  decoded = '\r'; break;
+                case 't':  decoded = '\t'; break;
+                case 'u': {
+                    if (ms->p + 4 > ms->end) {
+                        return false;
+                    }
+                    unsigned code = 0U;
+                    for (int k = 0; k < 4; ++k) {
+                        char h = ms->p[k];
+                        code <<= 4;
+                        if (h >= '0' && h <= '9') code |= (unsigned)(h - '0');
+                        else if (h >= 'a' && h <= 'f') code |= (unsigned)(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') code |= (unsigned)(h - 'A' + 10);
+                        else return false;
+                    }
+                    ms->p += 4;
+                    if (code == 0U) {
+                        return false;
+                    }
+                    decoded = (code < 0x80U) ? (char)code : '?';
+                    break;
+                }
+                default:
+                    return false;
+            }
+        }
+        if (dst && cap > 0U) {
+            if (out_n + 1U < cap) {
+                dst[out_n++] = decoded;
+            } else {
+                truncated = true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool kc_ms_skip_value(kc_manifest_scan_t *ms, int depth) {
+    if (depth > 16) {
+        return false;
+    }
+    kc_ms_ws(ms);
+    if (ms->p >= ms->end) {
+        return false;
+    }
+    char c = *ms->p;
+    if (c == '"') {
+        return kc_ms_read_string(ms, NULL, 0U, NULL);
+    }
+    if (c == '{') {
+        ms->p++;
+        if (kc_ms_consume(ms, '}')) return true;
+        for (;;) {
+            if (!kc_ms_read_string(ms, NULL, 0U, NULL) ||
+                !kc_ms_consume(ms, ':') ||
+                !kc_ms_skip_value(ms, depth + 1)) {
+                return false;
+            }
+            if (kc_ms_consume(ms, '}')) return true;
+            if (!kc_ms_consume(ms, ',')) return false;
+        }
+    }
+    if (c == '[') {
+        ms->p++;
+        if (kc_ms_consume(ms, ']')) return true;
+        for (;;) {
+            if (!kc_ms_skip_value(ms, depth + 1)) {
+                return false;
+            }
+            if (kc_ms_consume(ms, ']')) return true;
+            if (!kc_ms_consume(ms, ',')) return false;
+        }
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) {
+        if (c == '-') ms->p++;
+        if (ms->p >= ms->end || *ms->p < '0' || *ms->p > '9') return false;
+        while (ms->p < ms->end && *ms->p >= '0' && *ms->p <= '9') ms->p++;
+        if (ms->p < ms->end && *ms->p == '.') {
+            ms->p++;
+            if (ms->p >= ms->end || *ms->p < '0' || *ms->p > '9') return false;
+            while (ms->p < ms->end && *ms->p >= '0' && *ms->p <= '9') ms->p++;
+        }
+        if (ms->p < ms->end && (*ms->p == 'e' || *ms->p == 'E')) {
+            ms->p++;
+            if (ms->p < ms->end && (*ms->p == '+' || *ms->p == '-')) ms->p++;
+            if (ms->p >= ms->end || *ms->p < '0' || *ms->p > '9') return false;
+            while (ms->p < ms->end && *ms->p >= '0' && *ms->p <= '9') ms->p++;
+        }
+        return true;
+    }
+    if (ms->p + 4 <= ms->end && memcmp(ms->p, "true", 4) == 0) {
+        ms->p += 4;
+        return true;
+    }
+    if (ms->p + 5 <= ms->end && memcmp(ms->p, "false", 5) == 0) {
+        ms->p += 5;
+        return true;
+    }
+    if (ms->p + 4 <= ms->end && memcmp(ms->p, "null", 4) == 0) {
+        ms->p += 4;
+        return true;
+    }
+    return false;
+}
+
+static bool kc_ms_parse_64bit_obj(kc_manifest_scan_t *ms,
+                                  kc_release_info_t *tmp,
+                                  bool *has_url,
+                                  bool *has_hash) {
+    if (!kc_ms_consume(ms, '{')) {
+        return false;
+    }
+    if (kc_ms_consume(ms, '}')) {
+        return true;
+    }
+    for (;;) {
+        char key[64];
+        bool key_trunc = false;
+        if (!kc_ms_read_string(ms, key, sizeof(key), &key_trunc) || !kc_ms_consume(ms, ':')) {
+            return false;
+        }
+        kc_ms_ws(ms);
+        if (!key_trunc && ms->p < ms->end && *ms->p == '"' &&
+            (strcmp(key, "url") == 0 || strcmp(key, "hash") == 0)) {
+            char val[512];
+            bool val_trunc = false;
+            if (!kc_ms_read_string(ms, val, sizeof(val), &val_trunc)) {
+                return false;
+            }
+            if (!val_trunc && strcmp(key, "url") == 0 && !*has_url) {
+                if (kc_validate_release_url(val)) {
+                    snprintf(tmp->download_url, sizeof(tmp->download_url), "%s", val);
+                    *has_url = true;
+                }
+            } else if (!val_trunc && strcmp(key, "hash") == 0 && !*has_hash) {
+                char norm[65];
+                if (kc_is_hex64(val, norm)) {
+                    memcpy(tmp->sha256_hex, norm, 65U);
+                    *has_hash = true;
+                }
+            }
+        } else {
+            if (!kc_ms_skip_value(ms, 2)) {
+                return false;
+            }
+        }
+        if (kc_ms_consume(ms, '}')) {
+            return true;
+        }
+        if (!kc_ms_consume(ms, ',')) {
+            return false;
+        }
+    }
+}
+
+static bool kc_ms_parse_arch_obj(kc_manifest_scan_t *ms,
+                                 kc_release_info_t *tmp,
+                                 bool *has_url,
+                                 bool *has_hash) {
+    if (!kc_ms_consume(ms, '{')) {
+        return false;
+    }
+    if (kc_ms_consume(ms, '}')) {
+        return true;
+    }
+    for (;;) {
+        char key[64];
+        bool key_trunc = false;
+        if (!kc_ms_read_string(ms, key, sizeof(key), &key_trunc) || !kc_ms_consume(ms, ':')) {
+            return false;
+        }
+        if (!key_trunc && strcmp(key, "64bit") == 0) {
+            if (!kc_ms_parse_64bit_obj(ms, tmp, has_url, has_hash)) {
+                return false;
+            }
+        } else {
+            if (!kc_ms_skip_value(ms, 2)) {
+                return false;
+            }
+        }
+        if (kc_ms_consume(ms, '}')) {
+            return true;
+        }
+        if (!kc_ms_consume(ms, ',')) {
+            return false;
+        }
+    }
+}
+
 bool kc_parse_scoop_manifest(const char *json, size_t len, kc_release_info_t *out) {
-    if (!json || !out) {
+    if (!json || !out || len < 2U) {
         return false;
     }
     kc_release_info_t tmp;
     memset(&tmp, 0, sizeof(tmp));
     bool has_ver = false;
-    bool has_url = false;
-    bool has_hash = false;
+    bool has_arch = false;
+    bool has_arch_url = false;
+    bool has_arch_hash = false;
+    bool has_root_url = false;
+    bool has_root_hash = false;
+    char root_url[512] = "";
+    char root_hash[65] = "";
 
-    size_t i = 0U;
-    while (i < len) {
-        if (json[i] != '"') {
-            i++;
-            continue;
-        }
+    kc_manifest_scan_t ms = {json, json + len};
+    if (!kc_ms_consume(&ms, '{')) {
+        return false;
+    }
+    if (kc_ms_consume(&ms, '}')) {
+        return false;
+    }
+    for (;;) {
         char key[64];
-        if (!kc_read_json_str(json, len, &i, key, sizeof(key))) {
-            i++;
-            continue;
+        bool key_trunc = false;
+        if (!kc_ms_read_string(&ms, key, sizeof(key), &key_trunc) || !kc_ms_consume(&ms, ':')) {
+            return false;
         }
-        size_t j = i;
-        while (j < len && (json[j] == ' ' || json[j] == '\t' || json[j] == '\r' || json[j] == '\n')) {
-            j++;
-        }
-        if (j >= len || json[j] != ':') {
-            i = j;
-            continue;
-        }
-        j++;
-        while (j < len && (json[j] == ' ' || json[j] == '\t' || json[j] == '\r' || json[j] == '\n')) {
-            j++;
-        }
-        if (j >= len || json[j] != '"') {
-            i = j;
-            continue;
-        }
-
-        char val[512];
-        if (!kc_read_json_str(json, len, &j, val, sizeof(val))) {
-            i = j;
-            continue;
-        }
-        i = j;
-
-        if (!has_ver && strcmp(key, "version") == 0) {
-            kc_semver_t sv;
-            if (kc_parse_semver(val, &sv)) {
-                tmp.version = sv;
-                snprintf(tmp.version_str, sizeof(tmp.version_str), "%u.%u.%u",
-                         (unsigned)sv.major, (unsigned)sv.minor, (unsigned)sv.patch);
-                has_ver = true;
+        kc_ms_ws(&ms);
+        if (!key_trunc && strcmp(key, "architecture") == 0) {
+            has_arch = true;
+            if (!kc_ms_parse_arch_obj(&ms, &tmp, &has_arch_url, &has_arch_hash)) {
+                return false;
             }
-        } else if (!has_url && strcmp(key, "url") == 0) {
-            size_t pfx_len = strlen(KC_RELEASE_URL_PREFIX);
-            size_t vlen = strlen(val);
-            if (strncmp(val, KC_RELEASE_URL_PREFIX, pfx_len) == 0 &&
-                vlen >= 4U && strcmp(val + vlen - 4U, ".zip") == 0 &&
-                strchr(val, '$') == NULL) {
-                snprintf(tmp.download_url, sizeof(tmp.download_url), "%s", val);
-                has_url = true;
+        } else if (!key_trunc && ms.p < ms.end && *ms.p == '"' &&
+                   (strcmp(key, "version") == 0 || strcmp(key, "url") == 0 || strcmp(key, "hash") == 0)) {
+            char val[512];
+            bool val_trunc = false;
+            if (!kc_ms_read_string(&ms, val, sizeof(val), &val_trunc)) {
+                return false;
             }
-        } else if (!has_hash && strcmp(key, "hash") == 0) {
-            char norm[65];
-            if (kc_is_hex64(val, norm)) {
-                memcpy(tmp.sha256_hex, norm, 65U);
-                has_hash = true;
+            if (!val_trunc && strcmp(key, "version") == 0 && !has_ver) {
+                kc_semver_t sv;
+                if (kc_parse_semver(val, &sv)) {
+                    tmp.version = sv;
+                    snprintf(tmp.version_str, sizeof(tmp.version_str), "%u.%u.%u",
+                             (unsigned)sv.major, (unsigned)sv.minor, (unsigned)sv.patch);
+                    has_ver = true;
+                }
+            } else if (!val_trunc && strcmp(key, "url") == 0 && !has_root_url) {
+                if (kc_validate_release_url(val)) {
+                    snprintf(root_url, sizeof(root_url), "%s", val);
+                    has_root_url = true;
+                }
+            } else if (!val_trunc && strcmp(key, "hash") == 0 && !has_root_hash) {
+                if (kc_is_hex64(val, root_hash)) {
+                    has_root_hash = true;
+                }
+            }
+        } else {
+            if (!kc_ms_skip_value(&ms, 1)) {
+                return false;
             }
         }
-
-        if (has_ver && has_url && has_hash) {
-            *out = tmp;
-            return true;
+        if (kc_ms_consume(&ms, '}')) {
+            break;
         }
+        if (!kc_ms_consume(&ms, ',')) {
+            return false;
+        }
+    }
+    kc_ms_ws(&ms);
+    if (ms.p != ms.end) {
+        return false;
+    }
+    if (!has_ver) {
+        return false;
+    }
+    if (has_arch) {
+        if (!has_arch_url || !has_arch_hash) {
+            return false;
+        }
+        *out = tmp;
+        return true;
+    }
+    if (has_root_url && has_root_hash) {
+        snprintf(tmp.download_url, sizeof(tmp.download_url), "%s", root_url);
+        memcpy(tmp.sha256_hex, root_hash, 65U);
+        *out = tmp;
+        return true;
     }
     return false;
 }

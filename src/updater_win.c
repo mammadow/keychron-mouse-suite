@@ -64,6 +64,7 @@ typedef NTSTATUS (WINAPI *kc_bc_create_hash_fn)(BCRYPT_ALG_HANDLE, BCRYPT_HASH_H
 typedef NTSTATUS (WINAPI *kc_bc_hash_data_fn)(BCRYPT_HASH_HANDLE, PUCHAR, ULONG, ULONG);
 typedef NTSTATUS (WINAPI *kc_bc_finish_hash_fn)(BCRYPT_HASH_HANDLE, PUCHAR, ULONG, ULONG);
 typedef NTSTATUS (WINAPI *kc_bc_destroy_hash_fn)(BCRYPT_HASH_HANDLE);
+typedef NTSTATUS (WINAPI *kc_bc_gen_random_fn)(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, ULONG);
 
 typedef struct kc_bc_api {
     kc_bc_open_alg_fn open_algorithm_provider;
@@ -72,12 +73,18 @@ typedef struct kc_bc_api {
     kc_bc_hash_data_fn hash_data;
     kc_bc_finish_hash_fn finish_hash;
     kc_bc_destroy_hash_fn destroy_hash;
+    kc_bc_gen_random_fn gen_random;
 } kc_bc_api_t;
 
 static INIT_ONCE g_wh_init_once = INIT_ONCE_STATIC_INIT;
 static kc_wh_api_t g_wh_api;
 static INIT_ONCE g_bc_init_once = INIT_ONCE_STATIC_INIT;
 static kc_bc_api_t g_bc_api;
+
+static SRWLOCK g_upd_http_lock = SRWLOCK_INIT;
+static HINTERNET g_upd_active_sess = NULL;
+static HINTERNET g_upd_active_conn = NULL;
+static HINTERNET g_upd_active_req = NULL;
 
 static void kc_upd_load_proc(HMODULE mod, const char *name, void *dst_ptr, size_t dst_sz) {
     FARPROC proc = GetProcAddress(mod, name);
@@ -140,6 +147,7 @@ static BOOL CALLBACK kc_init_bc_api_cb(PINIT_ONCE once, PVOID param, PVOID *ctx)
     kc_upd_load_proc(mod, "BCryptHashData", &a.hash_data, sizeof(a.hash_data));
     kc_upd_load_proc(mod, "BCryptFinishHash", &a.finish_hash, sizeof(a.finish_hash));
     kc_upd_load_proc(mod, "BCryptDestroyHash", &a.destroy_hash, sizeof(a.destroy_hash));
+    kc_upd_load_proc(mod, "BCryptGenRandom", &a.gen_random, sizeof(a.gen_random));
 
     if (a.open_algorithm_provider && a.close_algorithm_provider &&
         a.create_hash && a.hash_data && a.finish_hash && a.destroy_hash) {
@@ -153,6 +161,25 @@ static BOOL CALLBACK kc_init_bc_api_cb(PINIT_ONCE once, PVOID param, PVOID *ctx)
 static const kc_bc_api_t *kc_get_bc_api(void) {
     InitOnceExecuteOnce(&g_bc_init_once, kc_init_bc_api_cb, NULL, NULL);
     return g_bc_api.open_algorithm_provider ? &g_bc_api : NULL;
+}
+
+void kc_updater_cancel_active_http(void) {
+    const kc_wh_api_t *wh = kc_get_wh_api();
+    if (!wh) {
+        return;
+    }
+    HINTERNET req = NULL, conn = NULL, sess = NULL;
+    AcquireSRWLockExclusive(&g_upd_http_lock);
+    req = g_upd_active_req;
+    conn = g_upd_active_conn;
+    sess = g_upd_active_sess;
+    g_upd_active_req = NULL;
+    g_upd_active_conn = NULL;
+    g_upd_active_sess = NULL;
+    ReleaseSRWLockExclusive(&g_upd_http_lock);
+    if (req) wh->close_handle(req);
+    if (conn) wh->close_handle(conn);
+    if (sess) wh->close_handle(sess);
 }
 
 static bool kc_upd_cancelled(HANDLE stop_event) {
@@ -206,13 +233,18 @@ static bool kc_http_fetch(const wchar_t *url,
         return false;
     }
 
-    HINTERNET h_sess = wh->open(L"KeychronMouseSuite/2.0",
+    if (kc_upd_cancelled(stop_event)) {
+        kc_upd_set_err(err, L"Cancelled.");
+        return false;
+    }
+
+    HINTERNET h_sess = wh->open(L"KeychronMouseSuite/2.1",
                                 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                 WINHTTP_NO_PROXY_NAME,
                                 WINHTTP_NO_PROXY_BYPASS,
                                 0U);
     if (!h_sess) {
-        h_sess = wh->open(L"KeychronMouseSuite/2.0",
+        h_sess = wh->open(L"KeychronMouseSuite/2.1",
                           WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                           WINHTTP_NO_PROXY_NAME,
                           WINHTTP_NO_PROXY_BYPASS,
@@ -224,6 +256,11 @@ static bool kc_http_fetch(const wchar_t *url,
     }
 
     wh->set_timeouts(h_sess, 10000, 8000, 10000, 20000);
+    DWORD sec_protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | 0x00002000U; /* TLS 1.2 + 1.3 */
+    if (!wh->set_option(h_sess, WINHTTP_OPTION_SECURE_PROTOCOLS, &sec_protos, sizeof(sec_protos))) {
+        sec_protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+        (void)wh->set_option(h_sess, WINHTTP_OPTION_SECURE_PROTOCOLS, &sec_protos, sizeof(sec_protos));
+    }
 
     HINTERNET h_conn = wh->connect(h_sess, host, uc.nPort, 0U);
     if (!h_conn) {
@@ -243,12 +280,29 @@ static bool kc_http_fetch(const wchar_t *url,
     }
 
     DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-    wh->set_option(h_req, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
+    if (!wh->set_option(h_req, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir))) {
+        wh->close_handle(h_req);
+        wh->close_handle(h_conn);
+        wh->close_handle(h_sess);
+        kc_upd_set_err(err, L"Failed to enforce HTTPS redirect policy.");
+        return false;
+    }
+
+    AcquireSRWLockExclusive(&g_upd_http_lock);
+    g_upd_active_sess = h_sess;
+    g_upd_active_conn = h_conn;
+    g_upd_active_req = h_req;
+    ReleaseSRWLockExclusive(&g_upd_http_lock);
 
     bool ok = false;
+    if (kc_upd_cancelled(stop_event)) {
+        kc_upd_set_err(err, L"Cancelled.");
+        goto cleanup;
+    }
     if (!wh->send_request(h_req, WINHTTP_NO_ADDITIONAL_HEADERS, 0U, WINHTTP_NO_REQUEST_DATA, 0U, 0U, 0U) ||
         !wh->receive_response(h_req, NULL)) {
-        kc_upd_set_err(err, L"Network error contacting GitHub Releases.");
+        kc_upd_set_err(err, kc_upd_cancelled(stop_event) ? L"Cancelled."
+                                                         : L"Network error contacting GitHub Releases.");
         goto cleanup;
     }
 
@@ -264,7 +318,7 @@ static bool kc_http_fetch(const wchar_t *url,
     if (!got_status || status_code < 200U || status_code >= 300U) {
         if (got_status && status_code == 404U) {
             kc_upd_set_err(err, L"No published release manifest found on GitHub yet (HTTP 404).");
-        } else {
+        } else if (err) {
             _snwprintf(err, 192, L"GitHub returned HTTP %lu.", (unsigned long)status_code);
             err[191] = L'\0';
         }
@@ -328,9 +382,17 @@ static bool kc_http_fetch(const wchar_t *url,
     }
 
 cleanup:
-    wh->close_handle(h_req);
-    wh->close_handle(h_conn);
-    wh->close_handle(h_sess);
+    AcquireSRWLockExclusive(&g_upd_http_lock);
+    HINTERNET cr_req = g_upd_active_req;
+    HINTERNET cr_conn = g_upd_active_conn;
+    HINTERNET cr_sess = g_upd_active_sess;
+    g_upd_active_req = NULL;
+    g_upd_active_conn = NULL;
+    g_upd_active_sess = NULL;
+    ReleaseSRWLockExclusive(&g_upd_http_lock);
+    if (cr_req) wh->close_handle(cr_req);
+    if (cr_conn) wh->close_handle(cr_conn);
+    if (cr_sess) wh->close_handle(cr_sess);
     return ok;
 }
 
@@ -374,7 +436,11 @@ bool kc_updater_sha256_file(const wchar_t *path, char out_hex[65]) {
     uint8_t buf[16384];
     DWORD read_n = 0U;
     bool read_ok = true;
-    while (ReadFile(f, buf, (DWORD)sizeof(buf), &read_n, NULL)) {
+    for (;;) {
+        if (!ReadFile(f, buf, (DWORD)sizeof(buf), &read_n, NULL)) {
+            read_ok = false;
+            break;
+        }
         if (read_n == 0U) {
             break;
         }
@@ -504,18 +570,18 @@ static bool kc_dir_is_writable(const wchar_t *dir) {
     return true;
 }
 
-static bool kc_file_exists_nonempty(const wchar_t *path) {
+static bool kc_file_exists_nonempty_regular(const wchar_t *path) {
     WIN32_FILE_ATTRIBUTE_DATA fad;
     if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fad)) {
         return false;
     }
-    if ((fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+    if ((fad.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0U) {
         return false;
     }
     return fad.nFileSizeHigh > 0U || fad.nFileSizeLow > 0U;
 }
 
-static bool kc_run_hidden_cmd(wchar_t *cmd_line, DWORD timeout_ms, HANDLE stop_event) {
+static bool kc_run_hidden_proc(const wchar_t *app_exe, wchar_t *cmd_line, DWORD timeout_ms, HANDLE stop_event) {
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     memset(&si, 0, sizeof(si));
@@ -524,7 +590,7 @@ static bool kc_run_hidden_cmd(wchar_t *cmd_line, DWORD timeout_ms, HANDLE stop_e
     si.wShowWindow = SW_HIDE;
     memset(&pi, 0, sizeof(pi));
 
-    if (!CreateProcessW(NULL, cmd_line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    if (!CreateProcessW(app_exe, cmd_line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
         return false;
     }
     HANDLE waits[2] = {pi.hProcess, stop_event};
@@ -534,39 +600,34 @@ static bool kc_run_hidden_cmd(wchar_t *cmd_line, DWORD timeout_ms, HANDLE stop_e
     bool ok = (wres == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code == 0U);
     if (wres != WAIT_OBJECT_0) {
         TerminateProcess(pi.hProcess, 1U);
+        WaitForSingleObject(pi.hProcess, 3000U);
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return ok;
 }
 
-static bool kc_escape_bat_percent(const wchar_t *src, char *out_utf8, size_t cap) {
-    char utf8[MAX_PATH * 3];
-    int n = WideCharToMultiByte(CP_UTF8, 0, src, -1, utf8, (int)sizeof(utf8), NULL, NULL);
-    if (n <= 0) {
-        return false;
-    }
-    size_t j = 0U;
-    for (size_t i = 0; utf8[i] != '\0'; ++i) {
-        if (utf8[i] == '%') {
-            if (j + 2U >= cap) return false;
-            out_utf8[j++] = '%';
-            out_utf8[j++] = '%';
-        } else {
-            if (j + 1U >= cap) return false;
-            out_utf8[j++] = utf8[i];
-        }
-    }
-    out_utf8[j] = '\0';
-    return true;
-}
-
-static void kc_delete_tree_dir(const wchar_t *dir) {
-    if (!dir || !dir[0]) {
+static void kc_delete_tree_dir_depth(const wchar_t *dir, int depth) {
+    if (!dir || !dir[0] || depth > 32) {
         return;
     }
+    DWORD dir_attr = GetFileAttributesW(dir);
+    if (dir_attr == INVALID_FILE_ATTRIBUTES) {
+        return;
+    }
+    if ((dir_attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
+        RemoveDirectoryW(dir);
+        return;
+    }
+    if ((dir_attr & FILE_ATTRIBUTE_DIRECTORY) == 0U) {
+        SetFileAttributesW(dir, FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(dir);
+        return;
+    }
+
     wchar_t pat[MAX_PATH];
-    if (_snwprintf(pat, MAX_PATH, L"%ls\\*", dir) <= 0) {
+    int pn = _snwprintf(pat, MAX_PATH, L"%ls\\*", dir);
+    if (pn <= 0 || pn >= MAX_PATH) {
         return;
     }
     pat[MAX_PATH - 1] = L'\0';
@@ -578,10 +639,18 @@ static void kc_delete_tree_dir(const wchar_t *dir) {
                 continue;
             }
             wchar_t child[MAX_PATH];
-            if (_snwprintf(child, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName) > 0) {
+            int cn = _snwprintf(child, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName);
+            if (cn > 0 && cn < MAX_PATH) {
                 child[MAX_PATH - 1] = L'\0';
-                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
-                    kc_delete_tree_dir(child);
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
+                    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+                        RemoveDirectoryW(child);
+                    } else {
+                        SetFileAttributesW(child, FILE_ATTRIBUTE_NORMAL);
+                        DeleteFileW(child);
+                    }
+                } else if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+                    kc_delete_tree_dir_depth(child, depth + 1);
                 } else {
                     SetFileAttributesW(child, FILE_ATTRIBUTE_NORMAL);
                     DeleteFileW(child);
@@ -590,18 +659,78 @@ static void kc_delete_tree_dir(const wchar_t *dir) {
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
+    SetFileAttributesW(dir, FILE_ATTRIBUTE_NORMAL);
     RemoveDirectoryW(dir);
 }
 
 void kc_updater_cleanup_dir(const wchar_t *work_dir) {
-    kc_delete_tree_dir(work_dir);
+    kc_delete_tree_dir_depth(work_dir, 0);
+}
+
+static bool kc_is_valid_upd_work_dir(const wchar_t *install_dir, const wchar_t *work_dir) {
+    if (!install_dir || !install_dir[0] || !work_dir || !work_dir[0]) {
+        return false;
+    }
+    size_t ilen = wcslen(install_dir);
+    if (wcsncmp(work_dir, install_dir, ilen) != 0 || work_dir[ilen] != L'\\') {
+        return false;
+    }
+    const wchar_t *leaf = work_dir + ilen + 1U;
+    if (wcsncmp(leaf, L".kc_upd_", 8U) != 0 || wcschr(leaf, L'\\') != NULL || wcschr(leaf, L'/') != NULL) {
+        return false;
+    }
+    DWORD iattr = GetFileAttributesW(install_dir);
+    DWORD wattr = GetFileAttributesW(work_dir);
+    if (iattr == INVALID_FILE_ATTRIBUTES || wattr == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    if ((iattr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY) {
+        return false;
+    }
+    if ((wattr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY) {
+        return false;
+    }
+    return true;
+}
+
+static bool kc_stage_has_no_reparse(const wchar_t *dir, int depth) {
+    if (!dir || depth > 8) return false;
+    DWORD attr = GetFileAttributesW(dir);
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
+        return false;
+    }
+    wchar_t pat[MAX_PATH];
+    int pn = _snwprintf(pat, MAX_PATH, L"%ls\\*", dir);
+    if (pn <= 0 || pn >= MAX_PATH) return false;
+    pat[MAX_PATH - 1] = L'\0';
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return true;
+    bool ok = true;
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
+            ok = false;
+            break;
+        }
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+            wchar_t sub[MAX_PATH];
+            int sn = _snwprintf(sub, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName);
+            if (sn <= 0 || sn >= MAX_PATH || !kc_stage_has_no_reparse(sub, depth + 1)) {
+                ok = false;
+                break;
+            }
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return ok;
 }
 
 kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *release,
                                                       HANDLE stop_event) {
     kc_update_install_result_t res;
     memset(&res, 0, sizeof(res));
-    if (!release || !release->download_url[0] || strlen(release->sha256_hex) != 64U) {
+    if (!release || !kc_validate_release_url(release->download_url) || strlen(release->sha256_hex) != 64U) {
         kc_upd_set_err(res.error, L"Invalid release metadata.");
         return res;
     }
@@ -612,17 +741,21 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
         kc_upd_set_err(res.error, L"Could not locate current executable.");
         return res;
     }
-    wchar_t install_dir[MAX_PATH];
-    wcsncpy(install_dir, cur_exe, MAX_PATH - 1);
-    install_dir[MAX_PATH - 1] = L'\0';
-    wchar_t *slash = wcsrchr(install_dir, L'\\');
+    wcsncpy(res.install_dir, cur_exe, MAX_PATH - 1U);
+    res.install_dir[MAX_PATH - 1U] = L'\0';
+    wchar_t *slash = wcsrchr(res.install_dir, L'\\');
     if (!slash) {
         kc_upd_set_err(res.error, L"Invalid executable directory.");
         return res;
     }
     *slash = L'\0';
 
-    if (!kc_dir_is_writable(install_dir)) {
+    size_t idir_len = wcslen(res.install_dir);
+    if (idir_len == 0U || idir_len >= MAX_PATH - 88U) {
+        kc_upd_set_err(res.error, L"Install directory path too long.");
+        return res;
+    }
+    if (!kc_dir_is_writable(res.install_dir)) {
         kc_upd_set_err(res.error, L"Install folder is read-only. Run as Administrator or update manually.");
         return res;
     }
@@ -633,28 +766,36 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
         return res;
     }
 
-    wchar_t temp_root[MAX_PATH];
-    DWORD tlen = GetTempPathW(MAX_PATH, temp_root);
-    if (tlen == 0U || tlen >= MAX_PATH - 48U) {
-        kc_upd_set_err(res.error, L"Temp directory unavailable.");
+    uint64_t rand64 = ((uint64_t)GetTickCount64() << 16) ^ (uint64_t)GetCurrentProcessId();
+    if (bc->gen_random) {
+        (void)bc->gen_random(NULL, (PUCHAR)&rand64, (ULONG)sizeof(rand64),
+                             0x00000002U /* BCRYPT_USE_SYSTEM_PREFERRED_RNG */);
+    }
+    int wn = _snwprintf(res.work_dir, MAX_PATH, L"%ls\\.kc_upd_%lu_%016llx",
+                        res.install_dir, (unsigned long)GetCurrentProcessId(),
+                        (unsigned long long)rand64);
+    if (wn <= 0 || wn >= MAX_PATH) {
+        kc_upd_set_err(res.error, L"Staging path overflow.");
         return res;
     }
-    _snwprintf(res.work_dir, MAX_PATH, L"%ls\\kc_upd_%lu_%llu",
-               temp_root[tlen - 1U] == L'\\' ? (temp_root[tlen - 1U] = L'\0', temp_root) : temp_root,
-               (unsigned long)GetCurrentProcessId(),
-               (unsigned long long)GetTickCount64());
     res.work_dir[MAX_PATH - 1] = L'\0';
 
     wchar_t stage_dir[MAX_PATH];
     wchar_t zip_path[MAX_PATH];
-    _snwprintf(stage_dir, MAX_PATH, L"%ls\\stage", res.work_dir);
-    stage_dir[MAX_PATH - 1] = L'\0';
-    _snwprintf(zip_path, MAX_PATH, L"%ls\\update.zip", res.work_dir);
-    zip_path[MAX_PATH - 1] = L'\0';
+    int sdn = _snwprintf(stage_dir, MAX_PATH, L"%ls\\stage", res.work_dir);
+    int zpn = _snwprintf(zip_path, MAX_PATH, L"%ls\\update.zip", res.work_dir);
+    if (sdn <= 0 || sdn >= MAX_PATH - 32 || zpn <= 0 || zpn >= MAX_PATH) {
+        kc_upd_set_err(res.error, L"Staging path overflow.");
+        return res;
+    }
 
-    if (!CreateDirectoryW(res.work_dir, NULL) || !CreateDirectoryW(stage_dir, NULL)) {
+    if (!CreateDirectoryW(res.work_dir, NULL)) {
+        kc_upd_set_err(res.error, L"Could not create staging directory.");
+        return res;
+    }
+    if (!CreateDirectoryW(stage_dir, NULL)) {
         kc_updater_cleanup_dir(res.work_dir);
-        kc_upd_set_err(res.error, L"Could not create temporary staging directory.");
+        kc_upd_set_err(res.error, L"Could not create extract directory.");
         return res;
     }
 
@@ -669,7 +810,7 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
                             FILE_ATTRIBUTE_NORMAL, NULL);
     if (zf == INVALID_HANDLE_VALUE) {
         kc_updater_cleanup_dir(res.work_dir);
-        kc_upd_set_err(res.error, L"Could not create temporary zip file.");
+        kc_upd_set_err(res.error, L"Could not create staging zip file.");
         return res;
     }
 
@@ -726,6 +867,9 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
         }
     }
     bc->close_algorithm_provider(alg, 0U);
+    if (fetched && hashed) {
+        FlushFileBuffers(zf);
+    }
     CloseHandle(zf);
 
     if (!fetched || !hashed) {
@@ -736,7 +880,7 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
 
     char got_hex[65];
     kc_format_sha256_hex(digest, got_hex);
-    if (strcmp(got_hex, release->sha256_hex) != 0) {
+    if (_stricmp(got_hex, release->sha256_hex) != 0) {
         kc_updater_cleanup_dir(res.work_dir);
         kc_upd_set_err(res.error, L"SHA-256 verification failed! Update aborted.");
         return res;
@@ -749,103 +893,38 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
         kc_upd_set_err(res.error, L"System directory unavailable.");
         return res;
     }
+    wchar_t tar_exe[MAX_PATH];
+    int ten = _snwprintf(tar_exe, MAX_PATH, L"%ls\\tar.exe", sys_dir);
+    if (ten <= 0 || ten >= MAX_PATH) {
+        kc_updater_cleanup_dir(res.work_dir);
+        kc_upd_set_err(res.error, L"tar.exe path overflow.");
+        return res;
+    }
     wchar_t tar_cmd[MAX_PATH * 3 + 64];
-    _snwprintf(tar_cmd, sizeof(tar_cmd) / sizeof(tar_cmd[0]),
-               L"\"%ls\\tar.exe\" -xf \"%ls\" -C \"%ls\"",
-               sys_dir, zip_path, stage_dir);
-    tar_cmd[(sizeof(tar_cmd) / sizeof(tar_cmd[0])) - 1U] = L'\0';
-    if (!kc_run_hidden_cmd(tar_cmd, 30000U, stop_event)) {
+    int tcn = _snwprintf(tar_cmd, sizeof(tar_cmd) / sizeof(tar_cmd[0]),
+                         L"\"%ls\" -xf \"%ls\" -C \"%ls\"",
+                         tar_exe, zip_path, stage_dir);
+    if (tcn <= 0 || (size_t)tcn >= sizeof(tar_cmd) / sizeof(tar_cmd[0])) {
+        kc_updater_cleanup_dir(res.work_dir);
+        kc_upd_set_err(res.error, L"tar command line overflow.");
+        return res;
+    }
+    if (!kc_run_hidden_proc(tar_exe, tar_cmd, 30000U, stop_event)) {
         kc_updater_cleanup_dir(res.work_dir);
         kc_upd_set_err(res.error, L"Failed to extract update archive.");
         return res;
     }
 
-    wchar_t stage_tray[MAX_PATH];
-    wchar_t stage_cli[MAX_PATH];
-    wchar_t target_cli[MAX_PATH];
-    wchar_t stage_gui[MAX_PATH];
-    wchar_t target_gui[MAX_PATH];
-    _snwprintf(stage_tray, MAX_PATH, L"%ls\\keychron-battery-tray.exe", stage_dir);
-    stage_tray[MAX_PATH - 1] = L'\0';
-    _snwprintf(stage_cli, MAX_PATH, L"%ls\\keychron-battery.exe", stage_dir);
-    stage_cli[MAX_PATH - 1] = L'\0';
-    _snwprintf(target_cli, MAX_PATH, L"%ls\\keychron-battery.exe", install_dir);
-    target_cli[MAX_PATH - 1] = L'\0';
-    _snwprintf(stage_gui, MAX_PATH, L"%ls\\keychron-mouse-gui.exe", stage_dir);
-    stage_gui[MAX_PATH - 1] = L'\0';
-    _snwprintf(target_gui, MAX_PATH, L"%ls\\keychron-mouse-gui.exe", install_dir);
-    target_gui[MAX_PATH - 1] = L'\0';
+    if (!kc_stage_has_no_reparse(stage_dir, 0)) {
+        kc_updater_cleanup_dir(res.work_dir);
+        kc_upd_set_err(res.error, L"Update archive contained unsafe links.");
+        return res;
+    }
 
-    if (!kc_file_exists_nonempty(stage_tray)) {
+    int hpn = _snwprintf(res.helper_exe, MAX_PATH, L"%ls\\keychron-battery-tray.exe", stage_dir);
+    if (hpn <= 0 || hpn >= MAX_PATH || !kc_file_exists_nonempty_regular(res.helper_exe)) {
         kc_updater_cleanup_dir(res.work_dir);
         kc_upd_set_err(res.error, L"Extracted archive missing keychron-battery-tray.exe.");
-        return res;
-    }
-
-    _snwprintf(res.script_path, MAX_PATH, L"%ls\\apply_update.cmd", res.work_dir);
-    res.script_path[MAX_PATH - 1] = L'\0';
-
-    char b_st_tray[MAX_PATH * 4];
-    char b_tg_tray[MAX_PATH * 4];
-    char b_st_cli[MAX_PATH * 4];
-    char b_tg_cli[MAX_PATH * 4];
-    char b_st_gui[MAX_PATH * 4];
-    char b_tg_gui[MAX_PATH * 4];
-    char b_work[MAX_PATH * 4];
-    if (!kc_escape_bat_percent(stage_tray, b_st_tray, sizeof(b_st_tray)) ||
-        !kc_escape_bat_percent(cur_exe, b_tg_tray, sizeof(b_tg_tray)) ||
-        !kc_escape_bat_percent(stage_cli, b_st_cli, sizeof(b_st_cli)) ||
-        !kc_escape_bat_percent(target_cli, b_tg_cli, sizeof(b_tg_cli)) ||
-        !kc_escape_bat_percent(stage_gui, b_st_gui, sizeof(b_st_gui)) ||
-        !kc_escape_bat_percent(target_gui, b_tg_gui, sizeof(b_tg_gui)) ||
-        !kc_escape_bat_percent(res.work_dir, b_work, sizeof(b_work))) {
-        kc_updater_cleanup_dir(res.work_dir);
-        kc_upd_set_err(res.error, L"Path encoding overflow.");
-        return res;
-    }
-
-    char script_body[MAX_PATH * 28];
-    int slen_b = snprintf(script_body, sizeof(script_body),
-                          "@echo off\r\n"
-                          "chcp 65001 >nul\r\n"
-                          "setlocal DisableDelayedExpansion\r\n"
-                          "for /L %%%%i in (1,1,30) do (\r\n"
-                          "  copy /Y \"%s\" \"%s\" >nul 2>&1\r\n"
-                          "  if not errorlevel 1 goto done_tray\r\n"
-                          "  ping -n 1 -w 250 127.0.0.1 >nul\r\n"
-                          ")\r\n"
-                          "rd /s /q \"%s\" >nul 2>&1\r\n"
-                          "exit /b 1\r\n"
-                          ":done_tray\r\n"
-                          "if exist \"%s\" copy /Y \"%s\" \"%s\" >nul 2>&1\r\n"
-                          "if exist \"%s\" copy /Y \"%s\" \"%s\" >nul 2>&1\r\n"
-                          "start \"\" \"%s\"\r\n"
-                          "ping -n 2 127.0.0.1 >nul\r\n"
-                          "rd /s /q \"%s\" >nul 2>&1\r\n"
-                          "exit /b 0\r\n",
-                          b_st_tray, b_tg_tray, b_work,
-                          b_st_cli, b_st_cli, b_tg_cli,
-                          b_st_gui, b_st_gui, b_tg_gui,
-                          b_tg_tray, b_work);
-    if (slen_b <= 0 || (size_t)slen_b >= sizeof(script_body)) {
-        kc_updater_cleanup_dir(res.work_dir);
-        kc_upd_set_err(res.error, L"Updater script buffer overflow.");
-        return res;
-    }
-
-    HANDLE sf = CreateFileW(res.script_path, GENERIC_WRITE, 0U, NULL, CREATE_ALWAYS,
-                            FILE_ATTRIBUTE_NORMAL, NULL);
-    if (sf == INVALID_HANDLE_VALUE) {
-        kc_updater_cleanup_dir(res.work_dir);
-        kc_upd_set_err(res.error, L"Failed to write swap helper script.");
-        return res;
-    }
-    DWORD written = 0U;
-    BOOL w_ok = WriteFile(sf, script_body, (DWORD)slen_b, &written, NULL);
-    CloseHandle(sf);
-    if (!w_ok || written != (DWORD)slen_b) {
-        kc_updater_cleanup_dir(res.work_dir);
-        kc_upd_set_err(res.error, L"Failed writing swap helper script.");
         return res;
     }
 
@@ -853,19 +932,21 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
     return res;
 }
 
-bool kc_updater_launch_script(const wchar_t *script_path) {
-    if (!script_path || !script_path[0]) {
+bool kc_updater_launch_apply_helper(const kc_update_install_result_t *prepared, DWORD parent_pid) {
+    if (!prepared || !prepared->ok || !prepared->helper_exe[0] ||
+        !prepared->install_dir[0] || !prepared->work_dir[0]) {
         return false;
     }
-    wchar_t sys_dir[MAX_PATH];
-    UINT slen = GetSystemDirectoryW(sys_dir, MAX_PATH);
-    if (slen == 0U || slen >= MAX_PATH - 16U) {
+    wchar_t cmd_line[MAX_PATH * 3 + 64];
+    int n = _snwprintf(cmd_line, sizeof(cmd_line) / sizeof(cmd_line[0]),
+                       L"\"%ls\" --apply-update %lu \"%ls\" \"%ls\"",
+                       prepared->helper_exe,
+                       (unsigned long)parent_pid,
+                       prepared->install_dir,
+                       prepared->work_dir);
+    if (n <= 0 || (size_t)n >= sizeof(cmd_line) / sizeof(cmd_line[0])) {
         return false;
     }
-    wchar_t cmd_line[MAX_PATH * 2 + 32];
-    _snwprintf(cmd_line, sizeof(cmd_line) / sizeof(cmd_line[0]),
-               L"\"%ls\\cmd.exe\" /c \"%ls\"", sys_dir, script_path);
-    cmd_line[(sizeof(cmd_line) / sizeof(cmd_line[0])) - 1U] = L'\0';
 
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -875,10 +956,167 @@ bool kc_updater_launch_script(const wchar_t *script_path) {
     si.wShowWindow = SW_HIDE;
     memset(&pi, 0, sizeof(pi));
 
-    if (!CreateProcessW(NULL, cmd_line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    if (!CreateProcessW(prepared->helper_exe, cmd_line, NULL, NULL, FALSE,
+                        CREATE_NO_WINDOW, NULL, prepared->install_dir, &si, &pi)) {
         return false;
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return true;
+}
+
+static bool kc_swap_binary_rename_aside(const wchar_t *stage_file,
+                                        const wchar_t *target_file,
+                                        bool required) {
+    if (!kc_file_exists_nonempty_regular(stage_file)) {
+        return !required;
+    }
+    wchar_t old_file[MAX_PATH];
+    int on = _snwprintf(old_file, MAX_PATH, L"%ls.old", target_file);
+    if (on <= 0 || on >= MAX_PATH) {
+        return false;
+    }
+
+    bool moved_aside = false;
+    if (GetFileAttributesW(target_file) != INVALID_FILE_ATTRIBUTES) {
+        for (int tries = 0; tries < 20; ++tries) {
+            SetFileAttributesW(old_file, FILE_ATTRIBUTE_NORMAL);
+            DeleteFileW(old_file);
+            if (MoveFileExW(target_file, old_file, MOVEFILE_REPLACE_EXISTING)) {
+                moved_aside = true;
+                break;
+            }
+            Sleep(150U);
+        }
+        if (!moved_aside) {
+            return false;
+        }
+    }
+
+    if (!CopyFileW(stage_file, target_file, FALSE)) {
+        if (moved_aside) {
+            MoveFileExW(old_file, target_file, MOVEFILE_REPLACE_EXISTING);
+        }
+        return false;
+    }
+    if (moved_aside) {
+        if (!DeleteFileW(old_file)) {
+            MoveFileExW(old_file, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
+        }
+    }
+    return true;
+}
+
+int kc_updater_run_apply_mode(DWORD parent_pid, const wchar_t *install_dir, const wchar_t *work_dir) {
+    if (!kc_is_valid_upd_work_dir(install_dir, work_dir)) {
+        return 1;
+    }
+
+    if (parent_pid != 0U && parent_pid != GetCurrentProcessId()) {
+        HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, parent_pid);
+        if (hp) {
+            WaitForSingleObject(hp, 15000U);
+            CloseHandle(hp);
+        } else {
+            Sleep(500U);
+        }
+    }
+
+    wchar_t stage_dir[MAX_PATH];
+    int sdn = _snwprintf(stage_dir, MAX_PATH, L"%ls\\stage", work_dir);
+    if (sdn <= 0 || sdn >= MAX_PATH) {
+        return 1;
+    }
+
+    static const wchar_t *k_bins[3] = {
+        L"keychron-battery-tray.exe",
+        L"keychron-battery.exe",
+        L"keychron-mouse-gui.exe"
+    };
+    bool ok = true;
+    for (size_t i = 0U; i < 3U; ++i) {
+        wchar_t src[MAX_PATH], dst[MAX_PATH];
+        if (_snwprintf(src, MAX_PATH, L"%ls\\%ls", stage_dir, k_bins[i]) <= 0 ||
+            _snwprintf(dst, MAX_PATH, L"%ls\\%ls", install_dir, k_bins[i]) <= 0) {
+            ok = false;
+            break;
+        }
+        src[MAX_PATH - 1U] = L'\0';
+        dst[MAX_PATH - 1U] = L'\0';
+        if (!kc_swap_binary_rename_aside(src, dst, (i == 0U))) {
+            if (i == 0U) {
+                ok = false;
+                break;
+            }
+        }
+    }
+
+    wchar_t tray_target[MAX_PATH];
+    int tn = _snwprintf(tray_target, MAX_PATH, L"%ls\\keychron-battery-tray.exe", install_dir);
+    if (tn > 0 && tn < MAX_PATH && kc_file_exists_nonempty_regular(tray_target)) {
+        wchar_t relaunch_cmd[MAX_PATH * 2 + 32];
+        int rn = _snwprintf(relaunch_cmd, sizeof(relaunch_cmd) / sizeof(relaunch_cmd[0]),
+                            L"\"%ls\" --cleanup-update \"%ls\"", tray_target, work_dir);
+        if (rn > 0 && (size_t)rn < sizeof(relaunch_cmd) / sizeof(relaunch_cmd[0])) {
+            STARTUPINFOW si;
+            PROCESS_INFORMATION pi;
+            memset(&si, 0, sizeof(si));
+            si.cb = sizeof(si);
+            memset(&pi, 0, sizeof(pi));
+            if (CreateProcessW(tray_target, relaunch_cmd, NULL, NULL, FALSE,
+                               0U, NULL, install_dir, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+        }
+    }
+    return ok ? 0 : 1;
+}
+
+void kc_updater_cleanup_stale(const wchar_t *install_dir, const wchar_t *specific_work_dir) {
+    if (!install_dir || !install_dir[0]) {
+        return;
+    }
+    if (specific_work_dir && kc_is_valid_upd_work_dir(install_dir, specific_work_dir)) {
+        for (int tries = 0; tries < 20; ++tries) {
+            kc_updater_cleanup_dir(specific_work_dir);
+            if (GetFileAttributesW(specific_work_dir) == INVALID_FILE_ATTRIBUTES) {
+                break;
+            }
+            Sleep(150U);
+        }
+    }
+
+    static const wchar_t *k_old[3] = {
+        L"keychron-battery-tray.exe.old",
+        L"keychron-battery.exe.old",
+        L"keychron-mouse-gui.exe.old"
+    };
+    for (size_t i = 0U; i < 3U; ++i) {
+        wchar_t p[MAX_PATH];
+        int n = _snwprintf(p, MAX_PATH, L"%ls\\%ls", install_dir, k_old[i]);
+        if (n > 0 && n < MAX_PATH) {
+            SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL);
+            DeleteFileW(p);
+        }
+    }
+
+    wchar_t pat[MAX_PATH];
+    int pn = _snwprintf(pat, MAX_PATH, L"%ls\\.kc_upd_*", install_dir);
+    if (pn > 0 && pn < MAX_PATH) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(pat, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+                    wchar_t dir[MAX_PATH];
+                    int dn = _snwprintf(dir, MAX_PATH, L"%ls\\%ls", install_dir, fd.cFileName);
+                    if (dn > 0 && dn < MAX_PATH && kc_is_valid_upd_work_dir(install_dir, dir)) {
+                        kc_updater_cleanup_dir(dir);
+                    }
+                }
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
 }

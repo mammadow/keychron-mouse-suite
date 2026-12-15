@@ -28,7 +28,7 @@ static bool kc_m7_ov_write(HANDLE h, const uint8_t *buf, DWORD len, HANDLE io_ev
 
     DWORD wr = 0U;
     if (WriteFile(h, buf, len, &wr, &ov)) {
-        return wr > 0U;
+        return wr == len;
     }
     if (GetLastError() != ERROR_IO_PENDING) {
         return false;
@@ -37,7 +37,7 @@ static bool kc_m7_ov_write(HANDLE h, const uint8_t *buf, DWORD len, HANDLE io_ev
     DWORD nw = cancel_ev ? 2U : 1U;
     DWORD wres = WaitForMultipleObjects(nw, waits, FALSE, 500U);
     if (wres == WAIT_OBJECT_0) {
-        return GetOverlappedResult(h, &ov, &wr, FALSE) && wr > 0U;
+        return GetOverlappedResult(h, &ov, &wr, FALSE) && wr == len;
     }
     CancelIoEx(h, &ov);
     GetOverlappedResult(h, &ov, &wr, TRUE);
@@ -76,11 +76,14 @@ static int kc_m7_ov_read(HANDLE h,
         return -1;
     }
     CancelIoEx(h, &ov);
-    GetOverlappedResult(h, &ov, &rd, TRUE);
+    if (GetOverlappedResult(h, &ov, &rd, TRUE) && rd > 0U) {
+        *out_bytes = rd;
+        return 0;
+    }
     if (wres == WAIT_OBJECT_0 + 1U) {
         return -2;
     }
-    return 1; /* timeout */
+    return (wres == WAIT_TIMEOUT) ? 1 : -1;
 }
 
 void kc_m7_hid_init(kc_m7_hid_t *dev, HANDLE cancel_event) {
@@ -162,19 +165,28 @@ typedef enum kc_pkt_match {
 } kc_pkt_match_t;
 
 typedef kc_pkt_match_t (*kc_m7_matcher_fn)(const uint8_t *buf, size_t len, void *ctx);
+typedef void (*kc_m7_reset_attempt_fn)(void *ctx);
 
 static kc_hid_status_t kc_m7_transact_unlocked(kc_m7_hid_t *dev,
                                                HANDLE h,
                                                const uint8_t *tx,
                                                size_t tx_len,
                                                kc_m7_matcher_fn matcher,
+                                               kc_m7_reset_attempt_fn reset_cb,
                                                void *ctx,
                                                uint8_t *out_rx,
                                                size_t rx_cap,
+                                               size_t *out_rx_len,
                                                uint8_t *out_ack_status,
                                                uint32_t retries) {
-    if (!kc_m7_ensure_event(dev)) {
+    if (!dev || !tx || !matcher || !kc_m7_ensure_event(dev)) {
         return KC_HID_IO_ERROR;
+    }
+    if (out_rx_len) {
+        *out_rx_len = 0U;
+    }
+    if (out_rx && rx_cap > 0U) {
+        memset(out_rx, 0, rx_cap);
     }
     if (out_ack_status) {
         *out_ack_status = 0U;
@@ -185,7 +197,7 @@ static kc_hid_status_t kc_m7_transact_unlocked(kc_m7_hid_t *dev,
     uint8_t tx_buf[KC_HID_MAX_REPORT];
     uint8_t rx_buf[KC_HID_MAX_REPORT];
     memset(tx_buf, 0, sizeof(tx_buf));
-    if (tx_len > sizeof(tx_buf)) {
+    if (tx_len > sizeof(tx_buf) || tx_len > (size_t)out_len) {
         return KC_HID_IO_ERROR;
     }
     memcpy(tx_buf, tx, tx_len);
@@ -196,6 +208,9 @@ static kc_hid_status_t kc_m7_transact_unlocked(kc_m7_hid_t *dev,
         if (kc_m7_is_cancelled(dev)) {
             final_st = KC_HID_CANCELLED;
             break;
+        }
+        if (reset_cb) {
+            reset_cb(ctx);
         }
         HidD_FlushQueue(h);
         if (!kc_m7_ov_write(h, tx_buf, (DWORD)out_len, dev->io_event, dev->cancel_event)) {
@@ -238,7 +253,13 @@ static kc_hid_status_t kc_m7_transact_unlocked(kc_m7_hid_t *dev,
             if (m == KC_PKT_OK) {
                 if (out_rx && rx_cap > 0U) {
                     size_t cpy = ((size_t)rd < rx_cap) ? (size_t)rd : rx_cap;
+                    memset(out_rx, 0, rx_cap);
                     memcpy(out_rx, rx_buf, cpy);
+                    if (out_rx_len) {
+                        *out_rx_len = cpy;
+                    }
+                } else if (out_rx_len) {
+                    *out_rx_len = (size_t)rd;
                 }
                 final_st = KC_HID_OK;
                 done_attempt = true;
@@ -254,11 +275,8 @@ static kc_hid_status_t kc_m7_transact_unlocked(kc_m7_hid_t *dev,
             }
         }
 
-        if (final_st == KC_HID_OK || final_st == KC_HID_CANCELLED) {
+        if (final_st == KC_HID_OK || final_st == KC_HID_CANCELLED || final_st == KC_HID_IO_ERROR) {
             break;
-        }
-        if (final_st == KC_HID_IO_ERROR && out_ack_status && *out_ack_status != 0U) {
-            break; /* Device explicitly rejected command with 0xE4 error. */
         }
         if (attempt + 1U < retries) {
             if (dev->cancel_event) {
@@ -280,14 +298,20 @@ static kc_hid_status_t kc_m7_transact_handle(kc_m7_hid_t *dev,
                                              const uint8_t *tx,
                                              size_t tx_len,
                                              kc_m7_matcher_fn matcher,
+                                             kc_m7_reset_attempt_fn reset_cb,
                                              void *ctx,
                                              uint8_t *out_rx,
                                              size_t rx_cap,
+                                             size_t *out_rx_len,
                                              uint8_t *out_ack_status,
                                              uint32_t retries) {
-    HANDLE bus_mtx = kc_hid_lock_vendor_bus(3000U);
+    kc_hid_status_t lock_st = KC_HID_OK;
+    HANDLE bus_mtx = kc_hid_lock_vendor_bus_ex(3000U, dev ? dev->cancel_event : NULL, &lock_st);
+    if (!bus_mtx) {
+        return lock_st;
+    }
     kc_hid_status_t final_st = kc_m7_transact_unlocked(
-        dev, h, tx, tx_len, matcher, ctx, out_rx, rx_cap, out_ack_status, retries);
+        dev, h, tx, tx_len, matcher, reset_cb, ctx, out_rx, rx_cap, out_rx_len, out_ack_status, retries);
     kc_hid_unlock_vendor_bus(bus_mtx);
     return final_st;
 }
@@ -295,7 +319,8 @@ static kc_hid_status_t kc_m7_transact_handle(kc_m7_hid_t *dev,
 typedef struct kc_cmd_match_ctx {
     uint8_t cmd;
     uint8_t alt_cmd; /* 0 = unused */
-    bool accept_e4_ack;
+    bool accept_e4_ok;
+    bool reject_e4_err;
     bool allow_cmd_echo;
     int8_t sub_idx; /* >= 0 filters buf[2] == sub_idx on cmd packet */
 } kc_cmd_match_ctx_t;
@@ -310,14 +335,18 @@ static kc_pkt_match_t kc_match_standard(const uint8_t *buf, size_t len, void *ra
         return KC_PKT_IGNORE;
     }
     uint8_t status = 0U, ack_cmd = 0U;
-    if (ctx->accept_e4_ack && kc_m7_parse_ack(buf, len, &status, &ack_cmd)) {
-        if (kc_cmd_matches(ctx, ack_cmd)) {
-            return (status == 0U) ? KC_PKT_OK : KC_PKT_ERR;
+    if (kc_m7_parse_ack(buf, len, &status, &ack_cmd) && kc_cmd_matches(ctx, ack_cmd)) {
+        if (status == 0U && ctx->accept_e4_ok) {
+            return KC_PKT_OK;
         }
+        if (status != 0U && ctx->reject_e4_err) {
+            return KC_PKT_ERR;
+        }
+        return KC_PKT_IGNORE;
     }
     if ((buf[0] == KEYCHRON_REPORT_ID_RESP || buf[0] == KEYCHRON_REPORT_ID_INFO_RESP) &&
         kc_cmd_matches(ctx, buf[1]) && ctx->allow_cmd_echo) {
-        if (ctx->sub_idx >= 0 && (int)buf[2] != ctx->sub_idx) {
+        if (ctx->sub_idx >= 0 && (len < 3U || (int)buf[2] != ctx->sub_idx)) {
             return KC_PKT_IGNORE;
         }
         return KC_PKT_OK;
@@ -337,17 +366,33 @@ static kc_hid_status_t kc_m7_send_cmd_alt(kc_m7_hid_t *dev,
                                           size_t rx_cap,
                                           wchar_t err[192],
                                           const wchar_t *op_label) {
-    kc_hid_status_t st = KC_HID_OK;
-    HANDLE h = kc_m7_open_device(dev, &st);
-    if (h == INVALID_HANDLE_VALUE) {
-        kc_m7_set_err(err, kc_hid_status_text_w(st));
-        return st;
+    if (!dev || !tx || tx_len == 0U) {
+        kc_m7_set_err(err, L"Invalid M7 command parameters.");
+        return KC_HID_IO_ERROR;
     }
-    kc_cmd_match_ctx_t ctx = {expect_cmd, alt_cmd, accept_e4_ack, allow_cmd_echo, sub_idx};
+    kc_hid_status_t st = KC_HID_IO_ERROR;
     uint8_t ack_st = 0U;
-    st = kc_m7_transact_handle(dev, h, tx, tx_len, kc_match_standard, &ctx,
-                               out_rx, rx_cap, &ack_st, KC_M7_RETRIES);
-    CloseHandle(h);
+    for (int pass = 0; pass < 2; ++pass) {
+        bool was_connected = dev->connected;
+        HANDLE h = kc_m7_open_device(dev, &st);
+        if (h == INVALID_HANDLE_VALUE) {
+            kc_m7_set_err(err, kc_hid_status_text_w(st));
+            return st;
+        }
+        kc_cmd_match_ctx_t ctx = {expect_cmd, alt_cmd, accept_e4_ack, true, allow_cmd_echo, sub_idx};
+        ack_st = 0U;
+        st = kc_m7_transact_handle(dev, h, tx, tx_len, kc_match_standard, NULL, &ctx,
+                                   out_rx, rx_cap, NULL, &ack_st, KC_M7_RETRIES);
+        CloseHandle(h);
+        if (st == KC_HID_OK || st == KC_HID_CANCELLED || ack_st != 0U) {
+            break;
+        }
+        dev->connected = false;
+        if (pass == 0 && was_connected && (st == KC_HID_IO_ERROR || st == KC_HID_TIMEOUT)) {
+            continue;
+        }
+        break;
+    }
     if (st != KC_HID_OK && err) {
         if (ack_st != 0U) {
             _snwprintf(err, 192, L"%ls rejected by mouse (status 0x%02X).",
@@ -381,45 +426,70 @@ static kc_hid_status_t kc_m7_send_cmd_once(kc_m7_hid_t *dev,
 typedef struct kc_macro_rx_ctx {
     uint8_t raw[64U + (size_t)KC_M7_MAX_MACRO_EVENTS * 4U];
     size_t len;
+    uint8_t expected_btn;
+    uint8_t next_seq;
     bool is_short;
-    uint16_t short_body_len;
+    bool overflowed;
 } kc_macro_rx_ctx_t;
+
+static void kc_macro_rx_reset_attempt(void *raw_ctx) {
+    kc_macro_rx_ctx_t *ctx = (kc_macro_rx_ctx_t *)raw_ctx;
+    if (!ctx) return;
+    ctx->len = 0U;
+    ctx->next_seq = 0U;
+    ctx->is_short = false;
+    ctx->overflowed = false;
+}
 
 static kc_pkt_match_t kc_match_macro_read(const uint8_t *buf, size_t len, void *raw_ctx) {
     kc_macro_rx_ctx_t *ctx = (kc_macro_rx_ctx_t *)raw_ctx;
-    if (!buf || len < 6U ||
+    if (!buf || len < 4U ||
         (buf[0] != KEYCHRON_REPORT_ID_RESP && buf[0] != KEYCHRON_REPORT_ID_INFO_RESP)) {
         return KC_PKT_IGNORE;
     }
-    const uint8_t *r = buf + 1;
     uint8_t ack_st = 0U, ack_cmd = 0U;
     if (kc_m7_parse_ack(buf, len, &ack_st, &ack_cmd) && ack_cmd == KC_M7_CMD_MACRO_READ && ack_st != 0U) {
         return KC_PKT_ERR;
     }
+    if (len < 6U) {
+        return KC_PKT_IGNORE;
+    }
+    const uint8_t *r = buf + 1;
     if (r[0] == KC_M7_CMD_MACRO_READ) {
+        if (r[1] != ctx->expected_btn) {
+            return KC_PKT_IGNORE;
+        }
         uint16_t body_len = (uint16_t)((uint16_t)r[3] | ((uint16_t)r[4] << 8));
         size_t avail = (len > 6U) ? (len - 6U) : 0U;
-        size_t cpy = (body_len < avail) ? (size_t)body_len : avail;
-        if (cpy > sizeof(ctx->raw)) cpy = sizeof(ctx->raw);
+        if ((size_t)body_len > sizeof(ctx->raw)) {
+            return KC_PKT_ERR;
+        }
+        size_t cpy = ((size_t)body_len < avail) ? (size_t)body_len : avail;
         memcpy(ctx->raw, &r[5], cpy);
         ctx->len = cpy;
         ctx->is_short = true;
-        ctx->short_body_len = body_len;
         return KC_PKT_OK;
     }
     if (r[0] == KC_M7_CMD_LONG_CHUNK || r[0] == KC_M7_CMD_LONG_ACK) {
-        if (((r[1] >> 2) & 0x3FU) == 0U) {
+        uint8_t seq = (uint8_t)((r[1] >> 2) & 0x3FU);
+        if (seq == 0U && ctx->next_seq == 0U) {
             ctx->len = 0U;
+            ctx->overflowed = false;
+        } else if (seq != ctx->next_seq) {
+            return KC_PKT_ERR;
         }
+        ctx->next_seq++;
         bool more = (r[1] & 1U) != 0U;
         size_t chunk_len = r[2];
         if (chunk_len > len - 4U) {
-            chunk_len = len - 4U;
+            return KC_PKT_ERR;
         }
-        if (ctx->len + chunk_len <= sizeof(ctx->raw)) {
-            memcpy(ctx->raw + ctx->len, &r[3], chunk_len);
-            ctx->len += chunk_len;
+        if (ctx->len + chunk_len > sizeof(ctx->raw)) {
+            ctx->overflowed = true;
+            return KC_PKT_ERR;
         }
+        memcpy(ctx->raw + ctx->len, &r[3], chunk_len);
+        ctx->len += chunk_len;
         ctx->is_short = false;
         return more ? KC_PKT_IGNORE : KC_PKT_OK;
     }
@@ -436,11 +506,13 @@ static kc_hid_status_t kc_m7_read_macro_on_handle(kc_m7_hid_t *dev,
 
     kc_macro_rx_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
+    ctx.expected_btn = btn_idx;
     uint8_t ack_st = 0U;
     kc_hid_status_t st = kc_m7_transact_handle(dev, h, tx, sizeof(tx),
-                                               kc_match_macro_read, &ctx,
-                                               NULL, 0U, &ack_st, KC_M7_RETRIES);
-    if (st != KC_HID_OK) {
+                                               kc_match_macro_read, kc_macro_rx_reset_attempt, &ctx,
+                                               NULL, 0U, NULL, &ack_st, KC_M7_RETRIES);
+    if (st != KC_HID_OK || ctx.overflowed) {
+        if (st == KC_HID_OK) st = KC_HID_IO_ERROR;
         kc_m7_set_err(err, ack_st ? L"Button has no macro stored." : kc_hid_status_text_w(st));
         return st;
     }
@@ -480,6 +552,7 @@ kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out) {
 
     uint8_t tx[KEYCHRON_REPORT_SIZE];
     uint8_t rx[KC_HID_MAX_REPORT];
+    size_t rx_len = 0U;
     uint8_t ack_st = 0U;
 
     out->link = (dev->dev_info.pid == KEYCHRON_RECEIVER_PID) ? KC_LINK_24G : KC_LINK_USB;
@@ -488,10 +561,15 @@ kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out) {
     /* 1. Receiver state if connected via 2.4GHz Ultra-Link 8K */
     if (out->link == KC_LINK_24G) {
         kc_build_recv_state_report(tx, sizeof(tx), KEYCHRON_REPORT_SIZE);
-        kc_cmd_match_ctx_t m3 = {KEYCHRON_CMD_RECV_STATE, 0U, false, true, -1};
-        if (kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, &m3,
-                                  rx, sizeof(rx), &ack_st, 2U) == KC_HID_OK) {
-            kc_parse_recv_state_response(rx, KEYCHRON_REPORT_SIZE,
+        kc_cmd_match_ctx_t m3 = {KEYCHRON_CMD_RECV_STATE, 0U, false, true, true, -1};
+        kc_hid_status_t r_st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m3,
+                                                     rx, sizeof(rx), &rx_len, &ack_st, 2U);
+        if (r_st == KC_HID_CANCELLED) {
+            CloseHandle(h);
+            return KC_HID_CANCELLED;
+        }
+        if (r_st == KC_HID_OK) {
+            kc_parse_recv_state_response(rx, rx_len,
                                          &out->paired_vid, &out->paired_pid,
                                          &out->paired_connected);
         }
@@ -503,84 +581,126 @@ kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out) {
 
     /* 2. Device info & protocol version */
     kc_m7_build_device_info_req(tx, sizeof(tx), dev->work_mode);
-    kc_cmd_match_ctx_t m2 = {KC_M7_CMD_DEV_INFO, 0U, false, true, -1};
-    st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, &m2,
-                               rx, sizeof(rx), &ack_st, KC_M7_RETRIES);
-    if (st != KC_HID_OK) {
+    kc_cmd_match_ctx_t m2 = {KC_M7_CMD_DEV_INFO, 0U, false, true, true, -1};
+    st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m2,
+                               rx, sizeof(rx), &rx_len, &ack_st, KC_M7_RETRIES);
+    if (st != KC_HID_OK || !kc_m7_parse_device_info_resp(rx, rx_len, &out->dev_info)) {
         CloseHandle(h);
+        if (st == KC_HID_OK) st = KC_HID_IO_ERROR;
+        dev->connected = false;
         out->online = false;
         kc_m7_set_err(out->last_error,
                       (st == KC_HID_TIMEOUT) ? L"Mouse asleep or unreachable (move mouse and click Refresh)."
                                              : kc_hid_status_text_w(st));
         return st;
     }
-    kc_m7_parse_device_info_resp(rx, KEYCHRON_REPORT_SIZE, &out->dev_info);
 
     /* 3. Firmware ASCII strings (mouse + dongle if wireless) */
     kc_m7_build_fw_version_req(tx, sizeof(tx), dev->work_mode);
-    kc_cmd_match_ctx_t m4 = {KC_M7_CMD_FW_VERSION, 0U, false, true, -1};
-    if (kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, &m4,
-                              rx, sizeof(rx), &ack_st, 2U) == KC_HID_OK) {
-        kc_m7_parse_fw_version_resp(rx, KEYCHRON_REPORT_SIZE, out->mouse_fw, sizeof(out->mouse_fw));
+    kc_cmd_match_ctx_t m4 = {KC_M7_CMD_FW_VERSION, 0U, false, true, true, -1};
+    kc_hid_status_t opt_st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m4,
+                                                   rx, sizeof(rx), &rx_len, &ack_st, 2U);
+    if (opt_st == KC_HID_CANCELLED) {
+        CloseHandle(h);
+        return KC_HID_CANCELLED;
+    }
+    if (opt_st == KC_HID_OK) {
+        kc_m7_parse_fw_version_resp(rx, rx_len, out->mouse_fw, sizeof(out->mouse_fw));
     }
     if (out->link == KC_LINK_24G) {
         kc_m7_build_fw_version_req(tx, sizeof(tx), 0U);
-        if (kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, &m4,
-                                  rx, sizeof(rx), &ack_st, 2U) == KC_HID_OK) {
-            kc_m7_parse_fw_version_resp(rx, KEYCHRON_REPORT_SIZE, out->dongle_fw, sizeof(out->dongle_fw));
+        opt_st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m4,
+                                       rx, sizeof(rx), &rx_len, &ack_st, 2U);
+        if (opt_st == KC_HID_CANCELLED) {
+            CloseHandle(h);
+            return KC_HID_CANCELLED;
+        }
+        if (opt_st == KC_HID_OK) {
+            kc_m7_parse_fw_version_resp(rx, rx_len, out->dongle_fw, sizeof(out->dongle_fw));
         }
     }
 
     /* 4. Base config (profile, DPI, polling, sensor, debounce, sleep, battery) */
     kc_m7_build_base_config_req(tx, sizeof(tx));
-    kc_cmd_match_ctx_t m6 = {KC_M7_CMD_BASE_CONFIG, 0U, false, true, -1};
-    st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, &m6,
-                               rx, sizeof(rx), &ack_st, KC_M7_RETRIES);
-    if (st != KC_HID_OK) {
+    kc_cmd_match_ctx_t m6 = {KC_M7_CMD_BASE_CONFIG, 0U, false, true, true, -1};
+    st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m6,
+                               rx, sizeof(rx), &rx_len, &ack_st, KC_M7_RETRIES);
+    if (st != KC_HID_OK || !kc_m7_parse_base_config_resp(rx, rx_len, &out->snap.base)) {
         CloseHandle(h);
+        if (st == KC_HID_OK) st = KC_HID_IO_ERROR;
+        dev->connected = false;
         out->online = false;
         kc_m7_set_err(out->last_error, kc_hid_status_text_w(st));
         return st;
     }
-    kc_m7_parse_base_config_resp(rx, KEYCHRON_REPORT_SIZE, &out->snap.base);
     out->snap.base.active_work_mode = dev->work_mode;
     kc_m7_resolve_features(&out->dev_info, &out->snap.base, &out->features);
 
     /* 5. Sleep timer */
     kc_m7_build_sleep_get_req(tx, sizeof(tx));
-    kc_cmd_match_ctx_t m0a = {KC_M7_CMD_SLEEP, 0U, true, true, -1};
-    if (kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, &m0a,
-                              rx, sizeof(rx), &ack_st, 2U) == KC_HID_OK) {
-        kc_m7_parse_sleep_resp(rx, KEYCHRON_REPORT_SIZE,
+    kc_cmd_match_ctx_t m0a = {KC_M7_CMD_SLEEP, 0U, false, true, true, -1};
+    opt_st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m0a,
+                                   rx, sizeof(rx), &rx_len, &ack_st, 2U);
+    if (opt_st == KC_HID_CANCELLED || (opt_st == KC_HID_IO_ERROR && ack_st == 0U)) {
+        CloseHandle(h);
+        dev->connected = false;
+        out->online = false;
+        kc_m7_set_err(out->last_error, kc_hid_status_text_w(opt_st));
+        return opt_st;
+    }
+    if (opt_st == KC_HID_OK) {
+        kc_m7_parse_sleep_resp(rx, rx_len,
                                out->snap.base.sleep_minutes,
                                &out->snap.base.sleep_minutes);
     }
 
     /* 6. Pair keys */
     kc_m7_build_pair_keys_get_req(tx, sizeof(tx));
-    kc_cmd_match_ctx_t m0b = {KC_M7_CMD_PAIR_KEYS, 0U, true, true, -1};
-    if (kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, &m0b,
-                              rx, sizeof(rx), &ack_st, 2U) == KC_HID_OK) {
-        if (kc_m7_parse_pair_keys_resp(rx, KEYCHRON_REPORT_SIZE, &out->snap.pair_keys)) {
-            out->features.pair_key_support = true;
-        }
+    kc_cmd_match_ctx_t m0b = {KC_M7_CMD_PAIR_KEYS, 0U, false, true, true, -1};
+    opt_st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m0b,
+                                   rx, sizeof(rx), &rx_len, &ack_st, 2U);
+    if (opt_st == KC_HID_CANCELLED || (opt_st == KC_HID_IO_ERROR && ack_st == 0U)) {
+        CloseHandle(h);
+        dev->connected = false;
+        out->online = false;
+        kc_m7_set_err(out->last_error, kc_hid_status_text_w(opt_st));
+        return opt_st;
+    }
+    if (opt_st == KC_HID_OK && kc_m7_parse_pair_keys_resp(rx, rx_len, &out->snap.pair_keys)) {
+        out->features.pair_key_support = true;
     }
 
     /* 7. Optional separate DPI X/Y and separate polling rate */
     if (out->features.dpi_separate_support) {
         kc_m7_build_dpi_xy_get_req(tx, sizeof(tx));
-        kc_cmd_match_ctx_t m49 = {KC_M7_CMD_DPI_XY_READ, 0U, true, true, -1};
-        if (kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, &m49,
-                                  rx, sizeof(rx), &ack_st, 2U) == KC_HID_OK) {
-            kc_m7_parse_dpi_xy_resp(rx, KEYCHRON_REPORT_SIZE, &out->snap.base.dpi, out->dev_info.version);
+        kc_cmd_match_ctx_t m49 = {KC_M7_CMD_DPI_XY_READ, 0U, false, true, true, -1};
+        opt_st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m49,
+                                       rx, sizeof(rx), &rx_len, &ack_st, 2U);
+        if (opt_st == KC_HID_CANCELLED || (opt_st == KC_HID_IO_ERROR && ack_st == 0U)) {
+            CloseHandle(h);
+            dev->connected = false;
+            out->online = false;
+            kc_m7_set_err(out->last_error, kc_hid_status_text_w(opt_st));
+            return opt_st;
+        }
+        if (opt_st == KC_HID_OK) {
+            kc_m7_parse_dpi_xy_resp(rx, rx_len, &out->snap.base.dpi, out->dev_info.version);
         }
     }
     if (out->features.report_rate_separate_support) {
         kc_m7_build_polling_sep_get_req(tx, sizeof(tx));
-        kc_cmd_match_ctx_t m4b = {KC_M7_CMD_POLLING_SEP_RD, 0U, true, true, -1};
-        if (kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, &m4b,
-                                  rx, sizeof(rx), &ack_st, 2U) == KC_HID_OK) {
-            kc_m7_parse_polling_sep_resp(rx, KEYCHRON_REPORT_SIZE, &out->snap.base.polling);
+        kc_cmd_match_ctx_t m4b = {KC_M7_CMD_POLLING_SEP_RD, 0U, false, true, true, -1};
+        opt_st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m4b,
+                                       rx, sizeof(rx), &rx_len, &ack_st, 2U);
+        if (opt_st == KC_HID_CANCELLED || (opt_st == KC_HID_IO_ERROR && ack_st == 0U)) {
+            CloseHandle(h);
+            dev->connected = false;
+            out->online = false;
+            kc_m7_set_err(out->last_error, kc_hid_status_text_w(opt_st));
+            return opt_st;
+        }
+        if (opt_st == KC_HID_OK) {
+            kc_m7_parse_polling_sep_resp(rx, rx_len, &out->snap.base.polling);
         }
     }
 
@@ -590,13 +710,27 @@ kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out) {
     for (size_t i = 0U; i < btn_cnt; ++i) {
         uint8_t idx = btns[i].hw_index;
         kc_m7_build_key_get_req(tx, sizeof(tx), idx);
-        kc_cmd_match_ctx_t m62 = {KC_M7_CMD_KEY_READ, 0U, true, true, (int8_t)idx};
-        if (kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, &m62,
-                                  rx, sizeof(rx), &ack_st, 2U) == KC_HID_OK) {
-            kc_m7_parse_key_resp(rx, KEYCHRON_REPORT_SIZE, &out->snap.keys[i]);
+        kc_cmd_match_ctx_t m62 = {KC_M7_CMD_KEY_READ, 0U, false, true, true, (int8_t)idx};
+        opt_st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m62,
+                                       rx, sizeof(rx), &rx_len, &ack_st, 2U);
+        if (opt_st == KC_HID_CANCELLED || (opt_st == KC_HID_IO_ERROR && ack_st == 0U)) {
+            CloseHandle(h);
+            dev->connected = false;
+            out->online = false;
+            kc_m7_set_err(out->last_error, kc_hid_status_text_w(opt_st));
+            return opt_st;
+        }
+        if (opt_st == KC_HID_OK && kc_m7_parse_key_resp(rx, rx_len, &out->snap.keys[i])) {
             if (out->snap.keys[i].fun_type == KC_M7_FUN_MACRO) {
                 wchar_t merr[192];
-                if (kc_m7_read_macro_on_handle(dev, h, idx, &out->snap.macros[i], merr) == KC_HID_OK) {
+                kc_hid_status_t mst = kc_m7_read_macro_on_handle(dev, h, idx, &out->snap.macros[i], merr);
+                if (mst == KC_HID_CANCELLED) {
+                    CloseHandle(h);
+                    out->online = false;
+                    kc_m7_set_err(out->last_error, kc_hid_status_text_w(mst));
+                    return mst;
+                }
+                if (mst == KC_HID_OK) {
                     out->snap.has_macro[i] = true;
                 }
             }
@@ -611,7 +745,9 @@ kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out) {
 
 kc_hid_status_t kc_m7_hid_set_profile(kc_m7_hid_t *dev, uint8_t prof_idx, uint8_t prof_count, wchar_t err[192]) {
     uint8_t tx[KEYCHRON_REPORT_SIZE];
-    kc_m7_build_profile_set_req(tx, sizeof(tx), prof_idx, prof_count);
+    if (kc_m7_build_profile_set_req(tx, sizeof(tx), prof_idx, prof_count) == 0U) {
+        return KC_HID_IO_ERROR;
+    }
     return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_PROFILE, true, false, -1,
                                NULL, 0U, err, L"Switch profile");
 }
@@ -621,15 +757,32 @@ kc_hid_status_t kc_m7_hid_set_dpi(kc_m7_hid_t *dev,
                                   bool xy_mode,
                                   uint16_t fw_ver,
                                   wchar_t err[192]) {
+    if (!dev || !dpi) {
+        kc_m7_set_err(err, L"Invalid DPI configuration.");
+        return KC_HID_IO_ERROR;
+    }
+    if (!dev->connected) {
+        kc_hid_status_t ost = KC_HID_OK;
+        HANDLE h = kc_m7_open_device(dev, &ost);
+        if (h == INVALID_HANDLE_VALUE) {
+            kc_m7_set_err(err, kc_hid_status_text_w(ost));
+            return ost;
+        }
+        CloseHandle(h);
+    }
     kc_m7_dpi_config_t sorted = *dpi;
     kc_m7_sort_dpi_stages(&sorted, dev->work_mode);
     uint8_t tx[KEYCHRON_REPORT_SIZE];
     if (xy_mode) {
-        kc_m7_build_dpi_xy_set_req(tx, sizeof(tx), &sorted, fw_ver);
+        if (kc_m7_build_dpi_xy_set_req(tx, sizeof(tx), &sorted, fw_ver) == 0U) {
+            return KC_HID_IO_ERROR;
+        }
         return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_DPI_XY_WRITE, true, false, -1,
                                    NULL, 0U, err, L"Save DPI");
     }
-    kc_m7_build_dpi_set_req(tx, sizeof(tx), &sorted, dev->work_mode);
+    if (kc_m7_build_dpi_set_req(tx, sizeof(tx), &sorted, dev->work_mode) == 0U) {
+        return KC_HID_IO_ERROR;
+    }
     return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_DPI_SIMPLE, true, true, -1,
                                NULL, 0U, err, L"Save DPI");
 }
@@ -638,52 +791,81 @@ kc_hid_status_t kc_m7_hid_set_polling(kc_m7_hid_t *dev,
                                       const kc_m7_polling_config_t *poll,
                                       bool separate_mode,
                                       wchar_t err[192]) {
+    if (!dev || !poll) {
+        kc_m7_set_err(err, L"Invalid polling rate configuration.");
+        return KC_HID_IO_ERROR;
+    }
+    if (!dev->connected) {
+        kc_hid_status_t ost = KC_HID_OK;
+        HANDLE h = kc_m7_open_device(dev, &ost);
+        if (h == INVALID_HANDLE_VALUE) {
+            kc_m7_set_err(err, kc_hid_status_text_w(ost));
+            return ost;
+        }
+        CloseHandle(h);
+    }
     kc_m7_polling_config_t sorted = *poll;
     uint8_t tx[KEYCHRON_REPORT_SIZE];
     if (separate_mode) {
         kc_m7_sort_polling_stages(&sorted, 0U, true);
         kc_m7_sort_polling_stages(&sorted, 1U, true);
-        kc_m7_build_polling_sep_set_req(tx, sizeof(tx), &sorted);
+        if (kc_m7_build_polling_sep_set_req(tx, sizeof(tx), &sorted) == 0U) {
+            return KC_HID_IO_ERROR;
+        }
         return kc_m7_send_cmd_alt(dev, tx, sizeof(tx), KC_M7_CMD_POLLING_SEP_WR, KC_M7_CMD_POLLING_UNIFIED,
                                   true, true, -1, NULL, 0U, err, L"Save Polling Rate");
     }
     kc_m7_sort_polling_stages(&sorted, dev->work_mode, false);
-    kc_m7_build_polling_set_req(tx, sizeof(tx), &sorted, dev->work_mode);
+    if (kc_m7_build_polling_set_req(tx, sizeof(tx), &sorted, dev->work_mode) == 0U) {
+        return KC_HID_IO_ERROR;
+    }
     return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_POLLING_UNIFIED, true, true, -1,
                                NULL, 0U, err, L"Save Polling Rate");
 }
 
 kc_hid_status_t kc_m7_hid_set_sensor(kc_m7_hid_t *dev, const kc_m7_sensor_config_t *sensor, wchar_t err[192]) {
     uint8_t tx[KEYCHRON_REPORT_SIZE];
-    kc_m7_build_sensor_set_req(tx, sizeof(tx), sensor);
+    if (!sensor || kc_m7_build_sensor_set_req(tx, sizeof(tx), sensor) == 0U) {
+        kc_m7_set_err(err, L"Invalid sensor configuration.");
+        return KC_HID_IO_ERROR;
+    }
     return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_SENSOR, true, false, -1,
                                NULL, 0U, err, L"Save Sensor Settings");
 }
 
 kc_hid_status_t kc_m7_hid_set_debounce(kc_m7_hid_t *dev, uint8_t ms, int key_idx, wchar_t err[192]) {
     uint8_t tx[KEYCHRON_REPORT_SIZE];
-    kc_m7_build_debounce_set_req(tx, sizeof(tx), ms, key_idx);
+    if (kc_m7_build_debounce_set_req(tx, sizeof(tx), ms, key_idx) == 0U) {
+        return KC_HID_IO_ERROR;
+    }
     return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_DEBOUNCE, true, false, -1,
                                NULL, 0U, err, L"Save Debounce");
 }
 
 kc_hid_status_t kc_m7_hid_set_sleep(kc_m7_hid_t *dev, uint8_t minutes, wchar_t err[192]) {
     uint8_t tx[KEYCHRON_REPORT_SIZE];
-    kc_m7_build_sleep_set_req(tx, sizeof(tx), minutes);
+    if (kc_m7_build_sleep_set_req(tx, sizeof(tx), minutes) == 0U) {
+        return KC_HID_IO_ERROR;
+    }
     return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_SLEEP, true, false, -1,
                                NULL, 0U, err, L"Save Sleep Timer");
 }
 
 kc_hid_status_t kc_m7_hid_set_pair_keys(kc_m7_hid_t *dev, uint8_t mask, uint8_t hold_sec, wchar_t err[192]) {
     uint8_t tx[KEYCHRON_REPORT_SIZE];
-    kc_m7_build_pair_keys_set_req(tx, sizeof(tx), mask, hold_sec);
+    if (kc_m7_build_pair_keys_set_req(tx, sizeof(tx), mask, hold_sec) == 0U) {
+        return KC_HID_IO_ERROR;
+    }
     return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_PAIR_KEYS, true, true, -1,
                                NULL, 0U, err, L"Save Pair Keys");
 }
 
 kc_hid_status_t kc_m7_hid_set_key(kc_m7_hid_t *dev, const kc_m7_key_binding_t *binding, wchar_t err[192]) {
     uint8_t tx[KEYCHRON_REPORT_SIZE];
-    kc_m7_build_key_set_req(tx, sizeof(tx), binding);
+    if (!binding || kc_m7_build_key_set_req(tx, sizeof(tx), binding) == 0U) {
+        kc_m7_set_err(err, L"Invalid button binding.");
+        return KC_HID_IO_ERROR;
+    }
     return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_KEY_WRITE, true, false, -1,
                                NULL, 0U, err, L"Save Button");
 }
@@ -763,14 +945,20 @@ kc_hid_status_t kc_m7_hid_write_macro(kc_m7_hid_t *dev, uint8_t btn_idx, const k
     uint8_t ack_st = 0U;
     if (n_pkts == 1U) {
         st = kc_m7_transact_handle(dev, h, pkts[0], KEYCHRON_REPORT_SIZE,
-                                   kc_match_macro_write_short, NULL,
-                                   NULL, 0U, &ack_st, KC_M7_RETRIES);
+                                   kc_match_macro_write_short, NULL, NULL,
+                                   NULL, 0U, NULL, &ack_st, KC_M7_RETRIES);
     } else {
-        HANDLE bus_mtx = kc_hid_lock_vendor_bus(5000U);
+        kc_hid_status_t lock_st = KC_HID_OK;
+        HANDLE bus_mtx = kc_hid_lock_vendor_bus_ex(5000U, dev->cancel_event, &lock_st);
+        if (!bus_mtx) {
+            CloseHandle(h);
+            kc_m7_set_err(err, kc_hid_status_text_w(lock_st));
+            return lock_st;
+        }
         for (size_t i = 0U; i < n_pkts; ++i) {
             st = kc_m7_transact_unlocked(dev, h, pkts[i], KEYCHRON_REPORT_SIZE,
-                                         kc_match_long_ack, NULL,
-                                         NULL, 0U, &ack_st, KC_M7_RETRIES);
+                                         kc_match_long_ack, NULL, NULL,
+                                         NULL, 0U, NULL, &ack_st, KC_M7_RETRIES);
             if (st != KC_HID_OK) {
                 break;
             }
@@ -779,6 +967,9 @@ kc_hid_status_t kc_m7_hid_write_macro(kc_m7_hid_t *dev, uint8_t btn_idx, const k
     }
     CloseHandle(h);
     if (st != KC_HID_OK) {
+        if (ack_st == 0U) {
+            dev->connected = false;
+        }
         kc_m7_set_err(err, ack_st ? L"Macro rejected by mouse firmware." : kc_hid_status_text_w(st));
     }
     return st;
@@ -834,8 +1025,11 @@ kc_hid_status_t kc_m7_hid_apply_snapshot(kc_m7_hid_t *dev,
     for (size_t i = 0U; i < KC_M7_BUTTON_COUNT; ++i) {
         if (snap->keys[i].fun_type == KC_M7_FUN_MACRO) {
             if (snap->has_macro[i] && snap->macros[i].event_count > 0U) {
-                st = kc_m7_hid_write_macro(dev, snap->keys[i].button_index, &snap->macros[i], err);
-                if (st != KC_HID_OK) return st;
+                kc_m7_macro_t prepared;
+                if (kc_m7_prepare_macro_for_tx(&snap->macros[i], &prepared)) {
+                    st = kc_m7_hid_write_macro(dev, snap->keys[i].button_index, &prepared, err);
+                    if (st != KC_HID_OK) return st;
+                }
             }
         } else {
             st = kc_m7_hid_set_key(dev, &snap->keys[i], err);

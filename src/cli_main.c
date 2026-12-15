@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <wchar.h>
 
+static SRWLOCK g_cli_stop_lock = SRWLOCK_INIT;
 static HANDLE g_cli_stop_event = NULL;
 
 static BOOL WINAPI kc_cli_ctrl_handler(DWORD ctrl_type) {
@@ -15,9 +16,11 @@ static BOOL WINAPI kc_cli_ctrl_handler(DWORD ctrl_type) {
         case CTRL_C_EVENT:
         case CTRL_BREAK_EVENT:
         case CTRL_CLOSE_EVENT:
+            AcquireSRWLockShared(&g_cli_stop_lock);
             if (g_cli_stop_event) {
                 SetEvent(g_cli_stop_event);
             }
+            ReleaseSRWLockShared(&g_cli_stop_lock);
             return TRUE;
         default:
             return FALSE;
@@ -55,15 +58,22 @@ static void wide_to_utf8(const wchar_t *wstr, char *out, size_t out_cap) {
 }
 
 static void list_interfaces(uint16_t vid, bool json_mode) {
-    kc_hid_device_info_t list[32];
-    size_t found = kc_hid_list_devices(vid, list, sizeof(list) / sizeof(list[0]));
-    size_t limit = found < (sizeof(list) / sizeof(list[0])) ? found : (sizeof(list) / sizeof(list[0]));
+    size_t total = kc_hid_list_devices(vid, NULL, 0U);
+    kc_hid_device_info_t *list = NULL;
+    size_t limit = 0U;
+    if (total > 0U) {
+        list = (kc_hid_device_info_t *)calloc(total, sizeof(kc_hid_device_info_t));
+        if (list) {
+            size_t found = kc_hid_list_devices(vid, list, total);
+            limit = (found < total) ? found : total;
+        }
+    }
 
     if (json_mode) {
         printf("[");
         for (size_t i = 0; i < limit; ++i) {
-            char prod_utf8[256];
-            char prod_esc[512];
+            char prod_utf8[512];
+            char prod_esc[1024];
             wide_to_utf8(list[i].product, prod_utf8, sizeof(prod_utf8));
             kc_json_escape(prod_utf8, prod_esc, sizeof(prod_esc));
             printf("%s{\"vid\":\"0x%04x\",\"pid\":\"0x%04x\",\"interface\":%d,"
@@ -77,24 +87,27 @@ static void list_interfaces(uint16_t vid, bool json_mode) {
                    prod_esc);
         }
         printf("]\n");
+        free(list);
         return;
     }
 
-    if (found == 0U) {
+    if (limit == 0U) {
         wprintf(L"No Keychron HID devices found for VID 0x%04x.\n", vid);
+        free(list);
         return;
     }
 
     wprintf(L"%-8ls%-11ls%-12ls%-8ls%ls\n",
             L"PID", L"Interface", L"UsagePage", L"Usage", L"Product");
     for (size_t i = 0; i < limit; ++i) {
-        wprintf(L"0x%-6x%-11d0x%-10x0x%-6x%ls\n",
+        wprintf(L"0x%04x  %-11d0x%04x      0x%04x  %ls\n",
                 list[i].pid,
                 list[i].interface_number,
                 list[i].usage_page,
                 list[i].usage,
                 list[i].product);
     }
+    free(list);
 }
 
 static int kc_cli_run_once(kc_hid_session_t *session,
@@ -137,8 +150,8 @@ static int kc_cli_run_once(kc_hid_session_t *session,
     }
 
     if (json_mode) {
-        char prod_utf8[256] = "";
-        char prod_esc[512] = "";
+        char prod_utf8[512] = "";
+        char prod_esc[1024] = "";
         uint16_t out_vid = session->has_info ? session->cached_info.vid : vid;
         uint16_t out_pid = session->has_info ? session->cached_info.pid : pid;
         int out_iface = session->has_info ? session->cached_info.interface_number : interface_num;
@@ -207,7 +220,8 @@ int wmain(int argc, wchar_t **argv) {
             do_list = true;
         } else if (wcscmp(arg, L"--watch") == 0) {
             watch_mode = true;
-            if (i + 1 < argc && argv[i + 1][0] != L'-') {
+            if (i + 1 < argc &&
+                (argv[i + 1][0] != L'-' || (argv[i + 1][1] >= L'0' && argv[i + 1][1] <= L'9'))) {
                 if (!kc_parse_int_range_w(argv[++i], 1, 3600, &watch_sec)) {
                     fwprintf(stderr, L"Invalid --watch interval (expected 1-3600 seconds): %ls\n", argv[i]);
                     return 2;
@@ -256,6 +270,14 @@ int wmain(int argc, wchar_t **argv) {
         fwprintf(stderr, L"--list and --watch cannot be combined.\n");
         return 2;
     }
+    if (raw_mode && (json_mode || do_list)) {
+        fwprintf(stderr, L"--raw cannot be combined with --json or --list.\n");
+        return 2;
+    }
+    if (!do_list && vid == 0U) {
+        fwprintf(stderr, L"--vid 0 can only be used with --list.\n");
+        return 2;
+    }
 
     if (do_list) {
         list_interfaces(vid, json_mode);
@@ -292,7 +314,9 @@ int wmain(int argc, wchar_t **argv) {
     }
 
     SetConsoleCtrlHandler(kc_cli_ctrl_handler, FALSE);
+    AcquireSRWLockExclusive(&g_cli_stop_lock);
     g_cli_stop_event = NULL;
+    ReleaseSRWLockExclusive(&g_cli_stop_lock);
     CloseHandle(stop_ev);
     return 0;
 }

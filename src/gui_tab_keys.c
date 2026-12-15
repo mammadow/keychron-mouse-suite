@@ -194,6 +194,7 @@ static void kc_t3_populate_for_category(kc_gui_app_t *app, int cat, const kc_m7_
         ShowWindow(cb1, SW_SHOW);
         SetWindowTextW(lbl1, L"Target Profile:");
         uint8_t pcnt = app->dev.snap.base.profile_count ? app->dev.snap.base.profile_count : KC_M7_MAX_PROFILES;
+        if (pcnt > KC_M7_MAX_PROFILES) pcnt = KC_M7_MAX_PROFILES;
         int sel = 0;
         for (uint8_t i = 0; i < pcnt; ++i) {
             wchar_t w[64];
@@ -296,6 +297,7 @@ static void kc_m7_callout_rects(const kc_gui_app_t *app, const RECT *area, RECT 
 }
 
 #define KC_SCH_SUBCLASS_ID 0x4B435343ULL
+#define KC_SCH_TRACK_PROP  L"kc_sch_trk"
 
 static LRESULT CALLBACK kc_sch_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
                                              UINT_PTR uid, DWORD_PTR dwref) {
@@ -304,6 +306,21 @@ static LRESULT CALLBACK kc_sch_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam,
     switch (msg) {
         case WM_ERASEBKGND:
             return 1;
+        case WM_GETDLGCODE:
+            return DLGC_WANTARROWS | DefSubclassProc(hwnd, msg, wparam, lparam);
+        case WM_KEYDOWN:
+            if (app && (wparam == VK_LEFT || wparam == VK_UP || wparam == VK_RIGHT || wparam == VK_DOWN)) {
+                int delta = (wparam == VK_LEFT || wparam == VK_UP) ? -1 : 1;
+                int slot = (app->selected_btn_slot + delta + (int)KC_M7_BUTTON_COUNT) % (int)KC_M7_BUTTON_COUNT;
+                app->selected_btn_slot = slot;
+                kc_gui_keys_sync(app);
+                return 0;
+            }
+            break;
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
         case WM_MOUSEMOVE:
             if (app) {
                 POINT pt = {(LONG)(short)LOWORD(lparam), (LONG)(short)HIWORD(lparam)};
@@ -322,17 +339,22 @@ static LRESULT CALLBACK kc_sch_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam,
                     app->hover_btn_slot = hit;
                     InvalidateRect(hwnd, NULL, FALSE);
                 }
-                TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, HOVER_DEFAULT};
-                TrackMouseEvent(&tme);
+                if (!GetPropW(hwnd, KC_SCH_TRACK_PROP)) {
+                    SetPropW(hwnd, KC_SCH_TRACK_PROP, (HANDLE)(uintptr_t)1U);
+                    TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, HOVER_DEFAULT};
+                    TrackMouseEvent(&tme);
+                }
             }
             break;
         case WM_MOUSELEAVE:
+            RemovePropW(hwnd, KC_SCH_TRACK_PROP);
             if (app && app->hover_btn_slot != -1) {
                 app->hover_btn_slot = -1;
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             break;
         case WM_NCDESTROY:
+            RemovePropW(hwnd, KC_SCH_TRACK_PROP);
             RemoveWindowSubclass(hwnd, kc_sch_subclass_proc, KC_SCH_SUBCLASS_ID);
             break;
         default:
@@ -347,7 +369,7 @@ bool kc_gui_keys_create_page(kc_gui_app_t *app) {
     HFONT fui = app->font_ui;
     HFONT fb = app->font_bold;
 
-    HWND sch = kc_mk3(p2, hi, fui, L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_KEY_SCHEMATIC);
+    HWND sch = kc_mk3(p2, hi, fui, L"BUTTON", L"Keychron M7 8K Button Schematic", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_KEY_SCHEMATIC);
     SetWindowSubclass(sch, kc_sch_subclass_proc, KC_SCH_SUBCLASS_ID, (DWORD_PTR)app);
 
     HWND lv = kc_mk3(p2, hi, fui, WC_LISTVIEWW, L"",
@@ -442,6 +464,9 @@ void kc_gui_keys_layout(kc_gui_app_t *app, const RECT *rc) {
     RECT lcrc;
     GetClientRect(lv, &lcrc);
     int lc_w = lcrc.right - lcrc.left;
+    if ((GetWindowLongPtrW(lv, GWL_STYLE) & WS_VSCROLL) != 0) {
+        lc_w -= GetSystemMetrics(SM_CXVSCROLL);
+    }
     int c0_w = kc_scale(app, 128);
     if (lc_w > c0_w + 40) {
         ListView_SetColumnWidth(lv, 0, c0_w);
@@ -490,6 +515,10 @@ void kc_gui_keys_layout(kc_gui_app_t *app, const RECT *rc) {
 }
 
 void kc_gui_keys_sync(kc_gui_app_t *app) {
+    if (app->capturing_key) {
+        app->capturing_key = false;
+        SetWindowTextW(kc_t3(app, IDC_KEY_CAPTURE), L"Capture Key...");
+    }
     bool on = app->dev.online;
     size_t bcnt = 0U;
     const kc_m7_button_desc_t *btns = kc_m7_buttons(&bcnt);
@@ -533,6 +562,7 @@ void kc_gui_keys_sync(kc_gui_app_t *app) {
     kc_gui_utf8_to_wide(btns[app->selected_btn_slot].label, wlabel, 64);
     kc_gui_utf8_to_wide(bstr, wcur, 96);
     _snwprintf(wtitle, 160, L"Selected: %ls  [%ls]", wlabel, wcur);
+    wtitle[159] = L'\0';
     SetWindowTextW(kc_t3(app, IDC_KEY_CURRENT), wtitle);
 
     int cat = kc_cat_from_binding(cur);
@@ -540,10 +570,18 @@ void kc_gui_keys_sync(kc_gui_app_t *app) {
     kc_t3_populate_for_category(app, cat, cur);
 
     EnableWindow(kc_t3(app, IDC_KEY_CAT_CB), on);
+    EnableWindow(kc_t3(app, IDC_KEY_OPT1_CB), on);
+    EnableWindow(kc_t3(app, IDC_KEY_OPT2_CB), on);
+    EnableWindow(kc_t3(app, IDC_KEY_CAPTURE), on);
+    EnableWindow(kc_t3(app, IDC_KEY_GAME_RATE), on);
+    EnableWindow(kc_t3(app, IDC_KEY_GAME_CNT), on);
+    for (int i = 0; i < 8; ++i) {
+        EnableWindow(kc_t3(app, IDC_KEY_MOD_0 + i), on);
+    }
     EnableWindow(kc_t3(app, IDC_KEY_APPLY), on);
     EnableWindow(kc_t3(app, IDC_KEY_RESET_ALL), on);
     EnableWindow(kc_t3(app, IDC_KEY_LOAD_MAC), on && cur->fun_type == KC_M7_FUN_MACRO);
-    InvalidateRect(kc_t3(app, IDC_KEY_SCHEMATIC), NULL, TRUE);
+    InvalidateRect(kc_t3(app, IDC_KEY_SCHEMATIC), NULL, FALSE);
     app->suppressing_sync = prev;
 }
 
@@ -778,6 +816,11 @@ bool kc_gui_keys_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
                         is_sel, is_hov, app->dev.snap.keys[i].fun_type == KC_M7_FUN_MACRO);
     }
 
+    if ((dis->itemState & ODS_FOCUS) != 0U && (dis->itemState & ODS_NOFOCUSRECT) == 0U) {
+        RECT frc = {kc_scale(app, 3), kc_scale(app, 3), w - kc_scale(app, 3), h - kc_scale(app, 3)};
+        DrawFocusRect(mem, &frc);
+    }
+
     BitBlt(dis->hDC, rc->left, rc->top, w, h, mem, 0, 0, SRCCOPY);
     SelectObject(mem, obmp);
     DeleteObject(bmp);
@@ -882,7 +925,14 @@ bool kc_gui_keys_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         int cat = (int)SendMessageW(kc_t3(app, IDC_KEY_CAT_CB), CB_GETCURSEL, 0, 0);
         app->capturing_key = false;
         SetWindowTextW(kc_t3(app, IDC_KEY_CAPTURE), L"Capture Key...");
-        kc_t3_populate_for_category(app, cat, &app->dev.snap.keys[app->selected_btn_slot]);
+        const kc_m7_key_binding_t *cur = NULL;
+        if (app->selected_btn_slot >= 0 && app->selected_btn_slot < (int)KC_M7_BUTTON_COUNT) {
+            const kc_m7_key_binding_t *b = &app->dev.snap.keys[app->selected_btn_slot];
+            if (kc_cat_from_binding(b) == cat) {
+                cur = b;
+            }
+        }
+        kc_t3_populate_for_category(app, cat, cur);
         return true;
     }
 
@@ -894,7 +944,12 @@ bool kc_gui_keys_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
     }
 
     if (id == IDC_KEY_LOAD_MAC && code == BN_CLICKED) {
-        uint8_t hw = app->dev.snap.keys[app->selected_btn_slot].button_index;
+        size_t bcnt = 0U;
+        const kc_m7_button_desc_t *btns = kc_m7_buttons(&bcnt);
+        if (app->selected_btn_slot < 0 || app->selected_btn_slot >= (int)bcnt) {
+            return true;
+        }
+        uint8_t hw = btns[app->selected_btn_slot].hw_index;
         kc_gui_job_t job;
         memset(&job, 0, sizeof(job));
         job.kind = KC_JOB_READ_MACRO;

@@ -16,10 +16,26 @@ void kc_gui_utf8_to_wide(const char *utf8, wchar_t *out, size_t out_chars) {
         return;
     }
     int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out, (int)out_chars);
-    if (n <= 0) {
-        out[0] = L'\0';
+    if (n > 0) {
+        out[out_chars - 1U] = L'\0';
+        return;
     }
-    out[out_chars - 1U] = L'\0';
+    if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+        size_t slen = strlen(utf8);
+        while (slen > 0U) {
+            while (slen > 0U && ((unsigned char)utf8[slen] & 0xC0U) == 0x80U) {
+                slen--;
+            }
+            if (slen == 0U) break;
+            int w = MultiByteToWideChar(CP_UTF8, 0, utf8, (int)slen, out, (int)(out_chars - 1U));
+            if (w > 0) {
+                out[w] = L'\0';
+                return;
+            }
+            slen--;
+        }
+    }
+    out[0] = L'\0';
 }
 
 void kc_gui_wide_to_utf8(const wchar_t *wide, char *out, size_t out_bytes) {
@@ -31,10 +47,26 @@ void kc_gui_wide_to_utf8(const wchar_t *wide, char *out, size_t out_bytes) {
         return;
     }
     int n = WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)out_bytes, NULL, NULL);
-    if (n <= 0) {
-        out[0] = '\0';
+    if (n > 0) {
+        out[out_bytes - 1U] = '\0';
+        return;
     }
-    out[out_bytes - 1U] = '\0';
+    if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+        size_t wlen = wcslen(wide);
+        while (wlen > 0U) {
+            if (wide[wlen - 1U] >= 0xD800U && wide[wlen - 1U] <= 0xDBFFU) {
+                wlen--;
+                if (wlen == 0U) break;
+            }
+            int u = WideCharToMultiByte(CP_UTF8, 0, wide, (int)wlen, out, (int)(out_bytes - 1U), NULL, NULL);
+            if (u > 0) {
+                out[u] = '\0';
+                return;
+            }
+            wlen--;
+        }
+    }
+    out[0] = '\0';
 }
 
 static bool kc_gui_get_named_dir(const wchar_t *folder, wchar_t out_dir[MAX_PATH], bool create_dir) {
@@ -56,8 +88,8 @@ static bool kc_gui_get_config_dir(wchar_t out_dir[MAX_PATH], bool create_dir) {
 }
 
 static bool kc_gui_read_file_utf8(const wchar_t *path, char **out_buf, size_t *out_len) {
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         return false;
     }
@@ -72,23 +104,33 @@ static bool kc_gui_read_file_utf8(const wchar_t *path, char **out_buf, size_t *o
         CloseHandle(h);
         return false;
     }
-    DWORD rd = 0U;
-    BOOL ok = ReadFile(h, buf, (DWORD)len, &rd, NULL);
-    CloseHandle(h);
-    if (!ok || rd == 0U) {
-        free(buf);
-        return false;
+    size_t total_rd = 0U;
+    while (total_rd < len) {
+        DWORD chunk = 0U;
+        if (!ReadFile(h, buf + total_rd, (DWORD)(len - total_rd), &chunk, NULL) || chunk == 0U) {
+            CloseHandle(h);
+            free(buf);
+            return false;
+        }
+        total_rd += (size_t)chunk;
     }
-    buf[rd] = '\0';
+    CloseHandle(h);
+    buf[total_rd] = '\0';
     *out_buf = buf;
-    *out_len = (size_t)rd;
+    *out_len = total_rd;
     return true;
 }
 
 static bool kc_gui_write_file_atomic(const wchar_t *path, const char *data, size_t len) {
-    wchar_t tmp[MAX_PATH];
-    _snwprintf(tmp, MAX_PATH, L"%ls.tmp", path);
-    tmp[MAX_PATH - 1U] = L'\0';
+    if (!path || !path[0] || !data || len == 0U) {
+        return false;
+    }
+    wchar_t tmp[MAX_PATH + 32];
+    int tn = _snwprintf(tmp, MAX_PATH + 32, L"%ls.%lu.tmp", path, (unsigned long)GetCurrentProcessId());
+    if (tn <= 0 || tn >= MAX_PATH + 32) {
+        return false;
+    }
+    tmp[MAX_PATH + 31] = L'\0';
 
     HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0U, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
@@ -96,6 +138,9 @@ static bool kc_gui_write_file_atomic(const wchar_t *path, const char *data, size
     }
     DWORD wr = 0U;
     BOOL ok = WriteFile(h, data, (DWORD)len, &wr, NULL);
+    if (ok && wr == (DWORD)len) {
+        FlushFileBuffers(h);
+    }
     CloseHandle(h);
     if (!ok || wr != (DWORD)len) {
         DeleteFileW(tmp);
@@ -183,7 +228,7 @@ bool kc_gui_export_profile_dialog(HWND owner, const kc_m7_profile_snapshot_t *sn
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrDefExt = L"json";
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (!GetSaveFileNameW(&ofn)) {
         return false;
     }
@@ -214,7 +259,7 @@ bool kc_gui_import_profile_dialog(HWND owner, kc_m7_profile_snapshot_t *out_snap
     ofn.lpstrFilter = L"JSON Profile (*.json)\0*.json\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (!GetOpenFileNameW(&ofn)) {
         return false;
     }

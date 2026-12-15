@@ -105,7 +105,7 @@ typedef struct kc_aim_persist {
     uint8_t strength_pct; /* 0..100 */
     bool rotation_only;
     bool m7_only;
-    char writer_path[260];
+    char writer_path[780];
 } kc_aim_persist_t;
 
 void kc_aim_params_init(kc_aim_params_t *p);
@@ -133,6 +133,57 @@ bool kc_aim_ab_summarize(const kc_aim_ab_trial_spec_t *sched,
                          const kc_aim_flick_t *results,
                          size_t count,
                          kc_aim_ab_summary_t *out);
+
+typedef struct kc_aim_swipe_tracker {
+    double dx;
+    double dy;
+    double rev_dx;
+    int sign;
+    double last_ms;
+    bool has_last;
+} kc_aim_swipe_tracker_t;
+
+typedef struct kc_aim_flick_tracker {
+    double ema_rad_speed;
+    double peak_ema_speed;
+    double ema_cps;
+    double peak_cps;
+    double prev_proj_px;
+    double max_proj_px;
+    double last_ms;
+    bool has_last;
+    double decel_start_ms;
+    bool decel_active;
+    bool primary_locked;
+    double primary_proj_px;
+    double primary_px_x;
+    double primary_px_y;
+    double primary_time_ms;
+} kc_aim_flick_tracker_t;
+
+void kc_aim_swipe_tracker_reset(kc_aim_swipe_tracker_t *tr);
+bool kc_aim_swipe_tracker_feed(kc_aim_swipe_tracker_t *tr,
+                                 double raw_dx,
+                                 double raw_dy,
+                                 double now_ms,
+                                 double min_counts,
+                                 kc_aim_swipe_t *out_swipe);
+bool kc_aim_swipe_tracker_flush(kc_aim_swipe_tracker_t *tr,
+                                  double min_counts,
+                                  kc_aim_swipe_t *out_swipe);
+
+void kc_aim_flick_tracker_reset(kc_aim_flick_tracker_t *tr, double spawn_ms);
+void kc_aim_flick_tracker_feed(kc_aim_flick_tracker_t *tr,
+                               double raw_dx,
+                               double raw_dy,
+                               double cur_x,
+                               double cur_y,
+                               double center_x,
+                               double center_y,
+                               double target_angle_deg,
+                               double target_dist_px,
+                               double now_ms,
+                               double spawn_ms);
 
 bool kc_aim_rawaccel_to_json(const kc_ra_profile_fields_t *cfg,
                              const char *profile_name,

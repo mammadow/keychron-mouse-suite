@@ -69,8 +69,7 @@ typedef struct kc_arena_state {
     uint16_t mouse_dpi;
     double px_per_count;
     LARGE_INTEGER qpf;
-    LARGE_INTEGER last_move_qpc;
-    LARGE_INTEGER target_spawn_qpc;
+    LARGE_INTEGER qpc_origin;
 
     int width;
     int height;
@@ -79,18 +78,19 @@ typedef struct kc_arena_state {
     double cur_x;
     double cur_y;
     bool cursor_captured;
+    bool raw_registered;
+    bool raw_failed;
     bool cancelled;
     bool completed;
+    ULONGLONG just_activated_until_ms;
 
-    /* Phase 1: Wrist-arc tilt swipes */
-    double swipe_dx;
-    double swipe_dy;
+    /* Phase 1: Wrist-arc tilt swipes (8000 Hz safe tracker) */
+    kc_aim_swipe_tracker_t swipe_tr;
     double swipe_min_counts;
-    int swipe_sign;
     kc_aim_swipe_t swipes[KC_AIM_MAX_SWIPES];
     uint32_t swipe_count;
 
-    /* Phase 2 / Blind A/B flick state */
+    /* Phase 2 / Blind A/B flick state (8000 Hz safe EMA tracker) */
     double calib_angles[KC_AIM_CALIB_TRIALS];
     kc_aim_ab_trial_spec_t ab_sched[KC_AIM_AB_TRIALS];
     kc_aim_flick_t flicks[KC_AIM_CALIB_TRIALS];
@@ -104,16 +104,8 @@ typedef struct kc_arena_state {
     double target_radius_px;
     uint32_t trial_clicks;
 
-    /* Primary ballistic endpoint tracker */
-    bool primary_locked;
-    double primary_proj_px;
-    double primary_px_x;
-    double primary_px_y;
-    double primary_time_ms;
-    double peak_rad_speed;
-    double peak_raw_cps;
-    double prev_proj_px;
-    LARGE_INTEGER last_pkt_qpc;
+    kc_aim_flick_tracker_t flick_tr;
+    double spawn_ms;
 
     /* A/B calibrated transform */
     kc_aim_transform_t tf;
@@ -139,6 +131,15 @@ static double kc_qpc_ms(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER freq) 
     return 1000.0 * (double)(t1.QuadPart - t0.QuadPart) / (double)freq.QuadPart;
 }
 
+static double kc_arena_now_ms(const kc_arena_state_t *st) {
+    if (!st || st->qpf.QuadPart <= 0) {
+        return 0.0;
+    }
+    LARGE_INTEGER now_qpc;
+    QueryPerformanceCounter(&now_qpc);
+    return kc_qpc_ms(st->qpc_origin, now_qpc, st->qpf);
+}
+
 static void kc_arena_capture_cursor(kc_arena_state_t *st) {
     if (!st || !st->hwnd || st->cursor_captured) return;
     RECT rc;
@@ -159,23 +160,13 @@ static void kc_arena_release_cursor(kc_arena_state_t *st) {
     }
 }
 
-static void kc_arena_commit_swipe(kc_arena_state_t *st) {
-    if (fabs(st->swipe_dx) >= st->swipe_min_counts &&
-        fabs(st->swipe_dx) > 1.5 * fabs(st->swipe_dy) &&
-        st->swipe_count < KC_AIM_MAX_SWIPES) {
-        double rx = (st->swipe_dx >= 0.0) ? st->swipe_dx : -st->swipe_dx;
-        double ry = (st->swipe_dx >= 0.0) ? st->swipe_dy : -st->swipe_dy;
-        double ang = atan2(ry, rx) * 180.0 / KC_AIM_PI;
-        st->swipes[st->swipe_count].dx = st->swipe_dx;
-        st->swipes[st->swipe_count].dy = st->swipe_dy;
-        st->swipes[st->swipe_count].angle_deg = ang;
-        st->swipe_count++;
+static void kc_arena_push_swipe(kc_arena_state_t *st, const kc_aim_swipe_t *sw) {
+    if (!st || !sw) return;
+    if (st->swipe_count < KC_AIM_MAX_SWIPES) {
+        st->swipes[st->swipe_count++] = *sw;
     }
-    st->swipe_dx = 0.0;
-    st->swipe_dy = 0.0;
-    st->swipe_sign = 0;
-
     if (st->swipe_count >= KC_ARENA_SWIPE_GOAL) {
+        st->trial_use_cal = false;
         st->stage = KC_ASTAGE_WAIT_CENTER;
         st->cur_x = (double)st->center_x;
         st->cur_y = (double)st->center_y;
@@ -211,21 +202,15 @@ static void kc_arena_begin_trial(kc_arena_state_t *st) {
     st->cur_x = (double)st->center_x;
     st->cur_y = (double)st->center_y;
     st->trial_clicks = 0U;
-    st->primary_locked = false;
-    st->primary_proj_px = 0.0;
-    st->primary_px_x = st->cur_x;
-    st->primary_px_y = st->cur_y;
-    st->primary_time_ms = 0.0;
-    st->peak_rad_speed = 0.0;
-    st->peak_raw_cps = 0.0;
-    st->prev_proj_px = 0.0;
-
-    QueryPerformanceCounter(&st->target_spawn_qpc);
-    st->last_pkt_qpc = st->target_spawn_qpc;
+    st->spawn_ms = kc_arena_now_ms(st);
+    kc_aim_flick_tracker_reset(&st->flick_tr, st->spawn_ms);
     st->stage = KC_ASTAGE_ACTIVE_TARGET;
 }
 
 static void kc_arena_handle_click(kc_arena_state_t *st) {
+    if (GetTickCount64() < st->just_activated_until_ms) {
+        return;
+    }
     if (st->stage == KC_ASTAGE_WAIT_CENTER) {
         double dx = st->cur_x - (double)st->center_x;
         double dy = st->cur_y - (double)st->center_y;
@@ -243,19 +228,18 @@ static void kc_arena_handle_click(kc_arena_state_t *st) {
     double dx = st->cur_x - st->target_x;
     double dy = st->cur_y - st->target_y;
     if (hypot(dx, dy) <= st->target_radius_px) {
-        LARGE_INTEGER now_qpc;
-        QueryPerformanceCounter(&now_qpc);
-        double total_ms = kc_qpc_ms(st->target_spawn_qpc, now_qpc, st->qpf);
+        double total_ms = kc_arena_now_ms(st) - st->spawn_ms;
+        if (total_ms < 0.0) total_ms = 0.0;
 
         double ux = cos(st->target_angle_deg * KC_AIM_PI / 180.0);
         double uy = sin(st->target_angle_deg * KC_AIM_PI / 180.0);
 
-        double end_x = st->primary_locked ? st->primary_px_x : st->cur_x;
-        double end_y = st->primary_locked ? st->primary_px_y : st->cur_y;
+        double end_x = st->flick_tr.primary_locked ? st->flick_tr.primary_px_x : st->cur_x;
+        double end_y = st->flick_tr.primary_locked ? st->flick_tr.primary_px_y : st->cur_y;
         double rx = end_x - (double)st->center_x;
         double ry = end_y - (double)st->center_y;
-        double proj = st->primary_locked ? st->primary_proj_px : (rx * ux + ry * uy);
-        double prim_ms = st->primary_locked ? st->primary_time_ms : total_ms;
+        double proj = st->flick_tr.primary_locked ? st->flick_tr.primary_proj_px : (rx * ux + ry * uy);
+        double prim_ms = st->flick_tr.primary_locked ? st->flick_tr.primary_time_ms : total_ms;
         if (prim_ms > total_ms) prim_ms = total_ms;
 
         kc_aim_flick_t *fl = &st->flicks[st->trial_idx];
@@ -267,7 +251,7 @@ static void kc_arena_handle_click(kc_arena_state_t *st) {
         fl->total_time_ms = total_ms;
         fl->correction_time_ms = (total_ms > prim_ms) ? (total_ms - prim_ms) : 0.0;
         fl->clicks_needed = st->trial_clicks;
-        fl->peak_speed_cps = st->peak_raw_cps;
+        fl->peak_speed_cps = st->flick_tr.peak_cps;
 
         st->flash_hit = (st->trial_clicks == 1U);
         st->flash_until_ms = GetTickCount64() + 120ULL;
@@ -278,6 +262,7 @@ static void kc_arena_handle_click(kc_arena_state_t *st) {
             st->stage = KC_ASTAGE_DONE;
             PostMessageW(st->hwnd, WM_CLOSE, 0, 0);
         } else {
+            st->trial_use_cal = false;
             st->stage = KC_ASTAGE_WAIT_CENTER;
         }
     }
@@ -289,24 +274,13 @@ static void kc_arena_handle_raw_mouse(kc_arena_state_t *st, const RAWMOUSE *rm) 
 
     double raw_dx = (double)rm->lLastX;
     double raw_dy = (double)rm->lLastY;
-    LARGE_INTEGER now_qpc;
-    QueryPerformanceCounter(&now_qpc);
+    double now_ms = kc_arena_now_ms(st);
 
     if (raw_dx != 0.0 || raw_dy != 0.0) {
         if (st->stage == KC_ASTAGE_SWIPE) {
-            double idle_ms = kc_qpc_ms(st->last_move_qpc, now_qpc, st->qpf);
-            int cur_sign = (raw_dx > 0.0) ? 1 : ((raw_dx < 0.0) ? -1 : st->swipe_sign);
-            if (idle_ms > 110.0 && fabs(st->swipe_dx) >= st->swipe_min_counts) {
-                kc_arena_commit_swipe(st);
-            } else if (st->swipe_sign != 0 && cur_sign != 0 && cur_sign != st->swipe_sign &&
-                       fabs(st->swipe_dx) >= st->swipe_min_counts && fabs(raw_dx) >= 12.0) {
-                kc_arena_commit_swipe(st);
-            }
-            if (st->stage == KC_ASTAGE_SWIPE) {
-                if (st->swipe_sign == 0 && cur_sign != 0) st->swipe_sign = cur_sign;
-                st->swipe_dx += raw_dx;
-                st->swipe_dy += raw_dy;
-                st->last_move_qpc = now_qpc;
+            kc_aim_swipe_t sw;
+            if (kc_aim_swipe_tracker_feed(&st->swipe_tr, raw_dx, raw_dy, now_ms, st->swipe_min_counts, &sw)) {
+                kc_arena_push_swipe(st, &sw);
             }
         } else {
             double eff_dx = raw_dx;
@@ -322,31 +296,13 @@ static void kc_arena_handle_raw_mouse(kc_arena_state_t *st, const RAWMOUSE *rm) 
             if (st->cur_x > (double)(st->width - 6)) st->cur_x = (double)(st->width - 6);
             if (st->cur_y > (double)(st->height - 6)) st->cur_y = (double)(st->height - 6);
 
-            if (st->stage == KC_ASTAGE_ACTIVE_TARGET && !st->primary_locked) {
-                double dt_s = kc_qpc_ms(st->last_pkt_qpc, now_qpc, st->qpf) / 1000.0;
-                if (dt_s < 0.000125) dt_s = 0.000125;
-                double cps = hypot(raw_dx, raw_dy) / dt_s;
-                if (cps > st->peak_raw_cps) st->peak_raw_cps = cps;
-
-                double ux = cos(st->target_angle_deg * KC_AIM_PI / 180.0);
-                double uy = sin(st->target_angle_deg * KC_AIM_PI / 180.0);
-                double proj = (st->cur_x - (double)st->center_x) * ux +
-                              (st->cur_y - (double)st->center_y) * uy;
-                double rad_speed = (proj - st->prev_proj_px) / dt_s;
-                if (rad_speed > st->peak_rad_speed) st->peak_rad_speed = rad_speed;
-
-                if (proj >= 0.35 * st->target_dist_px &&
-                    st->peak_rad_speed > 50.0 &&
-                    (rad_speed < 0.15 * st->peak_rad_speed || proj + 2.0 < st->prev_proj_px)) {
-                    st->primary_locked = true;
-                    st->primary_proj_px = proj;
-                    st->primary_px_x = st->cur_x;
-                    st->primary_px_y = st->cur_y;
-                    st->primary_time_ms = kc_qpc_ms(st->target_spawn_qpc, now_qpc, st->qpf);
-                }
-                st->prev_proj_px = proj;
+            if (st->stage == KC_ASTAGE_ACTIVE_TARGET) {
+                kc_aim_flick_tracker_feed(&st->flick_tr, raw_dx, raw_dy,
+                                          st->cur_x, st->cur_y,
+                                          (double)st->center_x, (double)st->center_y,
+                                          st->target_angle_deg, st->target_dist_px,
+                                          now_ms, st->spawn_ms);
             }
-            st->last_pkt_qpc = now_qpc;
         }
     }
 
@@ -372,14 +328,23 @@ static void kc_arena_paint(kc_arena_state_t *st, HDC hdc) {
             st->mem_dc = NULL;
         }
         st->mem_dc = CreateCompatibleDC(hdc);
-        st->mem_bmp = CreateCompatibleBitmap(hdc, st->width, st->height);
+        st->mem_bmp = st->mem_dc ? CreateCompatibleBitmap(hdc, st->width, st->height) : NULL;
         st->bmp_w = st->width;
         st->bmp_h = st->height;
         if (st->mem_dc && st->mem_bmp) {
             st->old_bmp = SelectObject(st->mem_dc, st->mem_bmp);
+        } else {
+            if (st->mem_bmp) {
+                DeleteObject(st->mem_bmp);
+                st->mem_bmp = NULL;
+            }
+            if (st->mem_dc) {
+                DeleteDC(st->mem_dc);
+                st->mem_dc = NULL;
+            }
         }
     }
-    HDC dc = st->mem_dc ? st->mem_dc : hdc;
+    HDC dc = (st->mem_dc && st->mem_bmp) ? st->mem_dc : hdc;
 
     RECT bg_rc = {0, 0, st->width, st->height};
     HBRUSH br_bg = CreateSolidBrush(RGB(18, 22, 30));
@@ -403,6 +368,7 @@ static void kc_arena_paint(kc_arena_state_t *st, HDC hdc) {
         _snwprintf(hdr, 192, L"Blind A/B Test: Condition Hidden (%u / %u)",
                    (unsigned)st->trial_idx, (unsigned)st->trial_total);
     }
+    hdr[191] = L'\0';
     int sx24 = kc_scale(st->app, 24);
     RECT hrc = {sx24, kc_scale(st->app, 14), st->width - sx24, kc_scale(st->app, 52)};
     DrawTextW(dc, hdr, -1, &hrc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -524,6 +490,7 @@ static void kc_arena_paint(kc_arena_state_t *st, HDC hdc) {
     SetTextColor(dc, RGB(112, 126, 146));
     wchar_t foot[128];
     _snwprintf(foot, 128, L"Active Mouse DPI: %u   |   Raw Input (WM_INPUT)", (unsigned)st->mouse_dpi);
+    foot[127] = L'\0';
     RECT bot_rc = {sx24, st->height - kc_scale(st->app, 36), st->width - sx24, st->height - kc_scale(st->app, 10)};
     DrawTextW(dc, foot, -1, &bot_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
@@ -549,7 +516,13 @@ static LRESULT CALLBACK kc_arena_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
                 rid.usUsage = 0x02U;
                 rid.dwFlags = 0U;
                 rid.hwndTarget = hwnd;
-                RegisterRawInputDevices(&rid, 1U, (UINT)sizeof(rid));
+                if (!RegisterRawInputDevices(&rid, 1U, (UINT)sizeof(rid))) {
+                    st->raw_failed = true;
+                    st->cancelled = true;
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    return 0;
+                }
+                st->raw_registered = true;
                 SetTimer(hwnd, KC_ARENA_TIMER_ID, 10U, NULL);
             }
             return 0;
@@ -572,12 +545,14 @@ static LRESULT CALLBACK kc_arena_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
                 UINT sz = 0U;
                 GetRawInputData((HRAWINPUT)lparam, RID_INPUT, NULL, &sz, (UINT)sizeof(RAWINPUTHEADER));
                 if (sz > 0U && sz <= 256U) {
-                    BYTE rawbuf[256];
-                    if (GetRawInputData((HRAWINPUT)lparam, RID_INPUT, rawbuf, &sz,
+                    union {
+                        RAWINPUT ri;
+                        BYTE bytes[256];
+                    } rawbuf;
+                    if (GetRawInputData((HRAWINPUT)lparam, RID_INPUT, rawbuf.bytes, &sz,
                                         (UINT)sizeof(RAWINPUTHEADER)) == sz) {
-                        const RAWINPUT *ri = (const RAWINPUT *)rawbuf;
-                        if (ri->header.dwType == RIM_TYPEMOUSE) {
-                            kc_arena_handle_raw_mouse(st, &ri->data.mouse);
+                        if (rawbuf.ri.header.dwType == RIM_TYPEMOUSE) {
+                            kc_arena_handle_raw_mouse(st, &rawbuf.ri.data.mouse);
                         }
                     }
                 }
@@ -586,11 +561,14 @@ static LRESULT CALLBACK kc_arena_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
 
         case WM_TIMER:
             if (st && wparam == KC_ARENA_TIMER_ID) {
-                if (st->stage == KC_ASTAGE_SWIPE && fabs(st->swipe_dx) >= st->swipe_min_counts) {
-                    LARGE_INTEGER now_qpc;
-                    QueryPerformanceCounter(&now_qpc);
-                    if (kc_qpc_ms(st->last_move_qpc, now_qpc, st->qpf) > 160.0) {
-                        kc_arena_commit_swipe(st);
+                if (st->stage == KC_ASTAGE_SWIPE && st->swipe_tr.has_last &&
+                    fabs(st->swipe_tr.dx) >= st->swipe_min_counts) {
+                    double now_ms = kc_arena_now_ms(st);
+                    if (now_ms - st->swipe_tr.last_ms > 160.0) {
+                        kc_aim_swipe_t sw;
+                        if (kc_aim_swipe_tracker_flush(&st->swipe_tr, st->swipe_min_counts, &sw)) {
+                            kc_arena_push_swipe(st, &sw);
+                        }
                     }
                 }
                 InvalidateRect(hwnd, NULL, FALSE);
@@ -619,6 +597,9 @@ static LRESULT CALLBACK kc_arena_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
                 if (LOWORD(wparam) == WA_INACTIVE) {
                     kc_arena_release_cursor(st);
                 } else if (st->stage != KC_ASTAGE_DONE) {
+                    if (!st->cursor_captured) {
+                        st->just_activated_until_ms = GetTickCount64() + 120ULL;
+                    }
                     kc_arena_capture_cursor(st);
                 }
             }
@@ -632,6 +613,7 @@ static LRESULT CALLBACK kc_arena_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
                     return 0;
                 }
                 if (wparam == VK_SPACE && st->stage == KC_ASTAGE_SWIPE) {
+                    st->trial_use_cal = false;
                     st->stage = KC_ASTAGE_WAIT_CENTER;
                     st->cur_x = (double)st->center_x;
                     st->cur_y = (double)st->center_y;
@@ -652,12 +634,15 @@ static LRESULT CALLBACK kc_arena_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
         case WM_DESTROY:
             if (st) {
                 KillTimer(hwnd, KC_ARENA_TIMER_ID);
-                RAWINPUTDEVICE rid;
-                rid.usUsagePage = 0x01U;
-                rid.usUsage = 0x02U;
-                rid.dwFlags = RIDEV_REMOVE;
-                rid.hwndTarget = NULL;
-                RegisterRawInputDevices(&rid, 1U, (UINT)sizeof(rid));
+                if (st->raw_registered) {
+                    RAWINPUTDEVICE rid;
+                    rid.usUsagePage = 0x01U;
+                    rid.usUsage = 0x02U;
+                    rid.dwFlags = RIDEV_REMOVE;
+                    rid.hwndTarget = NULL;
+                    RegisterRawInputDevices(&rid, 1U, (UINT)sizeof(rid));
+                    st->raw_registered = false;
+                }
                 kc_arena_release_cursor(st);
                 st->hwnd = NULL;
             }
@@ -699,13 +684,15 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
     st->app = app;
     st->mode = mode;
     st->mouse_dpi = kc_t5_active_mouse_dpi(app);
-    st->px_per_count = 800.0 / (double)st->mouse_dpi;
+    UINT mon_dpi = (app->dpi > 0U) ? app->dpi : 96U;
+    st->px_per_count = (800.0 / (double)st->mouse_dpi) * ((double)mon_dpi / 96.0);
     if (st->px_per_count < 0.08) st->px_per_count = 0.08;
-    if (st->px_per_count > 2.5) st->px_per_count = 2.5;
+    if (st->px_per_count > 4.0) st->px_per_count = 4.0;
     st->swipe_min_counts = (double)st->mouse_dpi / 3.0;
     if (st->swipe_min_counts < 140.0) st->swipe_min_counts = 140.0;
+    kc_aim_swipe_tracker_reset(&st->swipe_tr);
     QueryPerformanceFrequency(&st->qpf);
-    QueryPerformanceCounter(&st->last_move_qpc);
+    QueryPerformanceCounter(&st->qpc_origin);
 
     uint32_t seed = (uint32_t)(GetTickCount64() & 0xFFFFFFFFULL);
     if (mode == KC_ARENA_MODE_CALIB) {
@@ -763,9 +750,19 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
         DispatchMessageW(&msg);
     }
 
+    HWND leftover = st->hwnd;
     kc_arena_release_cursor(st);
+    if (leftover && IsWindow(leftover)) {
+        DestroyWindow(leftover);
+    }
     EnableWindow(app->hwnd, TRUE);
     SetForegroundWindow(app->hwnd);
+
+    if (st->raw_failed) {
+        MessageBoxW(app->hwnd,
+                    L"Could not register Raw Input (WM_INPUT) for high-frequency calibration.",
+                    L"Raw Input Error", MB_OK | MB_ICONERROR);
+    }
 
     bool ok = false;
     if (st->completed && !st->cancelled) {
@@ -812,7 +809,7 @@ bool kc_gui_aim_create_page(kc_gui_app_t *app) {
     HFONT fm = app->font_mono;
 
     /* Left Card: Polar Radar Chart + Diagnostics */
-    kc_mk5(p4, hi, fui, L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AIM_POLAR_CHART);
+    kc_mk5(p4, hi, fui, L"BUTTON", L"360 Degree Polar Bias and Tilt Radar", BS_OWNERDRAW, 0, IDC_AIM_POLAR_CHART);
     kc_mk5(p4, hi, fui, L"STATIC", L"", 0, 0, IDC_AIM_STATS_LBL);
 
     /* Right Card 1: Drills & Blind A/B */
@@ -832,7 +829,7 @@ bool kc_gui_aim_create_page(kc_gui_app_t *app) {
     kc_mk5(p4, hi, fb, L"STATIC", L"60%", SS_RIGHT, 0, IDC_AIM_STRENGTH_VAL);
     kc_theme_attach_toggle(kc_mk5(p4, hi, fui, L"BUTTON", L"Rotation only (disable L/R, U/D, Y/X)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_AIM_ROT_ONLY), app);
     kc_theme_attach_toggle(kc_mk5(p4, hi, fui, L"BUTTON", L"Target Keychron M7 8K only (keep touchpad raw)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_AIM_M7_ONLY), app);
-    HWND ed_par = kc_mk5(p4, hi, fm, L"EDIT", L"", ES_MULTILINE | ES_READONLY | WS_BORDER | WS_TABSTOP, 0, IDC_AIM_PARAMS_ED);
+    HWND ed_par = kc_mk5(p4, hi, fm, L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 0, IDC_AIM_PARAMS_ED);
     kc_theme_attach_edit(ed_par, app);
 
     /* Right Card 3: Official RawAccel Driver Integration */
@@ -865,12 +862,15 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
 
     /* Right column 3 stacked cards */
     int gap = kc_scale(app, 10);
-    int extra = box_h - kc_scale(app, 480);
+    int h1_min = kc_scale(app, 152);
+    int h2_min = kc_scale(app, 192);
+    int h3_min = kc_scale(app, 160);
+    int extra = box_h - 2 * gap - (h1_min + h2_min + h3_min);
     if (extra < 0) extra = 0;
-    int h1 = kc_scale(app, 160) + extra / 3;
-    int h2 = kc_scale(app, 174) + extra / 3;
+    int h1 = h1_min + extra / 3;
+    int h2 = h2_min + extra / 3;
     int h3 = box_h - h1 - h2 - 2 * gap;
-    if (h3 < kc_scale(app, 146)) h3 = kc_scale(app, 146);
+    if (h3 < h3_min) h3 = h3_min;
 
     int top1 = m;
     int top2 = top1 + h1 + gap;
@@ -999,12 +999,12 @@ void kc_gui_aim_sync(kc_gui_app_t *app) {
                    ab->time_delta_ms, ab->time_delta_pct, ab->err_delta_pct, vrd);
     } else if (a->valid) {
         _snwprintf(ab_w, 384,
-                   L"Calibration ready! Adjust Strength below, then click 'Blind A/B Test (24 Trials)'\r\n"
-                   L"to test Baseline (1:1) vs Calibrated with hidden labels before installing RawAccel.");
+                   L"Calibration ready! Adjust Strength below, then run Blind A/B Test (24)\r\n"
+                   L"to compare Baseline (1:1) vs Calibrated before applying to RawAccel.");
     } else {
         _snwprintf(ab_w, 384,
                    L"Complete Calibration first to unlock the 24-trial Blind A/B test.\r\n"
-                   L"Each target angle is tested once Baseline and once Calibrated in random order.");
+                   L"Each target angle tests Baseline vs Calibrated in random order.");
     }
     ab_w[383] = L'\0';
     SetWindowTextW(kc_t5(app, IDC_AIM_AB_LBL), ab_w);
@@ -1014,7 +1014,7 @@ void kc_gui_aim_sync(kc_gui_app_t *app) {
     kc_t5_active_cfg(app, &cfg);
     wchar_t par_w[256];
     _snwprintf(par_w, 256,
-               L"Degrees of rotation: %+.2f deg   |   Output DPI: %.1f  (Accel: NoAccel / 1:1)\r\n"
+               L"Rotation: %+.2f deg   |   Output DPI: %.1f (NoAccel 1:1)\r\n"
                L"Y/X ratio: %.4f   |   L/R ratio: %.4f   |   U/D ratio: %.4f",
                cfg.rotation_deg, cfg.output_dpi,
                cfg.yx_ratio, cfg.lr_ratio, cfg.ud_ratio);
@@ -1039,11 +1039,15 @@ void kc_gui_aim_sync(kc_gui_app_t *app) {
     st_w[255] = L'\0';
     SetWindowTextW(kc_t5(app, IDC_AIM_RA_STATUS), st_w);
 
-    bool can_apply = app->ra_status.driver_installed && app->ra_status.writer_found;
-    EnableWindow(kc_t5(app, IDC_AIM_RA_APPLY), can_apply);
-    EnableWindow(kc_t5(app, IDC_AIM_RA_RESET), can_apply);
+    bool is_busy = false;
+    EnterCriticalSection(&app->q_lock);
+    is_busy = app->busy;
+    LeaveCriticalSection(&app->q_lock);
+    bool ra_ready = app->ra_status.driver_installed && app->ra_status.writer_found && !is_busy;
+    EnableWindow(kc_t5(app, IDC_AIM_RA_APPLY), a->valid && ra_ready);
+    EnableWindow(kc_t5(app, IDC_AIM_RA_RESET), ra_ready);
 
-    InvalidateRect(kc_t5(app, IDC_AIM_POLAR_CHART), NULL, TRUE);
+    InvalidateRect(kc_t5(app, IDC_AIM_POLAR_CHART), NULL, FALSE);
     app->suppressing_sync = prev;
 }
 
@@ -1060,6 +1064,11 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
 
     HDC mem = CreateCompatibleDC(dis->hDC);
     HBITMAP bmp = CreateCompatibleBitmap(dis->hDC, w, h);
+    if (!mem || !bmp) {
+        if (bmp) DeleteObject(bmp);
+        if (mem) DeleteDC(mem);
+        return true;
+    }
     HGDIOBJ obmp = SelectObject(mem, bmp);
 
     RECT lrc = {0, 0, w, h};
@@ -1109,10 +1118,12 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     SetBkMode(mem, TRANSPARENT);
     HFONT of = (HFONT)SelectObject(mem, app->font_bold);
     SetTextColor(mem, RGB(150, 168, 190));
-    RECT tr_r = {cx + max_r - kc_scale(app, 2), cy - 10, cx + max_r + kc_scale(app, 22), cy + 10};
-    RECT tr_l = {cx - max_r - kc_scale(app, 22), cy - 10, cx - max_r + kc_scale(app, 2), cy + 10};
-    RECT tr_u = {cx - 24, cy - max_r - kc_scale(app, 20), cx + 24, cy - max_r};
-    RECT tr_d = {cx - 24, cy + max_r, cx + 24, cy + max_r + kc_scale(app, 20)};
+    int lpad = kc_scale(app, 10);
+    int lspan = kc_scale(app, 24);
+    RECT tr_r = {cx + max_r - kc_scale(app, 2), cy - lpad, cx + max_r + kc_scale(app, 22), cy + lpad};
+    RECT tr_l = {cx - max_r - kc_scale(app, 22), cy - lpad, cx - max_r + kc_scale(app, 2), cy + lpad};
+    RECT tr_u = {cx - lspan, cy - max_r - kc_scale(app, 20), cx + lspan, cy - max_r};
+    RECT tr_d = {cx - lspan, cy + max_r, cx + lspan, cy + max_r + kc_scale(app, 20)};
     DrawTextW(mem, L"R", -1, &tr_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     DrawTextW(mem, L"L", -1, &tr_l, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     DrawTextW(mem, L"U", -1, &tr_u, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -1175,6 +1186,31 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         RECT leg_rc = {kc_scale(app, 6), h - kc_scale(app, 24), w - kc_scale(app, 6), h - kc_scale(app, 4)};
         DrawTextW(mem, L"1.0x ring  \x00B7  Orange: Over  \x00B7  Cyan: Under  \x00B7  Yellow: Tilt", -1,
                   &leg_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    } else if (a->valid && a->swipe_count > 0U) {
+        double trad = a->swipe_tilt_deg * KC_AIM_PI / 180.0;
+        int tx = (int)(ref_r * cos(trad));
+        int ty = (int)(ref_r * sin(trad));
+        HPEN tpen = CreatePen(PS_DASH, 2, RGB(250, 204, 21));
+        op = SelectObject(mem, tpen);
+        MoveToEx(mem, cx - tx, cy - ty, NULL);
+        LineTo(mem, cx + tx, cy + ty);
+        SelectObject(mem, op);
+        DeleteObject(tpen);
+
+        SelectObject(mem, app->font_ui);
+        SetTextColor(mem, RGB(196, 208, 224));
+        wchar_t sw_msg[128];
+        _snwprintf(sw_msg, 128,
+                   L"Tilt measured from %u swipes (%+.2f\u00B0)\nComplete 360\u00B0 flicks to plot radial bias",
+                   (unsigned)a->swipe_count, a->swipe_tilt_deg);
+        sw_msg[127] = L'\0';
+        RECT msg_rc = {cx - max_r + 12, cy - max_r, cx + max_r - 12, cy + max_r};
+        RECT calc_rc = msg_rc;
+        DrawTextW(mem, sw_msg, -1, &calc_rc, DT_CENTER | DT_NOPREFIX | DT_CALCRECT);
+        int text_h = calc_rc.bottom - calc_rc.top;
+        msg_rc.top = cy - text_h / 2;
+        msg_rc.bottom = msg_rc.top + text_h;
+        DrawTextW(mem, sw_msg, -1, &msg_rc, DT_CENTER | DT_NOPREFIX);
     } else {
         SelectObject(mem, app->font_ui);
         SetTextColor(mem, RGB(148, 163, 184));
@@ -1222,7 +1258,7 @@ static bool kc_t5_export_dialog(HWND owner, const kc_ra_profile_fields_t *cfg, b
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrDefExt = L"json";
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (!GetSaveFileNameW(&ofn)) return false;
 
     if (!kc_ra_save_settings_file(file, cfg, m7_only)) {
@@ -1245,7 +1281,7 @@ static bool kc_t5_browse_writer(HWND owner, wchar_t io_path[MAX_PATH]) {
     ofn.lpstrFilter = L"RawAccel Writer (writer.exe)\0writer.exe\0Executables (*.exe)\0*.exe\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (!GetOpenFileNameW(&ofn)) return false;
     wcsncpy(io_path, file, MAX_PATH - 1U);
     io_path[MAX_PATH - 1U] = L'\0';
@@ -1298,7 +1334,7 @@ bool kc_gui_aim_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl)
     }
 
     if (id == IDC_AIM_CLEAR && code == BN_CLICKED) {
-        char saved_wp[260];
+        char saved_wp[sizeof(app->aim.writer_path)];
         snprintf(saved_wp, sizeof(saved_wp), "%s", app->aim.writer_path);
         uint8_t sp = app->aim.strength_pct;
         bool ro = app->aim.rotation_only;
@@ -1338,36 +1374,35 @@ bool kc_gui_aim_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl)
     }
 
     if (id == IDC_AIM_RA_APPLY && code == BN_CLICKED) {
-        kc_ra_profile_fields_t cfg;
-        kc_t5_active_cfg(app, &cfg);
-        wchar_t path[MAX_PATH] = L"";
-        wchar_t err[192] = L"";
-        if (!kc_ra_write_default_settings_file(&cfg, app->aim.m7_only, path)) {
-            MessageBoxW(app->hwnd, L"Could not write RawAccel settings JSON.", L"Error", MB_OK | MB_ICONERROR);
+        if (!app->aim.analysis.valid || !app->ra_status.driver_installed || !app->ra_status.writer_found) {
             return true;
         }
-        if (kc_ra_apply_via_writer(app->ra_status.writer_path, path, err)) {
-            kc_aim_save_persist(&app->aim);
-            kc_gui_set_status(app, L"Applied calibrated directional curve to RawAccel driver.");
-        } else {
-            MessageBoxW(app->hwnd, err, L"RawAccel Apply Failed", MB_OK | MB_ICONWARNING);
-            kc_gui_set_status(app, err);
+        kc_gui_job_t job;
+        memset(&job, 0, sizeof(job));
+        job.kind = KC_JOB_RA_APPLY;
+        kc_t5_active_cfg(app, &job.ra_cfg);
+        job.ra_m7_only = app->aim.m7_only;
+        wcsncpy(job.ra_writer, app->ra_status.writer_path, MAX_PATH - 1U);
+        job.ra_writer[MAX_PATH - 1U] = L'\0';
+        if (kc_gui_enqueue_job(app, &job, L"Applying calibrated curve via RawAccel writer.exe...")) {
+            kc_gui_aim_sync(app);
         }
         return true;
     }
 
     if (id == IDC_AIM_RA_RESET && code == BN_CLICKED) {
-        kc_ra_profile_fields_t id_cfg = {1000.0, 1.0, 1.0, 1.0, 0.0};
-        wchar_t path[MAX_PATH] = L"";
-        wchar_t err[192] = L"";
-        if (!kc_ra_write_default_settings_file(&id_cfg, false, path)) {
-            MessageBoxW(app->hwnd, L"Could not write 1:1 settings JSON.", L"Error", MB_OK | MB_ICONERROR);
+        if (!app->ra_status.driver_installed || !app->ra_status.writer_found) {
             return true;
         }
-        if (kc_ra_apply_via_writer(app->ra_status.writer_path, path, err)) {
-            kc_gui_set_status(app, L"Reset RawAccel driver back to 1:1 raw linear.");
-        } else {
-            MessageBoxW(app->hwnd, err, L"RawAccel Reset Failed", MB_OK | MB_ICONWARNING);
+        kc_gui_job_t job;
+        memset(&job, 0, sizeof(job));
+        job.kind = KC_JOB_RA_RESET;
+        job.ra_cfg = (kc_ra_profile_fields_t){1000.0, 1.0, 1.0, 1.0, 0.0};
+        job.ra_m7_only = false;
+        wcsncpy(job.ra_writer, app->ra_status.writer_path, MAX_PATH - 1U);
+        job.ra_writer[MAX_PATH - 1U] = L'\0';
+        if (kc_gui_enqueue_job(app, &job, L"Resetting RawAccel driver back to 1:1 raw linear...")) {
+            kc_gui_aim_sync(app);
         }
         return true;
     }

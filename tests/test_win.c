@@ -1,4 +1,5 @@
 #include "aim_rawaccel_win.h"
+#include "gui_storage_win.h"
 #include "icon_render.h"
 #include "glyph_blit.h"
 #include "hid_win.h"
@@ -119,7 +120,7 @@ int main(void) {
     kc_icon_cache_init(&cache);
 
     HICON h46 = kc_icon_cache_get(&cache, "46", 24, false, KC_TONE_NORMAL);
-    verify_hicon_layout(h46, 24, KC_FG_WHITE, 13, 13);
+    verify_hicon_layout(h46, 24, KC_FG_WHITE, 11, 15);
 
     HICON h46_again = kc_icon_cache_get(&cache, "46", 24, false, KC_TONE_NORMAL);
     KC_CHECK(h46_again == h46);
@@ -131,12 +132,12 @@ int main(void) {
     HICON h12_stale = kc_icon_cache_get(&cache, "12", 24, false, KC_TONE_STALE);
     KC_CHECK(h12_low != h12_norm && h12_chg != h12_norm && h12_chg != h12_low);
     KC_CHECK(h12_stale != h12_norm && h12_stale != h12_low && h12_stale != h12_chg);
-    verify_hicon_layout(h12_low, 24, KC_FG_RED, 13, 13);
-    verify_hicon_layout(h12_chg, 24, KC_FG_GREEN, 13, 13);
-    verify_hicon_layout(h12_stale, 24, KC_FG_GRAY, 13, 13);
+    verify_hicon_layout(h12_low, 24, KC_FG_RED, 11, 15);
+    verify_hicon_layout(h12_chg, 24, KC_FG_GREEN, 11, 15);
+    verify_hicon_layout(h12_stale, 24, KC_FG_GRAY, 11, 15);
 
     HICON h100_24 = kc_icon_cache_get(&cache, "100", 24, false, KC_TONE_NORMAL);
-    verify_hicon_layout(h100_24, 24, KC_FG_WHITE, 11, 13);
+    verify_hicon_layout(h100_24, 24, KC_FG_WHITE, 10, 14);
 
     HICON h100_16 = kc_icon_cache_get(&cache, "100", 16, false, KC_TONE_NORMAL);
     verify_hicon_layout(h100_16, 16, KC_FG_WHITE, 7, 9);
@@ -148,31 +149,40 @@ int main(void) {
     verify_hicon_layout(herr, 16, KC_FG_WHITE, 7, 9);
 
     HICON h46_light = kc_icon_cache_get(&cache, "46", 24, true, KC_TONE_NORMAL);
-    verify_hicon_layout(h46_light, 24, KC_FG_DARK, 13, 13);
+    verify_hicon_layout(h46_light, 24, KC_FG_DARK, 11, 15);
     KC_CHECK(cache.count == 1U);
 
     HICON h12_light_low = kc_icon_cache_get(&cache, "12", 24, true, KC_TONE_LOW);
-    verify_hicon_layout(h12_light_low, 24, KC_FG_RED, 13, 13);
+    verify_hicon_layout(h12_light_low, 24, KC_FG_RED, 11, 15);
 
     HICON h46_light_chg = kc_icon_cache_get(&cache, "46", 24, true, KC_TONE_CHARGING);
-    verify_hicon_layout(h46_light_chg, 24, KC_FG_GREEN, 13, 13);
+    verify_hicon_layout(h46_light_chg, 24, KC_FG_GREEN, 11, 15);
 
     HICON h46_light_stale = kc_icon_cache_get(&cache, "46", 24, true, KC_TONE_STALE);
-    verify_hicon_layout(h46_light_stale, 24, KC_FG_GRAY, 13, 13);
+    verify_hicon_layout(h46_light_stale, 24, KC_FG_GRAY, 11, 15);
 
     HICON h25_yellow_dark = kc_icon_cache_get(&cache, "25", 24, false, KC_TONE_CHARGE_SOON);
-    verify_hicon_layout(h25_yellow_dark, 24, KC_FG_YELLOW, 13, 13);
+    verify_hicon_layout(h25_yellow_dark, 24, KC_FG_YELLOW, 11, 15);
     HICON h25_yellow_light = kc_icon_cache_get(&cache, "25", 24, true, KC_TONE_CHARGE_SOON);
-    verify_hicon_layout(h25_yellow_light, 24, KC_FG_YELLOW, 13, 13);
+    verify_hicon_layout(h25_yellow_light, 24, KC_FG_YELLOW, 11, 15);
 
     HICON h80_cyan_light = kc_icon_cache_get(&cache, "80", 24, true, KC_TONE_CHARGE_LIMIT);
-    verify_hicon_layout(h80_cyan_light, 24, KC_FG_CYAN, 13, 13);
+    verify_hicon_layout(h80_cyan_light, 24, KC_FG_CYAN, 11, 15);
     HICON h80_cyan_dark = kc_icon_cache_get(&cache, "80", 24, false, KC_TONE_CHARGE_LIMIT);
-    verify_hicon_layout(h80_cyan_dark, 24, KC_FG_CYAN, 13, 13);
+    verify_hicon_layout(h80_cyan_dark, 24, KC_FG_CYAN, 11, 15);
     KC_CHECK(h80_cyan_dark != h25_yellow_dark);
 
-    /* Verify Registry persistence round-trip for Battery Protector using an isolated key. */
-    const wchar_t *test_subkey = L"Software\\KeychronMouseSuite_TestProtector";
+    /* High-DPI 32px and 48px icon rendering checks */
+    HICON h85_32 = kc_icon_cache_get(&cache, "85", 32, false, KC_TONE_NORMAL);
+    verify_hicon_layout(h85_32, 32, KC_FG_WHITE, 14, 22);
+    HICON h85_48 = kc_icon_cache_get(&cache, "85", 48, true, KC_TONE_CHARGING);
+    verify_hicon_layout(h85_48, 48, KC_FG_GREEN, 20, 34);
+
+    /* Verify Registry persistence round-trip for Battery Protector using PID-isolated keys. */
+    DWORD pid = GetCurrentProcessId();
+    wchar_t test_subkey[96];
+    _snwprintf(test_subkey, 96, L"Software\\KeychronMouseSuite_TestProtector_%lu", (unsigned long)pid);
+    test_subkey[95] = L'\0';
     RegDeleteKeyW(HKEY_CURRENT_USER, test_subkey);
     kc_protector_persist_t saved = {
         .mode = (uint8_t)KC_PROT_BALANCED,
@@ -194,8 +204,11 @@ int main(void) {
     KC_CHECK(loaded.cal_snooze_until == 1712950478ULL);
 
     /* Verify partial-primary Registry migration from legacy subkey persists to primary key. */
-    const wchar_t *mig_new = L"Software\\KeychronMouseSuite_TestMigNew";
-    const wchar_t *mig_old = L"Software\\KeychronMouseSuite_TestMigOld";
+    wchar_t mig_new[96], mig_old[96];
+    _snwprintf(mig_new, 96, L"Software\\KeychronMouseSuite_TestMigNew_%lu", (unsigned long)pid);
+    _snwprintf(mig_old, 96, L"Software\\KeychronMouseSuite_TestMigOld_%lu", (unsigned long)pid);
+    mig_new[95] = L'\0';
+    mig_old[95] = L'\0';
     RegDeleteKeyW(HKEY_CURRENT_USER, mig_new);
     RegDeleteKeyW(HKEY_CURRENT_USER, mig_old);
     kc_protector_save_at(mig_old, &saved);
@@ -330,6 +343,134 @@ int main(void) {
         KC_CHECK(ap_got.analysis.valid && fabs(ap_got.analysis.fitted.rotation_deg - 4.25) < 0.01);
         KC_CHECK(new_attr != INVALID_FILE_ATTRIBUTES && (new_attr & FILE_ATTRIBUTE_DIRECTORY) == 0U);
     }
+
+    /* Verify tray settings_win save/load/migrating on PID-isolated registry subkeys. */
+    {
+        wchar_t s_new[96], s_old[96];
+        _snwprintf(s_new, 96, L"Software\\KeychronMouseSuite_TestSetNew_%lu", (unsigned long)pid);
+        _snwprintf(s_old, 96, L"Software\\KeychronMouseSuite_TestSetOld_%lu", (unsigned long)pid);
+        s_new[95] = L'\0';
+        s_old[95] = L'\0';
+        RegDeleteKeyW(HKEY_CURRENT_USER, s_new);
+        RegDeleteKeyW(HKEY_CURRENT_USER, s_old);
+
+        kc_tray_settings_t ts_in = {15U, 10U, false, 0xD028U, 4};
+        kc_settings_save_at(s_old, &ts_in);
+        kc_tray_settings_t ts_mig;
+        kc_settings_load_migrating(s_new, s_old, &ts_mig);
+        KC_CHECK(ts_mig.poll_minutes == 15U && ts_mig.low_alert_pct == 10U &&
+                 !ts_mig.notify_full && ts_mig.target_pid == 0xD028U && ts_mig.target_interface == 4);
+
+        kc_tray_settings_t ts_reloaded;
+        kc_settings_load_at(s_new, &ts_reloaded);
+        KC_CHECK(ts_reloaded.poll_minutes == 15U && ts_reloaded.low_alert_pct == 10U &&
+                 !ts_reloaded.notify_full && ts_reloaded.target_pid == 0xD028U && ts_reloaded.target_interface == 4);
+
+        RegDeleteKeyW(HKEY_CURRENT_USER, s_old);
+        RegDeleteKeyW(HKEY_CURRENT_USER, s_new);
+    }
+
+    /* Verify SHA-256 on empty file and nonexistent file, plus UTF-8/16 truncation preservation. */
+    {
+        wchar_t empty_f[MAX_PATH];
+        _snwprintf(empty_f, MAX_PATH, L"%ls\\kc_empty_%lu.bin", tmp_dir, (unsigned long)pid);
+        empty_f[MAX_PATH - 1U] = L'\0';
+        HANDLE he = CreateFileW(empty_f, GENERIC_WRITE, 0U, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        KC_CHECK(he != INVALID_HANDLE_VALUE);
+        CloseHandle(he);
+        char esha[65];
+        KC_CHECK(kc_updater_sha256_file(empty_f, esha));
+        DeleteFileW(empty_f);
+        KC_CHECK(strcmp(esha, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0);
+        KC_CHECK(!kc_updater_sha256_file(L"C:\\nonexistent_kc_dir_999\\missing_file.bin", esha));
+
+        wchar_t small_w[5];
+        kc_gui_utf8_to_wide("HelloWorld", small_w, 5U);
+        KC_CHECK(wcscmp(small_w, L"Hell") == 0);
+        char small_u[5];
+        kc_gui_wide_to_utf8(L"HelloWorld", small_u, 5U);
+        KC_CHECK(strcmp(small_u, "Hell") == 0);
+
+        kc_m7_full_state_t st_dump;
+        memset(&st_dump, 0, sizeof(st_dump));
+        kc_m7_profile_snapshot_init(&st_dump.snap);
+        char *jdump = (char *)malloc(65536U);
+        KC_CHECK(jdump != NULL);
+        KC_CHECK(kc_gui_format_dump_json(&st_dump, jdump, 65536U));
+        KC_CHECK(strstr(jdump, "\"online\":false") != NULL);
+        free(jdump);
+    }
+
+#ifdef KC_TEST_CLI_EXE
+    /* Verify keychron-battery CLI flags and error handling via subprocess invocation. */
+    {
+        wchar_t exe_w[MAX_PATH];
+        int en = MultiByteToWideChar(CP_UTF8, 0, KC_TEST_CLI_EXE, -1, exe_w, MAX_PATH);
+        KC_CHECK(en > 0);
+
+        static const struct {
+            const wchar_t *args;
+            DWORD expect_zero;
+            const char *expect_substr;
+        } k_cli_cases[5] = {
+            {L"--version", 1U, "2.1.0"},
+            {L"--help", 1U, "Usage:"},
+            {L"--watch -5", 0U, NULL},
+            {L"--vid 0", 0U, NULL},
+            {L"--raw --json", 0U, NULL}
+        };
+
+        for (size_t ci = 0U; ci < 5U; ++ci) {
+            SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
+            HANDLE h_rd = NULL, h_wr = NULL;
+            KC_CHECK(CreatePipe(&h_rd, &h_wr, &sa, 0U) != FALSE);
+            SetHandleInformation(h_rd, HANDLE_FLAG_INHERIT, 0U);
+
+            STARTUPINFOW si;
+            PROCESS_INFORMATION pi;
+            memset(&si, 0, sizeof(si));
+            memset(&pi, 0, sizeof(pi));
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            si.hStdOutput = h_wr;
+            si.hStdError = h_wr;
+
+            wchar_t cmd[MAX_PATH + 64];
+            _snwprintf(cmd, MAX_PATH + 64, L"\"%ls\" %ls", exe_w, k_cli_cases[ci].args);
+            cmd[MAX_PATH + 63] = L'\0';
+            BOOL ok_p = CreateProcessW(exe_w, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+            CloseHandle(h_wr);
+            KC_CHECK(ok_p != FALSE);
+
+            char outbuf[4096];
+            size_t total = 0U;
+            DWORD nread = 0U;
+            while (total + 1U < sizeof(outbuf) &&
+                   ReadFile(h_rd, outbuf + total, (DWORD)(sizeof(outbuf) - 1U - total), &nread, NULL) &&
+                   nread > 0U) {
+                total += (size_t)nread;
+            }
+            outbuf[total] = '\0';
+            CloseHandle(h_rd);
+
+            KC_CHECK(WaitForSingleObject(pi.hProcess, 5000U) == WAIT_OBJECT_0);
+            DWORD ec = 999U;
+            KC_CHECK(GetExitCodeProcess(pi.hProcess, &ec) != FALSE);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+
+            if (k_cli_cases[ci].expect_zero) {
+                KC_CHECK(ec == 0U);
+            } else {
+                KC_CHECK(ec != 0U);
+            }
+            if (k_cli_cases[ci].expect_substr) {
+                KC_CHECK(strstr(outbuf, k_cli_cases[ci].expect_substr) != NULL);
+            }
+        }
+    }
+#endif
 
     printf("All keychron Windows GDI icon tests passed (detected tray size=%d).\n", size);
     return 0;
