@@ -1,4 +1,5 @@
 #include "hid_win.h"
+#include "m7_hid_win.h"
 #include "protocol.h"
 #include "version.h"
 
@@ -32,6 +33,7 @@ static void print_usage(void) {
             L"Options:\n"
             L"  --list             List Keychron HID interfaces and exit\n"
             L"  --watch [seconds]  Poll continuously (1-3600s, default: 5) until Ctrl+C\n"
+            L"  --profile <1-5>    Switch active onboard profile (1-5)\n"
             L"  --vid <hex|dec>    Vendor ID (default: 0x3434)\n"
             L"  --pid <hex|dec>    Product ID (auto-detects vendor interface if omitted)\n"
             L"  --interface <n>    USB interface number (auto-detects if omitted)\n"
@@ -110,45 +112,15 @@ static void list_interfaces(uint16_t vid, bool json_mode) {
     free(list);
 }
 
-static int kc_cli_run_once(kc_hid_session_t *session,
-                           uint16_t vid,
-                           uint16_t pid,
-                           int interface_num,
-                           int timeout_ms,
-                           HANDLE cancel_event,
-                           bool debug,
-                           bool raw_mode,
-                           bool json_mode,
-                           bool watch_mode) {
-    uint8_t pct = 0;
-    bool charging = false;
-    kc_hid_status_t st = kc_hid_query_battery(
-        session, vid, pid, interface_num, watch_mode ? 2U : 3U, (uint32_t)timeout_ms,
-        cancel_event, debug, stderr, &pct, &charging);
-    if (st == KC_HID_CANCELLED) {
-        return -1;
-    }
-    if (st != KC_HID_OK) {
-        if (json_mode) {
-            char err_utf8[128];
-            char err_esc[256];
-            wide_to_utf8(kc_hid_status_text_w(st), err_utf8, sizeof(err_utf8));
-            kc_json_escape(err_utf8, err_esc, sizeof(err_esc));
-            printf("{\"ok\":false,\"error\":\"%s\"}\n", err_esc);
-            fflush(stdout);
-        } else if (watch_mode) {
-            SYSTEMTIME lt;
-            GetLocalTime(&lt);
-            fwprintf(stderr, L"[%02u:%02u:%02u] Error: %ls\n",
-                     (unsigned)lt.wHour, (unsigned)lt.wMinute, (unsigned)lt.wSecond,
-                     kc_hid_status_text_w(st));
-            fflush(stderr);
-        } else {
-            fwprintf(stderr, L"Error: %ls\n", kc_hid_status_text_w(st));
-        }
-        return 1;
-    }
-
+static void kc_cli_print_reading(const kc_hid_session_t *session,
+                                 uint16_t vid,
+                                 uint16_t pid,
+                                 int interface_num,
+                                 uint8_t pct,
+                                 bool charging,
+                                 bool raw_mode,
+                                 bool json_mode,
+                                 bool watch_mode) {
     if (json_mode) {
         char prod_utf8[512] = "";
         char prod_esc[1024] = "";
@@ -169,9 +141,17 @@ static int kc_cli_run_once(kc_hid_session_t *session,
         if (link_a[0] != '\0') {
             snprintf(link_field, sizeof(link_field), ",\"link\":\"%s\"", link_a);
         }
+        char telem_field[96] = "";
+        if (session->telemetry.valid) {
+            snprintf(telem_field, sizeof(telem_field),
+                     ",\"profile\":%u,\"dpi\":%u,\"polling_hz\":%u",
+                     (unsigned)session->telemetry.profile_current + 1U,
+                     (unsigned)session->telemetry.dpi_value,
+                     (unsigned)session->telemetry.polling_hz);
+        }
         printf("{\"ok\":true,\"vid\":\"0x%04x\",\"pid\":\"0x%04x\",\"interface\":%d,"
-               "\"product\":\"%s\"%s%s,\"battery\":%u,\"charging\":%s}\n",
-               out_vid, out_pid, out_iface, prod_esc, paired_field, link_field,
+               "\"product\":\"%s\"%s%s%s,\"battery\":%u,\"charging\":%s}\n",
+               out_vid, out_pid, out_iface, prod_esc, paired_field, link_field, telem_field,
                (unsigned)pct, charging ? "true" : "false");
         fflush(stdout);
     } else if (raw_mode) {
@@ -199,13 +179,63 @@ static int kc_cli_run_once(kc_hid_session_t *session,
             wprintf(L"Battery: %u%%%ls\n", (unsigned)pct, suffix);
         }
     }
+}
+
+static void kc_cli_print_status_error(kc_hid_status_t st, bool json_mode, bool watch_mode) {
+    if (json_mode) {
+        char err_utf8[128];
+        char err_esc[256];
+        wide_to_utf8(kc_hid_status_text_w(st), err_utf8, sizeof(err_utf8));
+        kc_json_escape(err_utf8, err_esc, sizeof(err_esc));
+        printf("{\"ok\":false,\"error\":\"%s\"}\n", err_esc);
+        fflush(stdout);
+    } else if (watch_mode) {
+        SYSTEMTIME lt;
+        GetLocalTime(&lt);
+        fwprintf(stderr, L"[%02u:%02u:%02u] Error: %ls\n",
+                 (unsigned)lt.wHour, (unsigned)lt.wMinute, (unsigned)lt.wSecond,
+                 kc_hid_status_text_w(st));
+        fflush(stderr);
+    } else {
+        fwprintf(stderr, L"Error: %ls\n", kc_hid_status_text_w(st));
+    }
+}
+
+static int kc_cli_run_once(kc_hid_session_t *session,
+                           uint16_t vid,
+                           uint16_t pid,
+                           int interface_num,
+                           int timeout_ms,
+                           HANDLE cancel_event,
+                           bool debug,
+                           bool raw_mode,
+                           bool json_mode,
+                           bool watch_mode) {
+    uint8_t pct = 0;
+    bool charging = false;
+    kc_hid_status_t st = kc_hid_query_battery(
+        session, vid, pid, interface_num, watch_mode ? 2U : 3U, (uint32_t)timeout_ms,
+        cancel_event, debug, stderr, &pct, &charging);
+    if (st == KC_HID_CANCELLED) {
+        return -1;
+    }
+    if (st != KC_HID_OK) {
+        kc_cli_print_status_error(st, json_mode, watch_mode);
+        return 1;
+    }
+    kc_cli_print_reading(session, vid, pid, interface_num, pct, charging,
+                         raw_mode, json_mode, watch_mode);
     return 0;
 }
 
 int wmain(int argc, wchar_t **argv) {
+    SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
+    SetDllDirectoryW(L"");
+
     bool do_list = false;
     bool watch_mode = false;
     int watch_sec = 5;
+    int set_profile = -1;
     bool debug = false;
     bool raw_mode = false;
     bool json_mode = false;
@@ -259,6 +289,11 @@ int wmain(int argc, wchar_t **argv) {
                 fwprintf(stderr, L"Invalid --timeout value (expected 100-10000): %ls\n", argv[i]);
                 return 2;
             }
+        } else if (wcscmp(arg, L"--profile") == 0 && i + 1 < argc) {
+            if (!kc_parse_int_range_w(argv[++i], 1, 5, &set_profile)) {
+                fwprintf(stderr, L"Invalid --profile value (expected 1-5): %ls\n", argv[i]);
+                return 2;
+            }
         } else {
             fwprintf(stderr, L"Unknown or incomplete argument: %ls\n", arg);
             print_usage();
@@ -274,6 +309,10 @@ int wmain(int argc, wchar_t **argv) {
         fwprintf(stderr, L"--raw cannot be combined with --json or --list.\n");
         return 2;
     }
+    if (set_profile >= 1 && (do_list || watch_mode)) {
+        fwprintf(stderr, L"--profile cannot be combined with --list or --watch.\n");
+        return 2;
+    }
     if (!do_list && vid == 0U) {
         fwprintf(stderr, L"--vid 0 can only be used with --list.\n");
         return 2;
@@ -286,6 +325,50 @@ int wmain(int argc, wchar_t **argv) {
 
     kc_hid_session_t session;
     kc_hid_session_init(&session);
+
+    if (set_profile >= 1) {
+        uint8_t cur_pct = 0U;
+        bool cur_chg = false;
+        kc_hid_status_t qst = kc_hid_query_battery(
+            &session, vid, pid, interface_num, 2U, (uint32_t)timeout_ms,
+            NULL, debug, stderr, &cur_pct, &cur_chg);
+        if (qst != KC_HID_OK) {
+            kc_cli_print_status_error(qst, json_mode, false);
+            return 1;
+        }
+        uint8_t target_p = (uint8_t)(set_profile - 1);
+        uint8_t prof_cnt = (session.telemetry.valid &&
+                            session.telemetry.profile_count >= 1U &&
+                            session.telemetry.profile_count <= KC_M7_MAX_PROFILES)
+            ? session.telemetry.profile_count : KC_M7_MAX_PROFILES;
+        if (session.telemetry.valid && session.telemetry.profile_current == target_p) {
+            kc_cli_print_reading(&session, vid, pid, interface_num, cur_pct, cur_chg,
+                                 raw_mode, json_mode, false);
+            return 0;
+        }
+        kc_m7_hid_t m7;
+        kc_m7_hid_init(&m7, NULL);
+        kc_m7_hid_set_target(&m7, vid, pid, interface_num);
+        wchar_t err[192] = L"";
+        kc_hid_status_t pst = kc_m7_hid_set_profile(&m7, target_p, prof_cnt, err);
+        kc_m7_hid_close(&m7);
+        if (pst != KC_HID_OK) {
+            if (json_mode) {
+                char err_u8[256], err_esc[512];
+                wide_to_utf8(err[0] ? err : kc_hid_status_text_w(pst), err_u8, sizeof(err_u8));
+                kc_json_escape(err_u8, err_esc, sizeof(err_esc));
+                printf("{\"ok\":false,\"error\":\"%s\"}\n", err_esc);
+            } else {
+                fwprintf(stderr, L"Error: %ls\n", err[0] ? err : kc_hid_status_text_w(pst));
+            }
+            return 1;
+        }
+        Sleep(50U);
+        int rc = kc_cli_run_once(
+            &session, vid, pid, interface_num, timeout_ms, NULL,
+            debug, raw_mode, json_mode, false);
+        return (rc == 0) ? 0 : 1;
+    }
 
     if (!watch_mode) {
         int rc = kc_cli_run_once(

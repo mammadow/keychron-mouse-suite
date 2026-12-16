@@ -1139,6 +1139,211 @@ static void test_v210_core_regressions(void) {
     KC_CHECK(ft_8k.primary_locked && ft_8k.primary_proj_px > 280.0);
 }
 
+static void test_v220_features(void) {
+    /* 1. Telemetry parsing from 0xB4 0x06 status response */
+    {
+        uint8_t pkt[64] = {0};
+        pkt[0] = KEYCHRON_REPORT_ID_RESP;
+        pkt[1] = KEYCHRON_CMD_STATUS;
+        uint8_t *r = pkt + 1;
+        r[1] = 2U; /* profile 3 (0-based 2) */
+        r[2] = (uint8_t)((1U << 4) | 0U); /* wm 0 (USB): poll stage 1 (500 Hz), dpi stage 0 */
+        r[3] = (uint8_t)((3U << 4) | 2U); /* wm 1 (2.4G): poll stage 3 (2000 Hz), dpi stage 2 */
+        r[5] = 0x90U; r[6] = 0x01U; /* stage 0 = 400 DPI */
+        r[9] = 0x40U; r[10] = 0x06U; /* stage 2 = 1600 DPI */
+        r[16] = 5U; /* dpi stages */
+        r[44] = 1U; /* poll stage 1 = 500 Hz */
+        r[46] = 3U; /* poll stage 3 = 2000 Hz */
+        r[49] = 6U; /* poll stages */
+        r[50] = 5U; /* profile count */
+
+        kc_mouse_telemetry_t tm;
+        KC_CHECK(kc_parse_status_telemetry(pkt, sizeof(pkt), 1U, &tm));
+        KC_CHECK(tm.valid);
+        KC_CHECK(tm.profile_current == 2U && tm.profile_count == 5U);
+        KC_CHECK(tm.dpi_stage == 2U && tm.dpi_value == 1600U);
+        KC_CHECK(tm.poll_stage == 3U && tm.polling_hz == 2000U);
+
+        KC_CHECK(kc_parse_status_telemetry(pkt, sizeof(pkt), 0U, &tm));
+        KC_CHECK(tm.valid && tm.dpi_stage == 0U && tm.dpi_value == 400U);
+        KC_CHECK(tm.poll_stage == 1U && tm.polling_hz == 500U);
+
+        /* Reject short packet, wrong report ID, invalid DPI (<50), invalid poll code (>=7) */
+        KC_CHECK(!kc_parse_status_telemetry(pkt, 62U, 1U, &tm) && !tm.valid);
+        pkt[0] = 0xB3U;
+        KC_CHECK(!kc_parse_status_telemetry(pkt, sizeof(pkt), 1U, &tm) && !tm.valid);
+        pkt[0] = KEYCHRON_REPORT_ID_RESP;
+        r[9] = 20U; r[10] = 0U; /* 20 DPI < 50 */
+        KC_CHECK(!kc_parse_status_telemetry(pkt, sizeof(pkt), 1U, &tm) && !tm.valid);
+        r[9] = 0x40U; r[10] = 0x06U;
+        r[46] = 9U; /* >= 7 */
+        KC_CHECK(!kc_parse_status_telemetry(pkt, sizeof(pkt), 1U, &tm) && !tm.valid);
+    }
+
+    /* 2. All 9 verified Keychron PIDs + unknown NULL */
+    {
+        KC_CHECK(strcmp(kc_model_name_for_pid(0xD037U), "Keychron M3 Mini 4K") == 0);
+        KC_CHECK(strcmp(kc_model_name_for_pid(0xD03CU), "Keychron M3 4K") == 0);
+        KC_CHECK(strcmp(kc_model_name_for_pid(0xD040U), "Keychron M4 4K") == 0);
+        KC_CHECK(strcmp(kc_model_name_for_pid(0xD041U), "Keychron M3 Mini 4K Metal") == 0);
+        KC_CHECK(strcmp(kc_model_name_for_pid(0xD045U), "Keychron M2 4K") == 0);
+        KC_CHECK(strcmp(kc_model_name_for_pid(0xD046U), "Keychron M6 4K") == 0);
+        KC_CHECK(strcmp(kc_model_name_for_pid(0xD048U), "Keychron M5") == 0);
+        KC_CHECK(strcmp(kc_model_name_for_pid(0xD049U), "Keychron M6 8K") == 0);
+        KC_CHECK(strcmp(kc_model_name_for_pid(0xD056U), "Keychron M7 8K") == 0);
+        KC_CHECK(kc_model_name_for_pid(0xFFFFU) == NULL);
+    }
+
+    /* 3. Sensor angle packet builder, clamping & lod_level_support byte */
+    {
+        uint8_t req[64];
+        KC_CHECK(kc_m7_build_angle_set_req(req, sizeof(req), true, (int8_t)-12, true) == 64U);
+        KC_CHECK(req[0] == KEYCHRON_REPORT_ID_INFO && req[1] == KC_M7_CMD_SENSOR);
+        KC_CHECK(req[10] == 2U); /* r[9] = 2 */
+        KC_CHECK(req[11] == (uint8_t)(int8_t)-12); /* r[10] = 0xF4 */
+        KC_CHECK(req[12] == 255U); /* r[11] = 255 when lod_level_support */
+
+        KC_CHECK(kc_m7_build_angle_set_req(req, sizeof(req), false, (int8_t)-99, false) == 64U);
+        KC_CHECK(req[10] == 0U);
+        KC_CHECK(req[11] == (uint8_t)(int8_t)-30);
+        KC_CHECK(req[12] == 0U);
+
+        KC_CHECK(kc_m7_build_angle_set_req(req, sizeof(req), true, (int8_t)99, false) == 64U);
+        KC_CHECK(req[11] == (uint8_t)(int8_t)30);
+    }
+
+    /* 4. Sustain-scroll bindings, scroll_sustain_support, & sensor_angle JSON */
+    {
+        kc_m7_device_info_t info;
+        memset(&info, 0, sizeof(info));
+        info.version = 6U;
+        info.feature_flags[1] = 0x80U | (1U << 2); /* scroll_sustain_support + angle_support */
+        kc_m7_features_t feat;
+        kc_m7_resolve_features(&info, NULL, &feat);
+        KC_CHECK(feat.scroll_sustain_support && feat.angle_support);
+
+        char btxt[64];
+        kc_m7_key_binding_t kb;
+        memset(&kb, 0, sizeof(kb));
+        kb.button_index = 1U;
+        kb.fun_type = KC_M7_FUN_MOUSE;
+        kb.mouse_code = KC_M7_MOUSE_SCROLL_LEFT_SUSTAIN;
+        kc_m7_format_binding(&kb, btxt, sizeof(btxt));
+        KC_CHECK(strcmp(btxt, "Scroll Left (Hold)") == 0);
+        kb.mouse_code = KC_M7_MOUSE_SCROLL_RIGHT_SUSTAIN;
+        kc_m7_format_binding(&kb, btxt, sizeof(btxt));
+        KC_CHECK(strcmp(btxt, "Scroll Right (Hold)") == 0);
+
+        kc_m7_profile_snapshot_t snap, snap2;
+        kc_m7_profile_snapshot_init(&snap);
+        snap.base.sensor.angle = (int8_t)-7;
+        char pjson[16384];
+        size_t plen = 0U;
+        KC_CHECK(kc_m7_profile_to_json(&snap, pjson, sizeof(pjson), &plen));
+        KC_CHECK(strstr(pjson, "\"sensor_angle\":-7") != NULL);
+        KC_CHECK(kc_m7_profile_from_json(pjson, plen, &snap2));
+        KC_CHECK(snap2.base.sensor.angle == (int8_t)-7);
+
+        const char *neg_clamp = "{\"format\":\"keychron-m7-8k-profile\",\"sensor_angle\":-99}";
+        KC_CHECK(kc_m7_profile_from_json(neg_clamp, strlen(neg_clamp), &snap2));
+        KC_CHECK(snap2.base.sensor.angle == (int8_t)-30);
+        const char *pos_clamp = "{\"format\":\"keychron-m7-8k-profile\",\"sensor_angle\":99}";
+        KC_CHECK(kc_m7_profile_from_json(pos_clamp, strlen(pos_clamp), &snap2));
+        KC_CHECK(snap2.base.sensor.angle == (int8_t)30);
+    }
+
+    /* 5. Assist (Auto-Switch) normalization, ignore-list, matching & library JSON */
+    {
+        char norm[KC_M7_APP_EXE_CAP];
+        kc_m7_assist_normalize_exe("  C:\\Games\\CS2\\CS2.EXE  ", norm, sizeof(norm));
+        KC_CHECK(strcmp(norm, "cs2.exe") == 0);
+        kc_m7_assist_normalize_exe("/opt/bin/Valorant-Win64.Exe\r\n", norm, sizeof(norm));
+        KC_CHECK(strcmp(norm, "valorant-win64.exe") == 0);
+
+        KC_CHECK(kc_m7_assist_is_ignored_exe("keychron-mouse-gui.exe"));
+        KC_CHECK(kc_m7_assist_is_ignored_exe("SearchHost.exe"));
+        KC_CHECK(!kc_m7_assist_is_ignored_exe("cs2.exe"));
+
+        kc_m7_assist_config_t ast;
+        memset(&ast, 0, sizeof(ast));
+        ast.enabled = false;
+        ast.default_profile = 0U;
+        ast.restore_default = true;
+        ast.rule_count = 2U;
+        snprintf(ast.rules[0].exe_name, sizeof(ast.rules[0].exe_name), "cs2.exe");
+        ast.rules[0].profile_index = 2U;
+        ast.rules[0].enabled = true;
+        snprintf(ast.rules[1].exe_name, sizeof(ast.rules[1].exe_name), "blender.exe");
+        ast.rules[1].profile_index = 3U;
+        ast.rules[1].enabled = false;
+
+        uint8_t target = 99U;
+        KC_CHECK(!kc_m7_assist_match_exe(&ast, "cs2.exe", &target)); /* disabled master */
+        ast.enabled = true;
+        KC_CHECK(kc_m7_assist_match_exe(&ast, "CS2.EXE", &target) && target == 2U);
+        KC_CHECK(kc_m7_assist_match_exe(&ast, "blender.exe", &target) && target == 0U); /* paused -> default */
+        KC_CHECK(kc_m7_assist_match_exe(&ast, "notepad.exe", &target) && target == 0U);
+        ast.restore_default = false;
+        KC_CHECK(!kc_m7_assist_match_exe(&ast, "notepad.exe", &target));
+        KC_CHECK(kc_m7_assist_match_exe(&ast, "cs2.exe", &target) && target == 2U);
+
+        kc_m7_macro_library_t *lib = (kc_m7_macro_library_t *)calloc(1U, sizeof(kc_m7_macro_library_t));
+        kc_m7_macro_library_t *lib2 = (kc_m7_macro_library_t *)calloc(1U, sizeof(kc_m7_macro_library_t));
+        KC_CHECK(lib != NULL && lib2 != NULL);
+        kc_m7_macro_library_init(lib);
+        ast.restore_default = true;
+        lib->assist = ast;
+        char *ljson = (char *)malloc(65536U);
+        KC_CHECK(ljson != NULL);
+        size_t llen = 0U;
+        KC_CHECK(kc_m7_library_to_json(lib, ljson, 65536U, &llen));
+        KC_CHECK(strstr(ljson, "\"assist\"") != NULL);
+        KC_CHECK(kc_m7_library_from_json(ljson, llen, lib2));
+        KC_CHECK(lib2->assist.enabled && lib2->assist.restore_default && lib2->assist.rule_count == 2U);
+        KC_CHECK(strcmp(lib2->assist.rules[0].exe_name, "cs2.exe") == 0 &&
+                 lib2->assist.rules[0].profile_index == 2U && lib2->assist.rules[0].enabled);
+        KC_CHECK(strcmp(lib2->assist.rules[1].exe_name, "blender.exe") == 0 &&
+                 lib2->assist.rules[1].profile_index == 3U && !lib2->assist.rules[1].enabled);
+
+        const char *old_lib = "{\"format\":\"keychron-m7-8k-library\",\"left_click_lock\":1,\"profile_names\":[\"Main\"],\"macros\":[]}";
+        KC_CHECK(kc_m7_library_from_json(old_lib, strlen(old_lib), lib2));
+        KC_CHECK(lib2->left_click_lock && !lib2->assist.enabled && lib2->assist.rule_count == 0U);
+        free(ljson);
+        free(lib);
+        free(lib2);
+    }
+
+    /* 6. 8,000 Hz Live Polling & Switch Bounce meter */
+    {
+        kc_hz_meter_t hm;
+        kc_hz_meter_init(&hm, 0.0);
+        double t = 0.0;
+        for (int tick = 1; tick <= 4; ++tick) {
+            for (int i = 0; i < 400; ++i) {
+                t += 0.125; /* 8000 Hz spacing for 50 ms = 400 events */
+                kc_hz_meter_record_move(&hm, t);
+            }
+            kc_hz_meter_tick(&hm, t);
+        }
+        KC_CHECK(hm.total_moves == 1600ULL);
+        KC_CHECK(hm.current_hz > 7900.0 && hm.current_hz < 8100.0);
+        KC_CHECK(hm.peak_hz > 7900.0 && hm.peak_hz < 8100.0);
+        KC_CHECK(kc_hz_meter_jitter_ms(&hm) < 0.01);
+
+        /* Gap >= 20 ms must be excluded from dt/jitter stats */
+        kc_hz_meter_record_move(&hm, t + 45.0);
+        KC_CHECK(hm.max_dt_ms < 1.0);
+
+        /* Switch bounce detector (< 30 ms flagged, >= 30 ms clean) */
+        kc_hz_meter_record_click(&hm, 0U, 100.0);
+        kc_hz_meter_record_click(&hm, 0U, 180.0); /* 80 ms clean */
+        KC_CHECK(hm.click_count[0] == 2U && hm.bounce_count[0] == 0U);
+        kc_hz_meter_record_click(&hm, 0U, 192.0); /* 12 ms bounce */
+        KC_CHECK(hm.click_count[0] == 3U && hm.bounce_count[0] == 1U);
+        KC_CHECK(fabs(hm.min_click_dt_ms[0] - 12.0) < 0.01);
+    }
+}
+
 int main(void) {
     test_build_and_parse_report();
     test_recv_state_and_model_lookup();
@@ -1156,6 +1361,7 @@ int main(void) {
     test_m7_macro_chunking_and_json_roundtrip();
     test_aim_calib_and_rawaccel();
     test_v210_core_regressions();
+    test_v220_features();
     printf("All keychron core tests passed.\n");
     return 0;
 }

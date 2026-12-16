@@ -1,0 +1,571 @@
+#include "gui_state.h"
+
+#include <commdlg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static HWND kc_t6(const kc_gui_app_t *app, int id) {
+    return GetDlgItem(app->tab_pages[5], id);
+}
+
+static HWND kc_mk6(HWND p, HINSTANCE hi, HFONT f, const wchar_t *cls, const wchar_t *txt,
+                   DWORD style, DWORD ex, int id) {
+    HWND h = CreateWindowExW(ex, cls, txt, WS_CHILD | WS_VISIBLE | style,
+                             0, 0, 10, 10, p, (HMENU)(UINT_PTR)id, hi, NULL);
+    if (h && f) SendMessageW(h, WM_SETFONT, (WPARAM)f, TRUE);
+    return h;
+}
+
+static void kc_t6_fill_profile_combo(const kc_gui_app_t *app, HWND cb, uint8_t sel_idx) {
+    if (!cb) return;
+    SendMessageW(cb, CB_RESETCONTENT, 0, 0);
+    for (uint8_t i = 0U; i < KC_M7_MAX_PROFILES; ++i) {
+        wchar_t pn_w[KC_M7_PROFILE_NAME_CAP] = L"";
+        kc_gui_utf8_to_wide(app->library.profile_names[i], pn_w, KC_M7_PROFILE_NAME_CAP);
+        wchar_t lbl[64];
+        if (pn_w[0] != L'\0') {
+            _snwprintf(lbl, 64, L"P%u \x2014 %ls", (unsigned)i + 1U, pn_w);
+        } else {
+            _snwprintf(lbl, 64, L"P%u \x2014 Profile %u", (unsigned)i + 1U, (unsigned)i + 1U);
+        }
+        lbl[63] = L'\0';
+        int row = (int)SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)lbl);
+        if (row >= 0) {
+            SendMessageW(cb, CB_SETITEMDATA, (WPARAM)row, (LPARAM)i);
+        }
+    }
+    int cur = (sel_idx < KC_M7_MAX_PROFILES) ? (int)sel_idx : 0;
+    SendMessageW(cb, CB_SETCURSEL, (WPARAM)cur, 0);
+}
+
+static void kc_t6_populate_rules(kc_gui_app_t *app, int select_row) {
+    HWND lv = kc_t6(app, IDC_AST_LIST);
+    if (!lv) return;
+    ListView_DeleteAllItems(lv);
+
+    uint8_t n = (app->library.assist.rule_count <= KC_M7_MAX_APP_RULES)
+        ? app->library.assist.rule_count : KC_M7_MAX_APP_RULES;
+    for (uint8_t i = 0U; i < n; ++i) {
+        const kc_m7_app_rule_t *r = &app->library.assist.rules[i];
+        wchar_t exe_w[KC_M7_APP_EXE_CAP];
+        kc_gui_utf8_to_wide(r->exe_name, exe_w, KC_M7_APP_EXE_CAP);
+
+        uint8_t p = (r->profile_index < KC_M7_MAX_PROFILES) ? r->profile_index : 0U;
+        wchar_t pn_w[KC_M7_PROFILE_NAME_CAP];
+        kc_gui_utf8_to_wide(app->library.profile_names[p], pn_w, KC_M7_PROFILE_NAME_CAP);
+        wchar_t prof_w[64];
+        _snwprintf(prof_w, 64, L"P%u (%ls)", (unsigned)p + 1U, pn_w[0] ? pn_w : L"Profile");
+        prof_w[63] = L'\0';
+
+        LVITEMW item;
+        memset(&item, 0, sizeof(item));
+        item.mask = LVIF_TEXT;
+        item.iItem = (int)i;
+        item.pszText = exe_w;
+        ListView_InsertItem(lv, &item);
+        ListView_SetItemText(lv, (int)i, 1, prof_w);
+        ListView_SetItemText(lv, (int)i, 2, (LPWSTR)(r->enabled ? L"Active" : L"Paused"));
+    }
+
+    if (select_row >= 0 && select_row < (int)n) {
+        ListView_SetItemState(lv, select_row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(lv, select_row, FALSE);
+    }
+}
+
+typedef struct kc_enum_apps_ctx {
+    char names[64][KC_M7_APP_EXE_CAP];
+    size_t count;
+} kc_enum_apps_ctx_t;
+
+static BOOL CALLBACK kc_enum_windows_app_cb(HWND hwnd, LPARAM lparam) {
+    kc_enum_apps_ctx_t *ctx = (kc_enum_apps_ctx_t *)lparam;
+    if (!ctx || ctx->count >= 64U) {
+        return FALSE;
+    }
+    if (!IsWindowVisible(hwnd) || GetWindowTextLengthW(hwnd) <= 0) {
+        return TRUE;
+    }
+    DWORD pid = 0U;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0U || pid == GetCurrentProcessId()) {
+        return TRUE;
+    }
+    HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hp) {
+        return TRUE;
+    }
+    wchar_t full[MAX_PATH];
+    DWORD flen = MAX_PATH;
+    bool got = QueryFullProcessImageNameW(hp, 0U, full, &flen) != FALSE;
+    CloseHandle(hp);
+    if (!got || flen == 0U) {
+        return TRUE;
+    }
+    full[MAX_PATH - 1U] = L'\0';
+    char u8[MAX_PATH];
+    kc_gui_wide_to_utf8(full, u8, sizeof(u8));
+    char norm[KC_M7_APP_EXE_CAP];
+    kc_m7_assist_normalize_exe(u8, norm, sizeof(norm));
+    if (norm[0] == '\0' || kc_m7_assist_is_ignored_exe(norm)) {
+        return TRUE;
+    }
+    for (size_t i = 0U; i < ctx->count; ++i) {
+        if (_stricmp(ctx->names[i], norm) == 0) {
+            return TRUE;
+        }
+    }
+    snprintf(ctx->names[ctx->count], KC_M7_APP_EXE_CAP, "%s", norm);
+    ctx->count++;
+    return TRUE;
+}
+
+static int kc_cmp_str_ci(const void *a, const void *b) {
+    return _stricmp((const char *)a, (const char *)b);
+}
+
+void kc_gui_assist_refresh_running_apps(kc_gui_app_t *app) {
+    HWND cb = kc_t6(app, IDC_AST_RUNNING_CB);
+    if (!cb) return;
+    SendMessageW(cb, CB_RESETCONTENT, 0, 0);
+    SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"(Pick running window...)");
+
+    kc_enum_apps_ctx_t *ctx = (kc_enum_apps_ctx_t *)calloc(1U, sizeof(kc_enum_apps_ctx_t));
+    if (ctx) {
+        EnumWindows(kc_enum_windows_app_cb, (LPARAM)ctx);
+        if (ctx->count > 1U) {
+            qsort(ctx->names, ctx->count, KC_M7_APP_EXE_CAP, kc_cmp_str_ci);
+        }
+        for (size_t i = 0U; i < ctx->count; ++i) {
+            wchar_t w[KC_M7_APP_EXE_CAP];
+            kc_gui_utf8_to_wide(ctx->names[i], w, KC_M7_APP_EXE_CAP);
+            SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)w);
+        }
+        free(ctx);
+    }
+    SendMessageW(cb, CB_SETCURSEL, 0, 0);
+}
+
+static void kc_t6_start_tray_exe(kc_gui_app_t *app) {
+    wchar_t exe_dir[MAX_PATH];
+    DWORD len = GetModuleFileNameW(NULL, exe_dir, MAX_PATH);
+    if (len == 0U || len >= MAX_PATH) return;
+    wchar_t *sl = wcsrchr(exe_dir, L'\\');
+    if (!sl) return;
+    *sl = L'\0';
+
+    wchar_t tray_exe[MAX_PATH];
+    _snwprintf(tray_exe, MAX_PATH, L"%ls\\keychron-battery-tray.exe", exe_dir);
+    tray_exe[MAX_PATH - 1U] = L'\0';
+    DWORD attrs = GetFileAttributesW(tray_exe);
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+        MessageBoxW(app->hwnd,
+                    L"Could not find keychron-battery-tray.exe next to keychron-mouse-gui.exe.",
+                    L"Background Tray Missing", MB_OK | MB_ICONWARNING);
+        return;
+    }
+
+    wchar_t cmd[MAX_PATH + 4];
+    _snwprintf(cmd, MAX_PATH + 4, L"\"%ls\"", tray_exe);
+    cmd[MAX_PATH + 3U] = L'\0';
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+    if (CreateProcessW(tray_exe, cmd, NULL, NULL, FALSE, 0U, NULL, exe_dir, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        for (int w = 0; w < 12; ++w) {
+            if (FindWindowW(KC_TRAY_WND_CLASS, NULL)) break;
+            Sleep(50U);
+        }
+        kc_gui_assist_sync(app);
+        kc_gui_set_status(app, L"Started background Keychron tray monitor.");
+    } else {
+        MessageBoxW(app->hwnd, L"Failed to launch keychron-battery-tray.exe.",
+                    L"Start Tray Failed", MB_OK | MB_ICONERROR);
+    }
+}
+
+bool kc_gui_assist_create_page(kc_gui_app_t *app) {
+    HWND p5 = app->tab_pages[5];
+    HINSTANCE hi = app->hinst;
+    HFONT fui = app->font_ui;
+    HFONT fb = app->font_bold;
+
+    /* Card 1: Global Auto-Switch Settings & Background Tray Status */
+    HWND chk_en = kc_mk6(p5, hi, fb, L"BUTTON", L"Enable App-Specific Profile Auto-Switching (Assist)",
+                         BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_AST_ENABLE);
+    kc_theme_attach_toggle(chk_en, app);
+
+    kc_mk6(p5, hi, fui, L"STATIC", L"Default / Fallback Profile:", 0, 0, IDC_AST_DEF_LBL);
+    HWND cb_def = kc_mk6(p5, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_AST_DEF_PROF);
+    kc_theme_attach_combo(cb_def, app);
+
+    HWND chk_rst = kc_mk6(p5, hi, fui, L"BUTTON",
+                          L"Restore default profile when leaving matched apps",
+                          BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_AST_RESTORE);
+    kc_theme_attach_toggle(chk_rst, app);
+
+    kc_mk6(p5, hi, app->font_small, L"STATIC", L"Background tray: Checking...", 0, 0, IDC_AST_TRAY_LBL);
+    kc_theme_attach_button(kc_mk6(p5, hi, fui, L"BUTTON", L"Start Tray", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_START_TRAY),
+                           app, KC_BTN_SECONDARY);
+
+    /* Card 2: Application Rules ListView & Editor */
+    HWND lv = kc_mk6(p5, hi, fui, WC_LISTVIEWW, L"",
+                     LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
+                     0, IDC_AST_LIST);
+    kc_theme_style_listview(lv, app);
+    LVCOLUMNW col;
+    memset(&col, 0, sizeof(col));
+    col.mask = LVCF_TEXT | LVCF_WIDTH;
+    col.pszText = L"Application (.exe)"; col.cx = kc_scale(app, 320); ListView_InsertColumn(lv, 0, &col);
+    col.pszText = L"Target Profile";     col.cx = kc_scale(app, 280); ListView_InsertColumn(lv, 1, &col);
+    col.pszText = L"Status";             col.cx = kc_scale(app, 120); ListView_InsertColumn(lv, 2, &col);
+
+    kc_mk6(p5, hi, fui, L"STATIC", L"Executable (.exe):", 0, 0, IDC_AST_EXE_LBL);
+    HWND ed_exe = kc_mk6(p5, hi, fui, L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 0, IDC_AST_EXE_ED);
+    SendMessageW(ed_exe, EM_SETLIMITTEXT, (WPARAM)(KC_M7_APP_EXE_CAP - 1U), 0);
+    kc_theme_attach_edit(ed_exe, app);
+    kc_theme_attach_button(kc_mk6(p5, hi, fui, L"BUTTON", L"Browse...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_BROWSE),
+                           app, KC_BTN_SECONDARY);
+
+    kc_mk6(p5, hi, fui, L"STATIC", L"Running App:", 0, 0, IDC_AST_RUN_LBL);
+    HWND cb_run = kc_mk6(p5, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_AST_RUNNING_CB);
+    kc_theme_attach_combo(cb_run, app);
+    kc_theme_attach_button(kc_mk6(p5, hi, fui, L"BUTTON", L"Refresh", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_REF_APPS),
+                           app, KC_BTN_SUBTLE);
+
+    kc_mk6(p5, hi, fui, L"STATIC", L"Target Profile:", 0, 0, IDC_AST_PROF_LBL);
+    HWND cb_rp = kc_mk6(p5, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_AST_RULE_PROF);
+    kc_theme_attach_combo(cb_rp, app);
+
+    kc_theme_attach_button(kc_mk6(p5, hi, fb, L"BUTTON", L"Add / Update Rule", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_ADD),
+                           app, KC_BTN_PRIMARY);
+    kc_theme_attach_button(kc_mk6(p5, hi, fui, L"BUTTON", L"Toggle Pause", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_TOGGLE),
+                           app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk6(p5, hi, fui, L"BUTTON", L"Remove Rule", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_REMOVE),
+                           app, KC_BTN_DANGER);
+
+    kc_gui_assist_refresh_running_apps(app);
+    return true;
+}
+
+void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
+    int w = rc->right - rc->left;
+    int h = rc->bottom - rc->top;
+    int m = kc_scale(app, 14);
+    int cgap = kc_scale(app, 12);
+    int inner_w = w - 2 * m;
+    if (inner_w < 300) inner_w = 300;
+    int avail_h = h - 2 * m - cgap;
+    if (avail_h < 340) avail_h = 340;
+
+    int c1_h = kc_scale(app, 150);
+    int c2_h = avail_h - c1_h;
+    if (c2_h < kc_scale(app, 220)) c2_h = kc_scale(app, 220);
+    int c2_y = m + c1_h + cgap;
+
+    app->page_card_count[5] = 2;
+    app->page_cards[5][0].rc = (RECT){m, m, m + inner_w, m + c1_h};
+    wcsncpy(app->page_cards[5][0].title, L"App-Specific Profile Auto-Switching (Keychron Assist)", 95);
+    wcsncpy(app->page_cards[5][0].subtitle, L"0% Idle CPU via Tray", 63);
+
+    app->page_cards[5][1].rc = (RECT){m, c2_y, m + inner_w, c2_y + c2_h};
+    wcsncpy(app->page_cards[5][1].title, L"Application Rules", 95);
+    _snwprintf(app->page_cards[5][1].subtitle, 64, L"%u / %u Rules",
+               (unsigned)app->library.assist.rule_count, (unsigned)KC_M7_MAX_APP_RULES);
+    app->page_cards[5][1].subtitle[63] = L'\0';
+
+    /* Card 1 interior */
+    int x = m + kc_scale(app, 18);
+    int cw = inner_w - kc_scale(app, 36);
+    int y = m + kc_scale(app, 50);
+
+    MoveWindow(kc_t6(app, IDC_AST_ENABLE), x, y, kc_scale(app, 420), kc_scale(app, 24), TRUE);
+    int st_btn_w = kc_scale(app, 96);
+    MoveWindow(kc_t6(app, IDC_AST_START_TRAY), x + cw - st_btn_w, y - kc_scale(app, 2), st_btn_w, kc_scale(app, 28), TRUE);
+
+    y += kc_scale(app, 30);
+    MoveWindow(kc_t6(app, IDC_AST_DEF_LBL), x, y + kc_scale(app, 4), kc_scale(app, 186), kc_scale(app, 20), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_DEF_PROF), x + kc_scale(app, 190), y, kc_scale(app, 210), kc_scale(app, 180), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_RESTORE), x + kc_scale(app, 418), y + kc_scale(app, 2),
+               cw - kc_scale(app, 418), kc_scale(app, 24), TRUE);
+
+    y += kc_scale(app, 32);
+    MoveWindow(kc_t6(app, IDC_AST_TRAY_LBL), x, y, cw, kc_scale(app, 20), TRUE);
+
+    /* Card 2 interior */
+    int ey = c2_y + c2_h - kc_scale(app, 80);
+    int lv_y = c2_y + kc_scale(app, 50);
+    int lv_h = ey - lv_y - kc_scale(app, 12);
+    if (lv_h < kc_scale(app, 90)) lv_h = kc_scale(app, 90);
+
+    HWND lv = kc_t6(app, IDC_AST_LIST);
+    MoveWindow(lv, x, lv_y, cw, lv_h, TRUE);
+    int col_w0 = (cw * 44) / 100;
+    int col_w1 = (cw * 36) / 100;
+    int col_w2 = cw - col_w0 - col_w1 - kc_scale(app, 22);
+    if (col_w2 < kc_scale(app, 70)) col_w2 = kc_scale(app, 70);
+    ListView_SetColumnWidth(lv, 0, col_w0);
+    ListView_SetColumnWidth(lv, 1, col_w1);
+    ListView_SetColumnWidth(lv, 2, col_w2);
+
+    /* Editor Row 1: Executable + Browse + Running App + Refresh */
+    MoveWindow(kc_t6(app, IDC_AST_EXE_LBL), x, ey + kc_scale(app, 4), kc_scale(app, 128), kc_scale(app, 20), TRUE);
+    int br_w = kc_scale(app, 84);
+    int ed_w = kc_scale(app, 210);
+    MoveWindow(kc_t6(app, IDC_AST_EXE_ED), x + kc_scale(app, 132), ey, ed_w, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_BROWSE), x + kc_scale(app, 138) + ed_w, ey, br_w, kc_scale(app, 26), TRUE);
+
+    int rx = x + kc_scale(app, 152) + ed_w + br_w;
+    int ref_w = kc_scale(app, 74);
+    MoveWindow(kc_t6(app, IDC_AST_RUN_LBL), rx, ey + kc_scale(app, 4), kc_scale(app, 94), kc_scale(app, 20), TRUE);
+    int rcb_w = (x + cw) - (rx + kc_scale(app, 96)) - ref_w - kc_scale(app, 6);
+    if (rcb_w < 100) rcb_w = 100;
+    MoveWindow(kc_t6(app, IDC_AST_RUNNING_CB), rx + kc_scale(app, 96), ey, rcb_w, kc_scale(app, 200), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_REF_APPS), x + cw - ref_w, ey, ref_w, kc_scale(app, 26), TRUE);
+
+    /* Editor Row 2: Target Profile + Action Buttons */
+    int ay = ey + kc_scale(app, 36);
+    MoveWindow(kc_t6(app, IDC_AST_PROF_LBL), x, ay + kc_scale(app, 5), kc_scale(app, 100), kc_scale(app, 20), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_RULE_PROF), x + kc_scale(app, 104), ay + kc_scale(app, 1),
+               kc_scale(app, 220), kc_scale(app, 180), TRUE);
+
+    int add_w = kc_scale(app, 146);
+    int tog_w = kc_scale(app, 114);
+    int rem_w = kc_scale(app, 114);
+    int bx = x + kc_scale(app, 340);
+    MoveWindow(kc_t6(app, IDC_AST_ADD), bx, ay, add_w, kc_scale(app, 30), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_TOGGLE), bx + add_w + kc_scale(app, 8), ay, tog_w, kc_scale(app, 30), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_REMOVE), bx + add_w + tog_w + kc_scale(app, 16), ay, rem_w, kc_scale(app, 30), TRUE);
+}
+
+void kc_gui_assist_sync(kc_gui_app_t *app) {
+    bool prev = app->suppressing_sync;
+    app->suppressing_sync = true;
+
+    const kc_m7_assist_config_t *ast = &app->library.assist;
+    SendMessageW(kc_t6(app, IDC_AST_ENABLE), BM_SETCHECK, ast->enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(kc_t6(app, IDC_AST_RESTORE), BM_SETCHECK, ast->restore_default ? BST_CHECKED : BST_UNCHECKED, 0);
+    EnableWindow(kc_t6(app, IDC_AST_DEF_PROF), ast->restore_default);
+
+    kc_t6_fill_profile_combo(app, kc_t6(app, IDC_AST_DEF_PROF), ast->default_profile);
+
+    int rp_sel = (int)SendMessageW(kc_t6(app, IDC_AST_RULE_PROF), CB_GETCURSEL, 0, 0);
+    if (rp_sel < 0 || rp_sel >= (int)KC_M7_MAX_PROFILES) rp_sel = 0;
+    kc_t6_fill_profile_combo(app, kc_t6(app, IDC_AST_RULE_PROF), (uint8_t)rp_sel);
+
+    bool tray_running = FindWindowW(KC_TRAY_WND_CLASS, NULL) != NULL;
+    if (tray_running) {
+        SetWindowTextW(kc_t6(app, IDC_AST_TRAY_LBL),
+                       ast->enabled
+                           ? L"Background tray: Running (rules are active even when this window is closed)"
+                           : L"Background tray: Running (enable checkbox above to activate rules)");
+        ShowWindow(kc_t6(app, IDC_AST_START_TRAY), SW_HIDE);
+    } else {
+        SetWindowTextW(kc_t6(app, IDC_AST_TRAY_LBL),
+                       L"Background tray: Not running \x2014 click Start Tray so rules run automatically in background");
+        ShowWindow(kc_t6(app, IDC_AST_START_TRAY), SW_SHOW);
+    }
+
+    HWND lv = kc_t6(app, IDC_AST_LIST);
+    int cur_sel = ListView_GetNextItem(lv, -1, LVNI_SELECTED);
+    kc_t6_populate_rules(app, cur_sel);
+
+    bool has_sel = cur_sel >= 0 && cur_sel < (int)ast->rule_count;
+    EnableWindow(kc_t6(app, IDC_AST_TOGGLE), has_sel);
+    EnableWindow(kc_t6(app, IDC_AST_REMOVE), has_sel);
+
+    _snwprintf(app->page_cards[5][1].subtitle, 64, L"%u / %u Rules",
+               (unsigned)ast->rule_count, (unsigned)KC_M7_MAX_APP_RULES);
+    app->page_cards[5][1].subtitle[63] = L'\0';
+    if (app->tab_pages[5]) InvalidateRect(app->tab_pages[5], NULL, FALSE);
+
+    app->suppressing_sync = prev;
+}
+
+bool kc_gui_assist_handle_notify(kc_gui_app_t *app, const NMHDR *nm) {
+    if (!app || !nm || app->suppressing_sync) {
+        return false;
+    }
+    if (nm->idFrom == IDC_AST_LIST && nm->code == LVN_ITEMCHANGED) {
+        const NMLISTVIEW *lv = (const NMLISTVIEW *)nm;
+        if ((lv->uNewState & LVIS_SELECTED) != 0U &&
+            lv->iItem >= 0 && lv->iItem < (int)app->library.assist.rule_count) {
+            const kc_m7_app_rule_t *r = &app->library.assist.rules[lv->iItem];
+            bool prev = app->suppressing_sync;
+            app->suppressing_sync = true;
+            wchar_t ew[KC_M7_APP_EXE_CAP];
+            kc_gui_utf8_to_wide(r->exe_name, ew, KC_M7_APP_EXE_CAP);
+            SetWindowTextW(kc_t6(app, IDC_AST_EXE_ED), ew);
+            SendMessageW(kc_t6(app, IDC_AST_RULE_PROF), CB_SETCURSEL, (WPARAM)r->profile_index, 0);
+            EnableWindow(kc_t6(app, IDC_AST_TOGGLE), TRUE);
+            EnableWindow(kc_t6(app, IDC_AST_REMOVE), TRUE);
+            app->suppressing_sync = prev;
+        }
+        return true;
+    }
+    return false;
+}
+
+static void kc_t6_commit(kc_gui_app_t *app, const wchar_t *status_msg) {
+    (void)kc_gui_save_library(&app->library);
+    kc_gui_notify_tray_reload();
+    kc_gui_assist_sync(app);
+    if (status_msg) {
+        kc_gui_set_status(app, status_msg);
+    }
+}
+
+bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl) {
+    (void)ctrl;
+    if (!app || app->suppressing_sync) {
+        return false;
+    }
+
+    if (id == IDC_AST_ENABLE && code == BN_CLICKED) {
+        app->library.assist.enabled =
+            SendMessageW(kc_t6(app, IDC_AST_ENABLE), BM_GETCHECK, 0, 0) == BST_CHECKED;
+        kc_t6_commit(app, app->library.assist.enabled
+                              ? L"Enabled App-Specific Profile Auto-Switching."
+                              : L"Disabled App-Specific Profile Auto-Switching.");
+        return true;
+    }
+    if (id == IDC_AST_RESTORE && code == BN_CLICKED) {
+        app->library.assist.restore_default =
+            SendMessageW(kc_t6(app, IDC_AST_RESTORE), BM_GETCHECK, 0, 0) == BST_CHECKED;
+        kc_t6_commit(app, L"Updated Auto-Switch fallback behavior.");
+        return true;
+    }
+    if (id == IDC_AST_DEF_PROF && code == CBN_SELCHANGE) {
+        int sel = (int)SendMessageW(kc_t6(app, IDC_AST_DEF_PROF), CB_GETCURSEL, 0, 0);
+        if (sel >= 0 && sel < (int)KC_M7_MAX_PROFILES) {
+            app->library.assist.default_profile = (uint8_t)sel;
+            kc_t6_commit(app, L"Updated Auto-Switch default fallback profile.");
+        }
+        return true;
+    }
+    if (id == IDC_AST_START_TRAY && code == BN_CLICKED) {
+        kc_t6_start_tray_exe(app);
+        return true;
+    }
+    if (id == IDC_AST_REF_APPS && code == BN_CLICKED) {
+        kc_gui_assist_refresh_running_apps(app);
+        kc_gui_set_status(app, L"Refreshed running applications list.");
+        return true;
+    }
+    if (id == IDC_AST_RUNNING_CB && code == CBN_SELCHANGE) {
+        HWND cb = kc_t6(app, IDC_AST_RUNNING_CB);
+        int sel = (int)SendMessageW(cb, CB_GETCURSEL, 0, 0);
+        if (sel > 0) {
+            wchar_t txt[KC_M7_APP_EXE_CAP] = L"";
+            SendMessageW(cb, CB_GETLBTEXT, (WPARAM)sel, (LPARAM)txt);
+            txt[KC_M7_APP_EXE_CAP - 1U] = L'\0';
+            SetWindowTextW(kc_t6(app, IDC_AST_EXE_ED), txt);
+        }
+        return true;
+    }
+    if (id == IDC_AST_BROWSE && code == BN_CLICKED) {
+        wchar_t file[MAX_PATH] = L"";
+        OPENFILENAMEW ofn;
+        memset(&ofn, 0, sizeof(ofn));
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = app->hwnd;
+        ofn.lpstrFilter = L"Executables (*.exe)\0*.exe\0All Files (*.*)\0*.*\0";
+        ofn.lpstrFile = file;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (GetOpenFileNameW(&ofn)) {
+            char u8[MAX_PATH];
+            kc_gui_wide_to_utf8(file, u8, sizeof(u8));
+            char norm[KC_M7_APP_EXE_CAP];
+            kc_m7_assist_normalize_exe(u8, norm, sizeof(norm));
+            wchar_t wn[KC_M7_APP_EXE_CAP];
+            kc_gui_utf8_to_wide(norm, wn, KC_M7_APP_EXE_CAP);
+            SetWindowTextW(kc_t6(app, IDC_AST_EXE_ED), wn);
+        }
+        return true;
+    }
+    if (id == IDC_AST_ADD && code == BN_CLICKED) {
+        wchar_t ew[KC_M7_APP_EXE_CAP] = L"";
+        GetWindowTextW(kc_t6(app, IDC_AST_EXE_ED), ew, KC_M7_APP_EXE_CAP);
+        char u8[KC_M7_APP_EXE_CAP];
+        kc_gui_wide_to_utf8(ew, u8, sizeof(u8));
+        char norm[KC_M7_APP_EXE_CAP];
+        kc_m7_assist_normalize_exe(u8, norm, sizeof(norm));
+        if (norm[0] == '\0') {
+            MessageBoxW(app->hwnd, L"Enter or pick a target executable name (for example: cs2.exe).",
+                        L"Executable Required", MB_OK | MB_ICONWARNING);
+            return true;
+        }
+        if (kc_m7_assist_is_ignored_exe(norm)) {
+            MessageBoxW(app->hwnd,
+                        L"Suite windows and system overlays are ignored to prevent switching loops.",
+                        L"Reserved Executable", MB_OK | MB_ICONINFORMATION);
+            return true;
+        }
+        int prof = (int)SendMessageW(kc_t6(app, IDC_AST_RULE_PROF), CB_GETCURSEL, 0, 0);
+        if (prof < 0 || prof >= (int)KC_M7_MAX_PROFILES) prof = 0;
+
+        kc_m7_assist_config_t *ast = &app->library.assist;
+        int match = -1;
+        for (uint8_t i = 0U; i < ast->rule_count; ++i) {
+            if (_stricmp(ast->rules[i].exe_name, norm) == 0) {
+                match = (int)i;
+                break;
+            }
+        }
+        if (match >= 0) {
+            ast->rules[match].profile_index = (uint8_t)prof;
+            ast->rules[match].enabled = true;
+            kc_t6_commit(app, L"Updated existing Auto-Switch rule.");
+            ListView_SetItemState(kc_t6(app, IDC_AST_LIST), match,
+                                  LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        } else {
+            if (ast->rule_count >= KC_M7_MAX_APP_RULES) {
+                MessageBoxW(app->hwnd, L"Maximum of 32 Auto-Switch rules reached.",
+                            L"Rule Limit", MB_OK | MB_ICONWARNING);
+                return true;
+            }
+            kc_m7_app_rule_t *r = &ast->rules[ast->rule_count];
+            memset(r, 0, sizeof(*r));
+            snprintf(r->exe_name, sizeof(r->exe_name), "%s", norm);
+            r->profile_index = (uint8_t)prof;
+            r->enabled = true;
+            int idx = (int)ast->rule_count;
+            ast->rule_count++;
+            kc_t6_commit(app, L"Added Auto-Switch rule.");
+            ListView_SetItemState(kc_t6(app, IDC_AST_LIST), idx,
+                                  LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        }
+        return true;
+    }
+    if (id == IDC_AST_TOGGLE && code == BN_CLICKED) {
+        int sel = ListView_GetNextItem(kc_t6(app, IDC_AST_LIST), -1, LVNI_SELECTED);
+        if (sel >= 0 && sel < (int)app->library.assist.rule_count) {
+            app->library.assist.rules[sel].enabled = !app->library.assist.rules[sel].enabled;
+            kc_t6_commit(app, app->library.assist.rules[sel].enabled
+                                  ? L"Resumed Auto-Switch rule."
+                                  : L"Paused Auto-Switch rule.");
+        }
+        return true;
+    }
+    if (id == IDC_AST_REMOVE && code == BN_CLICKED) {
+        int sel = ListView_GetNextItem(kc_t6(app, IDC_AST_LIST), -1, LVNI_SELECTED);
+        if (sel >= 0 && sel < (int)app->library.assist.rule_count) {
+            kc_m7_assist_config_t *ast = &app->library.assist;
+            for (int i = sel; i + 1 < (int)ast->rule_count; ++i) {
+                ast->rules[i] = ast->rules[i + 1];
+            }
+            ast->rule_count--;
+            memset(&ast->rules[ast->rule_count], 0, sizeof(ast->rules[0]));
+            kc_t6_commit(app, L"Removed Auto-Switch rule.");
+        }
+        return true;
+    }
+    return false;
+}

@@ -102,6 +102,12 @@ bool kc_parse_recv_state_response(const uint8_t *buf,
 
 const char *kc_model_name_for_pid(uint16_t pid) {
     switch (pid) {
+        case 0xD037U: return "Keychron M3 Mini 4K";
+        case 0xD03CU: return "Keychron M3 4K";
+        case 0xD040U: return "Keychron M4 4K";
+        case 0xD041U: return "Keychron M3 Mini 4K Metal";
+        case 0xD045U: return "Keychron M2 4K";
+        case 0xD046U: return "Keychron M6 4K";
         case 0xD048U: return "Keychron M5";
         case 0xD049U: return "Keychron M6 8K";
         case 0xD056U: return "Keychron M7 8K";
@@ -127,6 +133,50 @@ bool kc_parse_battery_status(const uint8_t *buf,
     *out_pct = pct;
     if (out_charging) {
         *out_charging = (raw & KEYCHRON_BATTERY_CHARGING) != 0U;
+    }
+    return true;
+}
+
+bool kc_parse_status_telemetry(const uint8_t *buf,
+                               size_t len,
+                               uint8_t work_mode,
+                               kc_mouse_telemetry_t *out) {
+    static const uint32_t k_hz_tbl[7] = {125U, 500U, 1000U, 2000U, 4000U, 8000U, 250U};
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!buf || len < 63U) {
+        return false;
+    }
+    if (buf[0] != KEYCHRON_REPORT_ID_RESP || buf[1] != KEYCHRON_CMD_STATUS) {
+        return false;
+    }
+
+    const uint8_t *r = buf + 1;
+    uint8_t wm = (work_mode < 3U) ? work_mode : 0U;
+
+    out->profile_current = (r[1] < 5U) ? r[1] : 0U;
+    out->profile_count = (r[50] >= 1U && r[50] <= 5U) ? r[50] : 5U;
+    out->dpi_stage_count = (r[16] >= 1U && r[16] <= 5U) ? r[16] : 5U;
+    out->poll_stage_count = (r[49] >= 1U && r[49] <= 6U) ? r[49] : 6U;
+
+    uint8_t ds = (uint8_t)(r[2U + wm] & 0x0FU);
+    uint8_t ps = (uint8_t)((r[2U + wm] >> 4) & 0x0FU);
+    out->dpi_stage = (ds < out->dpi_stage_count) ? ds : 0U;
+    out->poll_stage = (ps < out->poll_stage_count) ? ps : 0U;
+
+    uint16_t raw_dpi = (uint16_t)((uint16_t)r[5U + 2U * out->dpi_stage] |
+                                  ((uint16_t)r[6U + 2U * out->dpi_stage] << 8));
+    out->dpi_value = (raw_dpi >= 50U && raw_dpi <= 30000U) ? raw_dpi : 0U;
+
+    uint8_t pcode = r[43U + out->poll_stage];
+    out->polling_hz = (pcode < 7U) ? k_hz_tbl[pcode] : 0U;
+
+    out->valid = (out->dpi_value >= 50U && out->polling_hz > 0U);
+    if (!out->valid) {
+        memset(out, 0, sizeof(*out));
+        return false;
     }
     return true;
 }

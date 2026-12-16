@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a new feature, mouse model PID, or workflow improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the feature or mouse model support you want added.
+    validations:
+      required: true
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use case
+      description: How does this improve your workflow or hardware setup?
+    validations:
+      required: true
+
+  - type: textarea
+    id: protocol_notes
+    attributes:
+      label: Hardware or protocol notes (optional)
+      description: Include USB VID/PID, Keychron Launcher captures, or HID report dumps if applicable.

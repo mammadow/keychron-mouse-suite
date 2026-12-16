@@ -91,8 +91,25 @@ void kc_m7_hid_init(kc_m7_hid_t *dev, HANDLE cancel_event) {
         return;
     }
     memset(dev, 0, sizeof(*dev));
+    dev->target_vid = KEYCHRON_VID;
+    dev->target_pid = 0U;
+    dev->target_interface = -1;
     dev->cancel_event = cancel_event;
     dev->io_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+}
+
+void kc_m7_hid_set_target(kc_m7_hid_t *dev, uint16_t vid, uint16_t pid, int interface_num) {
+    if (!dev) {
+        return;
+    }
+    uint16_t nv = (vid != 0U) ? vid : KEYCHRON_VID;
+    int ni = (interface_num >= 0 && interface_num <= 255) ? interface_num : -1;
+    if (dev->target_vid != nv || dev->target_pid != pid || dev->target_interface != ni) {
+        dev->target_vid = nv;
+        dev->target_pid = pid;
+        dev->target_interface = ni;
+        dev->connected = false;
+    }
 }
 
 void kc_m7_hid_close(kc_m7_hid_t *dev) {
@@ -118,8 +135,11 @@ static bool kc_m7_ensure_event(kc_m7_hid_t *dev) {
 
 static HANDLE kc_m7_open_device(kc_m7_hid_t *dev, kc_hid_status_t *out_st) {
     *out_st = KC_HID_OK;
+    uint16_t tv = (dev->target_vid != 0U) ? dev->target_vid : KEYCHRON_VID;
+    uint16_t tp = dev->target_pid;
+    int ti = dev->target_interface;
     if (!dev->connected || dev->dev_info.path[0] == L'\0') {
-        if (!kc_hid_find_best_device(KEYCHRON_VID, 0U, -1, &dev->dev_info)) {
+        if (!kc_hid_find_best_device(tv, tp, ti, &dev->dev_info)) {
             *out_st = KC_HID_NOT_FOUND;
             return INVALID_HANDLE_VALUE;
         }
@@ -137,7 +157,7 @@ static HANDLE kc_m7_open_device(kc_m7_hid_t *dev, kc_hid_status_t *out_st) {
     if (h == INVALID_HANDLE_VALUE) {
         /* Refresh discovery once in case USB/dongle path changed. */
         dev->connected = false;
-        if (!kc_hid_find_best_device(KEYCHRON_VID, 0U, -1, &dev->dev_info)) {
+        if (!kc_hid_find_best_device(tv, tp, ti, &dev->dev_info)) {
             *out_st = KC_HID_NOT_FOUND;
             return INVALID_HANDLE_VALUE;
         }
@@ -746,10 +766,63 @@ kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out) {
 kc_hid_status_t kc_m7_hid_set_profile(kc_m7_hid_t *dev, uint8_t prof_idx, uint8_t prof_count, wchar_t err[192]) {
     uint8_t tx[KEYCHRON_REPORT_SIZE];
     if (kc_m7_build_profile_set_req(tx, sizeof(tx), prof_idx, prof_count) == 0U) {
+        kc_m7_set_err(err, L"Invalid profile switch parameters.");
         return KC_HID_IO_ERROR;
     }
-    return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_PROFILE, true, false, -1,
-                               NULL, 0U, err, L"Switch profile");
+
+    kc_hid_status_t st = KC_HID_IO_ERROR;
+    uint8_t ack_st = 0U;
+    for (int pass = 0; pass < 2; ++pass) {
+        bool was_connected = dev->connected;
+        HANDLE h = kc_m7_open_device(dev, &st);
+        if (h == INVALID_HANDLE_VALUE) {
+            kc_m7_set_err(err, kc_hid_status_text_w(st));
+            return st;
+        }
+        kc_cmd_match_ctx_t ctx = {KC_M7_CMD_PROFILE, 0U, true, true, false, -1};
+        ack_st = 0U;
+        st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &ctx,
+                                   NULL, 0U, NULL, &ack_st, KC_M7_RETRIES);
+        if (st != KC_HID_OK && ack_st == 0x08U) {
+            /* M7 firmware returns status 0x08 when asked to switch to the already-active profile. */
+            uint8_t btx[KEYCHRON_REPORT_SIZE];
+            uint8_t brx[KC_HID_MAX_REPORT];
+            size_t brx_len = 0U;
+            kc_cmd_match_ctx_t bctx = {KC_M7_CMD_BASE_CONFIG, 0U, false, true, true, -1};
+            kc_m7_base_config_t base;
+            if (kc_m7_build_base_config_req(btx, sizeof(btx)) > 0U &&
+                kc_m7_transact_handle(dev, h, btx, sizeof(btx), kc_match_standard, NULL, &bctx,
+                                      brx, sizeof(brx), &brx_len, NULL, 2U) == KC_HID_OK &&
+                kc_m7_parse_base_config_resp(brx, brx_len, &base) &&
+                base.profile_current == prof_idx) {
+                st = KC_HID_OK;
+                ack_st = 0U;
+            }
+        }
+        CloseHandle(h);
+        if (st == KC_HID_OK || st == KC_HID_CANCELLED || ack_st != 0U) {
+            break;
+        }
+        dev->connected = false;
+        if (pass == 0 && was_connected && (st == KC_HID_IO_ERROR || st == KC_HID_TIMEOUT)) {
+            continue;
+        }
+        break;
+    }
+
+    if (st == KC_HID_OK) {
+        if (err) err[0] = L'\0';
+    } else if (err) {
+        if (ack_st != 0U) {
+            _snwprintf(err, 192, L"Switch profile rejected by mouse (status 0x%02X).",
+                       (unsigned)ack_st);
+            err[191] = L'\0';
+        } else {
+            _snwprintf(err, 192, L"Switch profile failed: %ls", kc_hid_status_text_w(st));
+            err[191] = L'\0';
+        }
+    }
+    return st;
 }
 
 kc_hid_status_t kc_m7_hid_set_dpi(kc_m7_hid_t *dev,
@@ -831,6 +904,20 @@ kc_hid_status_t kc_m7_hid_set_sensor(kc_m7_hid_t *dev, const kc_m7_sensor_config
     }
     return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_SENSOR, true, false, -1,
                                NULL, 0U, err, L"Save Sensor Settings");
+}
+
+kc_hid_status_t kc_m7_hid_set_angle(kc_m7_hid_t *dev,
+                                    bool enable,
+                                    int8_t angle_deg,
+                                    bool lod_level_support,
+                                    wchar_t err[192]) {
+    uint8_t tx[KEYCHRON_REPORT_SIZE];
+    if (kc_m7_build_angle_set_req(tx, sizeof(tx), enable, angle_deg, lod_level_support) == 0U) {
+        kc_m7_set_err(err, L"Invalid sensor angle parameters.");
+        return KC_HID_IO_ERROR;
+    }
+    return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_SENSOR, true, false, -1,
+                               NULL, 0U, err, L"Save Sensor Angle");
 }
 
 kc_hid_status_t kc_m7_hid_set_debounce(kc_m7_hid_t *dev, uint8_t ms, int key_idx, wchar_t err[192]) {
@@ -1003,6 +1090,12 @@ kc_hid_status_t kc_m7_hid_apply_snapshot(kc_m7_hid_t *dev,
 
     st = kc_m7_hid_set_sensor(dev, &snap->base.sensor, err);
     if (st != KC_HID_OK) return st;
+
+    if (feat->angle_support) {
+        st = kc_m7_hid_set_angle(dev, snap->base.sensor.angle != 0,
+                                 snap->base.sensor.angle, feat->lod_level_support, err);
+        if (st != KC_HID_OK) return st;
+    }
 
     st = kc_m7_hid_set_debounce(dev, snap->base.debounce_ms, -1, err);
     if (st != KC_HID_OK) return st;

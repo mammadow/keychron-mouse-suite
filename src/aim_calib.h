@@ -197,4 +197,49 @@ bool kc_aim_rawaccel_to_json(const kc_ra_profile_fields_t *cfg,
 bool kc_aim_persist_to_json(const kc_aim_persist_t *st, char *out, size_t cap, size_t *out_len);
 bool kc_aim_persist_from_json(const char *json, size_t len, kc_aim_persist_t *out);
 
+#define KC_HZ_HIST_LEN         120U
+#define KC_HZ_BTN_COUNT        5U
+#define KC_HZ_BOUNCE_THRESH_MS 30.0
+
+typedef struct kc_hz_meter {
+    uint32_t bucket_counts[4];
+    double bucket_ms[4];
+    uint8_t bucket_idx;
+    uint8_t bucket_filled;
+    uint32_t cur_bucket_count;
+    double cur_bucket_start_ms;
+
+    double hist_hz[KC_HZ_HIST_LEN];
+    size_t hist_count;
+    size_t hist_head;
+
+    double current_hz;
+    double peak_hz;
+    double avg_active_hz;
+    double active_hz_sum;
+    uint64_t active_ticks;
+
+    double min_dt_ms;
+    double max_dt_ms;
+    double dt_mean_ms;
+    double dt_m2;
+    uint64_t dt_count;
+    uint64_t total_moves;
+    bool has_last_move;
+    double last_move_ms;
+
+    uint32_t click_count[KC_HZ_BTN_COUNT];
+    uint32_t bounce_count[KC_HZ_BTN_COUNT];
+    double min_click_dt_ms[KC_HZ_BTN_COUNT];
+    double last_click_dt_ms[KC_HZ_BTN_COUNT];
+    double last_click_ms[KC_HZ_BTN_COUNT];
+    bool has_last_click[KC_HZ_BTN_COUNT];
+} kc_hz_meter_t;
+
+void kc_hz_meter_init(kc_hz_meter_t *m, double now_ms);
+void kc_hz_meter_record_move(kc_hz_meter_t *m, double now_ms);
+void kc_hz_meter_record_click(kc_hz_meter_t *m, uint8_t btn_idx, double now_ms);
+void kc_hz_meter_tick(kc_hz_meter_t *m, double now_ms);
+double kc_hz_meter_jitter_ms(const kc_hz_meter_t *m);
+
 #endif /* KEYCHRON_AIM_CALIB_H */

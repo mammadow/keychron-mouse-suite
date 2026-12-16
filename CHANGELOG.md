@@ -2,6 +2,19 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.2.0] - 2026-12-17
+
+### Added
+- **App-Specific Profile Auto-Switching (Keychron Assist)**: added a new **Auto-Switch** tab (`Ctrl+6`, `--tab assist`) with a 32-rule executable editor, live running-window picker (`EnumWindows`), `.exe` browser, global enable toggle, and fallback profile behavior. `keychron-battery-tray.exe` runs `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` with a `250 ms` debounce (`0%` idle CPU) and switches onboard mouse profiles in the background even when the GUI is closed.
+- **Live 8,000 Hz Polling Rate & Switch Bounce Tester**: added a real-time `WM_INPUT` + QPC modal launcher from the DPI & Polling tab displaying live/peak/average polling Hz, interval jitter (`ms`), a scaled sparkline chart, an All Mice / Keychron-only input toggle, and a 5-button `< 30 ms` switch chatter detector.
+- **Zero-Overhead Live Telemetry & Tray Profile Switcher**: `0xB4 0x06` battery polls now also decode active profile (`P1`–`P5`), DPI, and polling Hz (`kc_parse_status_telemetry`), feeding a new **Profile** tray submenu (with custom profile labels and Assist toggle), a second tooltip line (`P# · DPI · Hz`), extended **Copy diagnostics** JSON, and CLI JSON output (`profile`, `dpi`, `polling_hz`).
+- **CLI Profile Switching & GUI Deep-Linking**: added `keychron-battery.exe --profile <1-5>` (composable with `--json`) and `keychron-mouse-gui.exe --tab <name|1-6>` with single-instance window activation and tab switching (`WM_APP_SELECT_TAB`).
+- **Sensor Angle Tunability & Hardware Parity**: added `kc_m7_build_angle_set_req` (`0x42` bytes `9..11`) and conditional Tab 2 Sensor Angle controls (`-30..+30 deg`) when `angle_support` is reported by firmware, sustain-scroll binding decoding (`0x4000FF`/`0x400001`), Keychron Launcher factory-reset sequencing (`setDebounce(8)` -> `reset(all)` -> `2500 ms` settle -> restore Left Click Lock), and expanded `kc_model_name_for_pid()` across 9 verified Keychron mouse PIDs (`0xD037`, `0xD03C`, `0xD040`, `0xD041`, `0xD045`, `0xD046`, `0xD048`, `0xD049`, `0xD056`).
+- **Repository Health & Governance**: added structured GitHub issue/PR templates, Dependabot config, `CONTRIBUTING.md`, and `SECURITY.md`.
+
+### Security & Hardening
+- Applied `SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT)` and `SetDllDirectoryW(L"")` consistently across all three executables (`keychron-battery-tray.exe`, `keychron-mouse-gui.exe`, `keychron-battery.exe`), and extracted atomic `%APPDATA%\KeychronMouseSuite\m7_config.json` storage into `settings_win` without pulling `comdlg32.dll` into the tray or CLI binaries.
+
 ## [2.1.1] - 2026-12-16
 
 ### Fixes

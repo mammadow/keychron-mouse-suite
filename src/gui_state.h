@@ -11,9 +11,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define WM_APP_JOB_DONE   (WM_APP + 20)
-#define TIMER_HOTPLUG     10U
-#define KC_GUI_TAB_COUNT  5
+#define WM_APP_JOB_DONE          (WM_APP + 20)
+#define WM_APP_TRAY_SYNC         (WM_APP + 21)
+#define WM_APP_SELECT_TAB        (WM_APP + 22)
+#define WM_APP_TRAY_RELOAD_CONFIG (WM_APP + 5)
+#define KC_TRAY_WND_CLASS        L"KeychronBatteryTrayWindow"
+#define TIMER_HOTPLUG            10U
+#define KC_GUI_TAB_COUNT         6
 
 #define IDC_HDR_PROF_BASE 110 /* 110..114 */
 #define IDC_HDR_RENAME    115
@@ -45,6 +49,7 @@
 #define IDC_POLL_20K_CHK  230
 #define IDC_POLL_APPLY    231
 #define IDC_POLL_RESET    232
+#define IDC_POLL_TEST     233
 
 /* Tab 2: Performance & Power */
 #define IDC_LOD_07        300
@@ -70,6 +75,9 @@
 #define IDC_PAIR_CHK_0    323 /* 323..327 */
 #define IDC_PAIR_APPLY    328
 #define IDC_FACTORY_RESET 329
+#define IDC_ANGLE_LBL     330
+#define IDC_ANGLE_EDIT    331
+#define IDC_ANGLE_APPLY   332
 #define IDC_PERF_FACTORY_DESC 943
 
 /* Tab 3: Buttons */
@@ -142,12 +150,33 @@
 #define IDC_AIM_RA_BROWSE   615
 #define IDC_AIM_RA_GET      616
 
+/* Tab 6: Auto-Switch (Keychron Assist) */
+#define IDC_AST_ENABLE      700
+#define IDC_AST_DEF_PROF    701
+#define IDC_AST_RESTORE     702
+#define IDC_AST_TRAY_LBL    703
+#define IDC_AST_START_TRAY  704
+#define IDC_AST_LIST        705
+#define IDC_AST_EXE_ED      706
+#define IDC_AST_BROWSE      707
+#define IDC_AST_RUNNING_CB  708
+#define IDC_AST_REF_APPS    709
+#define IDC_AST_RULE_PROF   710
+#define IDC_AST_ADD         711
+#define IDC_AST_TOGGLE      712
+#define IDC_AST_REMOVE      713
+#define IDC_AST_DEF_LBL     714
+#define IDC_AST_EXE_LBL     715
+#define IDC_AST_RUN_LBL     716
+#define IDC_AST_PROF_LBL    717
+
 typedef enum kc_job_kind {
     KC_JOB_READ_ALL = 0,
     KC_JOB_SWITCH_PROFILE,
     KC_JOB_SET_DPI,
     KC_JOB_SET_POLLING,
     KC_JOB_SET_SENSOR,
+    KC_JOB_SET_ANGLE,
     KC_JOB_SET_DEBOUNCE,
     KC_JOB_SET_PERKEY_DEB,
     KC_JOB_SET_SLEEP,
@@ -165,6 +194,7 @@ typedef struct kc_gui_job {
     kc_job_kind_t kind;
     uint8_t u8_arg;
     uint8_t u8_arg2;
+    int8_t i8_arg;
     bool bool_arg;
     kc_m7_dpi_config_t dpi;
     kc_m7_polling_config_t poll;
@@ -284,6 +314,8 @@ void kc_gui_set_status(kc_gui_app_t *app, const wchar_t *text);
 bool kc_gui_enqueue_job(kc_gui_app_t *app, const kc_gui_job_t *job, const wchar_t *status_msg);
 void kc_gui_sync_all_tabs(kc_gui_app_t *app);
 void kc_gui_switch_tab(kc_gui_app_t *app, int tab_idx);
+void kc_gui_notify_tray_reload(void);
+void kc_gui_open_hz_tester(kc_gui_app_t *app);
 
 /* Tab 1 (index 0) and Tab 2 (index 1) */
 bool kc_gui_perf_create_pages(kc_gui_app_t *app);
@@ -320,5 +352,13 @@ void kc_gui_aim_sync(kc_gui_app_t *app);
 bool kc_gui_aim_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
 bool kc_gui_aim_handle_scroll(kc_gui_app_t *app, HWND bar, WORD sb_code);
 bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
+
+/* Tab 6 (index 5): Auto-Switch */
+bool kc_gui_assist_create_page(kc_gui_app_t *app);
+void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *page_rc);
+void kc_gui_assist_sync(kc_gui_app_t *app);
+bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
+bool kc_gui_assist_handle_notify(kc_gui_app_t *app, const NMHDR *nm);
+void kc_gui_assist_refresh_running_apps(kc_gui_app_t *app);
 
 #endif /* KEYCHRON_GUI_STATE_H */

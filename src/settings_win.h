@@ -1,6 +1,7 @@
 #ifndef KEYCHRON_SETTINGS_WIN_H
 #define KEYCHRON_SETTINGS_WIN_H
 
+#include "m7_protocol.h"
 #include "protocol.h"
 
 #include <stdbool.h>
@@ -39,5 +40,12 @@ void kc_protector_save_at(const wchar_t *subkey, const kc_protector_persist_t *p
 bool kc_autostart_is_enabled(void);
 bool kc_autostart_set(bool enable, uint16_t vid, uint16_t pid, int interface_num);
 void kc_autostart_migrate_legacy_if_needed(uint16_t vid, uint16_t pid, int interface_num);
+
+/** Write UTF-8 payload atomically using a temporary file and Write-Through rename. */
+bool kc_write_file_atomic_w(const wchar_t *path, const char *data, size_t len);
+
+/** Load/save shared M7 library, profile names & Assist app rules under %APPDATA%\KeychronMouseSuite\m7_config.json (with legacy migration). */
+bool kc_m7_config_load_win(kc_m7_macro_library_t *out_lib);
+bool kc_m7_config_save_win(const kc_m7_macro_library_t *lib);
 
 #endif /* KEYCHRON_SETTINGS_WIN_H */

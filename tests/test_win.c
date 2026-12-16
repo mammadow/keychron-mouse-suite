@@ -402,6 +402,48 @@ int main(void) {
         free(jdump);
     }
 
+    /* Verify kc_m7_config_save_win / load_win round-trip inside an isolated temp APPDATA dir. */
+    {
+        wchar_t orig_appdata[MAX_PATH] = L"";
+        DWORD orig_len = GetEnvironmentVariableW(L"APPDATA", orig_appdata, MAX_PATH);
+        wchar_t fake_appdata[MAX_PATH];
+        _snwprintf(fake_appdata, MAX_PATH, L"%ls\\kc_appdata_test_%lu", tmp_dir, (unsigned long)pid);
+        fake_appdata[MAX_PATH - 1U] = L'\0';
+        CreateDirectoryW(fake_appdata, NULL);
+        KC_CHECK(SetEnvironmentVariableW(L"APPDATA", fake_appdata) != FALSE);
+
+        kc_m7_macro_library_t *wlib = (kc_m7_macro_library_t *)calloc(1U, sizeof(kc_m7_macro_library_t));
+        kc_m7_macro_library_t *rlib = (kc_m7_macro_library_t *)calloc(1U, sizeof(kc_m7_macro_library_t));
+        KC_CHECK(wlib != NULL && rlib != NULL);
+        kc_m7_macro_library_init(wlib);
+        snprintf(wlib->profile_names[2], sizeof(wlib->profile_names[2]), "FPS Test");
+        wlib->assist.enabled = true;
+        wlib->assist.default_profile = 1U;
+        wlib->assist.restore_default = true;
+        wlib->assist.rule_count = 1U;
+        snprintf(wlib->assist.rules[0].exe_name, sizeof(wlib->assist.rules[0].exe_name), "valorant.exe");
+        wlib->assist.rules[0].profile_index = 2U;
+        wlib->assist.rules[0].enabled = true;
+        KC_CHECK(kc_m7_config_save_win(wlib));
+        KC_CHECK(kc_m7_config_load_win(rlib));
+        KC_CHECK(strcmp(rlib->profile_names[2], "FPS Test") == 0);
+        KC_CHECK(rlib->assist.enabled && rlib->assist.rule_count == 1U);
+        KC_CHECK(strcmp(rlib->assist.rules[0].exe_name, "valorant.exe") == 0);
+        KC_CHECK(rlib->assist.rules[0].profile_index == 2U);
+        free(wlib);
+        free(rlib);
+
+        wchar_t suite_dir[MAX_PATH], cfg_file[MAX_PATH];
+        _snwprintf(suite_dir, MAX_PATH, L"%ls\\KeychronMouseSuite", fake_appdata);
+        suite_dir[MAX_PATH - 1U] = L'\0';
+        _snwprintf(cfg_file, MAX_PATH, L"%ls\\m7_config.json", suite_dir);
+        cfg_file[MAX_PATH - 1U] = L'\0';
+        DeleteFileW(cfg_file);
+        RemoveDirectoryW(suite_dir);
+        RemoveDirectoryW(fake_appdata);
+        SetEnvironmentVariableW(L"APPDATA", (orig_len > 0U && orig_len < MAX_PATH) ? orig_appdata : NULL);
+    }
+
 #ifdef KC_TEST_CLI_EXE
     /* Verify keychron-battery CLI flags and error handling via subprocess invocation. */
     {
@@ -413,15 +455,17 @@ int main(void) {
             const wchar_t *args;
             DWORD expect_zero;
             const char *expect_substr;
-        } k_cli_cases[5] = {
+        } k_cli_cases[7] = {
             {L"--version", 1U, KC_APP_VERSION},
             {L"--help", 1U, "Usage:"},
             {L"--watch -5", 0U, NULL},
             {L"--vid 0", 0U, NULL},
-            {L"--raw --json", 0U, NULL}
+            {L"--raw --json", 0U, NULL},
+            {L"--profile 9", 0U, NULL},
+            {L"--profile 1 --list", 0U, NULL}
         };
 
-        for (size_t ci = 0U; ci < 5U; ++ci) {
+        for (size_t ci = 0U; ci < 7U; ++ci) {
             SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
             HANDLE h_rd = NULL, h_wr = NULL;
             KC_CHECK(CreatePipe(&h_rd, &h_wr, &sa, 0U) != FALSE);

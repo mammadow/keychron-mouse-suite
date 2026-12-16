@@ -128,6 +128,7 @@ void kc_hid_session_invalidate(kc_hid_session_t *session) {
     session->paired_probed = false;
     session->paired_vid = 0U;
     session->paired_pid = 0U;
+    memset(&session->telemetry, 0, sizeof(session->telemetry));
     session->next_fallback_probe_ms = 0ULL;
 }
 
@@ -621,6 +622,7 @@ static bool kc_try_ble_gatt_fallback(kc_hid_session_t *session,
             session->paired_probed = false;
             session->paired_vid = 0U;
             session->paired_pid = 0U;
+            memset(&session->telemetry, 0, sizeof(session->telemetry));
             return true;
         }
         session->cached_ble_path[0] = L'\0';
@@ -674,6 +676,7 @@ static bool kc_try_ble_gatt_fallback(kc_hid_session_t *session,
                     session->paired_probed = false;
                     session->paired_vid = 0U;
                     session->paired_pid = 0U;
+                    memset(&session->telemetry, 0, sizeof(session->telemetry));
                 }
                 free(paths);
                 return true;
@@ -784,6 +787,7 @@ static bool kc_try_std_hid_battery_fallback(kc_hid_session_t *session,
                 session->paired_probed = false;
                 session->paired_vid = 0U;
                 session->paired_pid = 0U;
+                memset(&session->telemetry, 0, sizeof(session->telemetry));
             }
             matched_any = true;
             break;
@@ -867,6 +871,8 @@ typedef bool (*kc_packet_parser_fn)(const uint8_t *buf, size_t len, void *ctx);
 typedef struct kc_battery_parse_ctx {
     uint8_t pct;
     bool charging;
+    uint8_t work_mode;
+    kc_mouse_telemetry_t telemetry;
 } kc_battery_parse_ctx_t;
 
 typedef struct kc_recv_parse_ctx {
@@ -877,7 +883,11 @@ typedef struct kc_recv_parse_ctx {
 
 static bool kc_parse_battery_pkt(const uint8_t *buf, size_t len, void *ctx) {
     kc_battery_parse_ctx_t *bctx = (kc_battery_parse_ctx_t *)ctx;
-    return kc_parse_battery_status(buf, len, &bctx->pct, &bctx->charging);
+    if (!kc_parse_battery_status(buf, len, &bctx->pct, &bctx->charging)) {
+        return false;
+    }
+    (void)kc_parse_status_telemetry(buf, len, bctx->work_mode, &bctx->telemetry);
+    return true;
 }
 
 static bool kc_parse_recv_pkt(const uint8_t *buf, size_t len, void *ctx) {
@@ -1094,6 +1104,7 @@ static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
 
         kc_battery_parse_ctx_t bctx;
         memset(&bctx, 0, sizeof(bctx));
+        bctx.work_mode = (session->has_info && session->cached_info.pid == KEYCHRON_RECEIVER_PID) ? 1U : 0U;
         final_status = kc_hid_transact(
             h, in_len, out_len, feat_len, io_event, cancel_event,
             kc_build_status_report, kc_parse_battery_pkt, &bctx,
@@ -1103,6 +1114,7 @@ static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
 
         if (final_status == KC_HID_OK) {
             session->transport_verified = true;
+            session->telemetry = bctx.telemetry;
             *out_pct = bctx.pct;
             if (out_charging) {
                 *out_charging = bctx.charging;

@@ -1205,3 +1205,107 @@ bool kc_aim_persist_from_json(const char *json, size_t len, kc_aim_persist_t *ou
         }
     }
 }
+
+void kc_hz_meter_init(kc_hz_meter_t *m, double now_ms) {
+    if (!m) {
+        return;
+    }
+    memset(m, 0, sizeof(*m));
+    m->cur_bucket_start_ms = isfinite(now_ms) ? now_ms : 0.0;
+}
+
+void kc_hz_meter_record_move(kc_hz_meter_t *m, double now_ms) {
+    if (!m || !isfinite(now_ms)) {
+        return;
+    }
+    m->cur_bucket_count++;
+    m->total_moves++;
+    if (m->has_last_move) {
+        double dt = now_ms - m->last_move_ms;
+        if (dt > 0.0 && dt < 20.0) {
+            m->dt_count++;
+            double delta = dt - m->dt_mean_ms;
+            m->dt_mean_ms += delta / (double)m->dt_count;
+            double delta2 = dt - m->dt_mean_ms;
+            m->dt_m2 += delta * delta2;
+            if (m->dt_count == 1ULL || dt < m->min_dt_ms) {
+                m->min_dt_ms = dt;
+            }
+            if (dt > m->max_dt_ms) {
+                m->max_dt_ms = dt;
+            }
+        }
+    }
+    m->last_move_ms = now_ms;
+    m->has_last_move = true;
+}
+
+void kc_hz_meter_record_click(kc_hz_meter_t *m, uint8_t btn_idx, double now_ms) {
+    if (!m || btn_idx >= KC_HZ_BTN_COUNT || !isfinite(now_ms)) {
+        return;
+    }
+    m->click_count[btn_idx]++;
+    if (m->has_last_click[btn_idx]) {
+        double dt = now_ms - m->last_click_ms[btn_idx];
+        if (dt > 0.0) {
+            m->last_click_dt_ms[btn_idx] = dt;
+            if (m->min_click_dt_ms[btn_idx] <= 0.0 || dt < m->min_click_dt_ms[btn_idx]) {
+                m->min_click_dt_ms[btn_idx] = dt;
+            }
+            if (dt < KC_HZ_BOUNCE_THRESH_MS) {
+                m->bounce_count[btn_idx]++;
+            }
+        }
+    }
+    m->last_click_ms[btn_idx] = now_ms;
+    m->has_last_click[btn_idx] = true;
+}
+
+void kc_hz_meter_tick(kc_hz_meter_t *m, double now_ms) {
+    if (!m || !isfinite(now_ms)) {
+        return;
+    }
+    double dt = now_ms - m->cur_bucket_start_ms;
+    if (dt < 10.0) dt = 10.0;
+    if (dt > 250.0) dt = 250.0;
+
+    m->bucket_counts[m->bucket_idx] = m->cur_bucket_count;
+    m->bucket_ms[m->bucket_idx] = dt;
+    m->bucket_idx = (uint8_t)((m->bucket_idx + 1U) & 3U);
+    if (m->bucket_filled < 4U) {
+        m->bucket_filled++;
+    }
+    m->cur_bucket_count = 0U;
+    m->cur_bucket_start_ms = now_ms;
+
+    uint64_t sum_cnt = 0ULL;
+    double sum_ms = 0.0;
+    for (uint8_t i = 0U; i < m->bucket_filled; ++i) {
+        sum_cnt += m->bucket_counts[i];
+        sum_ms += m->bucket_ms[i];
+    }
+    double hz = (sum_ms > 0.0) ? ((double)sum_cnt * 1000.0 / sum_ms) : 0.0;
+    m->current_hz = hz;
+    if (hz > m->peak_hz) {
+        m->peak_hz = hz;
+    }
+    if (hz > 0.0) {
+        m->active_hz_sum += hz;
+        m->active_ticks++;
+        m->avg_active_hz = m->active_hz_sum / (double)m->active_ticks;
+    }
+
+    m->hist_hz[m->hist_head] = hz;
+    m->hist_head = (m->hist_head + 1U) % KC_HZ_HIST_LEN;
+    if (m->hist_count < KC_HZ_HIST_LEN) {
+        m->hist_count++;
+    }
+}
+
+double kc_hz_meter_jitter_ms(const kc_hz_meter_t *m) {
+    if (!m || m->dt_count < 2ULL) {
+        return 0.0;
+    }
+    double var = m->dt_m2 / (double)(m->dt_count - 1ULL);
+    return (var > 0.0) ? sqrt(var) : 0.0;
+}

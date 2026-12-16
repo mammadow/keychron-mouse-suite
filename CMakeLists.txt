@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_mouse_suite VERSION 2.1.1 LANGUAGES C)
+project(keychron_mouse_suite VERSION 2.2.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -115,6 +115,8 @@ add_executable(keychron-mouse-gui WIN32
     src/gui_tab_keys.c
     src/gui_tab_macros.c
     src/gui_tab_aim.c
+    src/gui_tab_assist.c
+    src/gui_hz_tester.c
     src/gui_storage_win.c
     assets/gui.rc
 )

@@ -1,4 +1,5 @@
 #include "gui_storage_win.h"
+#include "settings_win.h"
 
 #include <commdlg.h>
 #include <stdio.h>
@@ -69,24 +70,6 @@ void kc_gui_wide_to_utf8(const wchar_t *wide, char *out, size_t out_bytes) {
     out[0] = '\0';
 }
 
-static bool kc_gui_get_named_dir(const wchar_t *folder, wchar_t out_dir[MAX_PATH], bool create_dir) {
-    wchar_t appdata[MAX_PATH];
-    DWORD n = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
-    if (n == 0U || n >= MAX_PATH - 64U) {
-        return false;
-    }
-    _snwprintf(out_dir, MAX_PATH, L"%ls\\%ls", appdata, folder);
-    out_dir[MAX_PATH - 1U] = L'\0';
-    if (create_dir) {
-        CreateDirectoryW(out_dir, NULL);
-    }
-    return true;
-}
-
-static bool kc_gui_get_config_dir(wchar_t out_dir[MAX_PATH], bool create_dir) {
-    return kc_gui_get_named_dir(L"KeychronMouseSuite", out_dir, create_dir);
-}
-
 static bool kc_gui_read_file_utf8(const wchar_t *path, char **out_buf, size_t *out_len) {
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -121,98 +104,12 @@ static bool kc_gui_read_file_utf8(const wchar_t *path, char **out_buf, size_t *o
     return true;
 }
 
-static bool kc_gui_write_file_atomic(const wchar_t *path, const char *data, size_t len) {
-    if (!path || !path[0] || !data || len == 0U) {
-        return false;
-    }
-    wchar_t tmp[MAX_PATH + 32];
-    int tn = _snwprintf(tmp, MAX_PATH + 32, L"%ls.%lu.tmp", path, (unsigned long)GetCurrentProcessId());
-    if (tn <= 0 || tn >= MAX_PATH + 32) {
-        return false;
-    }
-    tmp[MAX_PATH + 31] = L'\0';
-
-    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0U, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    DWORD wr = 0U;
-    BOOL ok = WriteFile(h, data, (DWORD)len, &wr, NULL);
-    if (ok && wr == (DWORD)len) {
-        FlushFileBuffers(h);
-    }
-    CloseHandle(h);
-    if (!ok || wr != (DWORD)len) {
-        DeleteFileW(tmp);
-        return false;
-    }
-    if (!MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(tmp);
-        return false;
-    }
-    return true;
-}
-
 bool kc_gui_load_library(kc_m7_macro_library_t *out_lib) {
-    if (!out_lib) {
-        return false;
-    }
-    kc_m7_macro_library_init(out_lib);
-    wchar_t dir[MAX_PATH];
-    if (!kc_gui_get_config_dir(dir, false)) {
-        return false;
-    }
-    wchar_t path[MAX_PATH];
-    _snwprintf(path, MAX_PATH, L"%ls\\m7_config.json", dir);
-    path[MAX_PATH - 1U] = L'\0';
-
-    char *buf = NULL;
-    size_t len = 0U;
-    bool from_legacy = false;
-    if (!kc_gui_read_file_utf8(path, &buf, &len)) {
-        wchar_t legacy_dir[MAX_PATH];
-        if (!kc_gui_get_named_dir(L"KeychronBatteryTray", legacy_dir, false)) {
-            return false;
-        }
-        wchar_t legacy_path[MAX_PATH];
-        _snwprintf(legacy_path, MAX_PATH, L"%ls\\m7_config.json", legacy_dir);
-        legacy_path[MAX_PATH - 1U] = L'\0';
-        if (!kc_gui_read_file_utf8(legacy_path, &buf, &len)) {
-            return false;
-        }
-        from_legacy = true;
-    }
-    bool ok = kc_m7_library_from_json(buf, len, out_lib);
-    free(buf);
-    if (!ok) {
-        kc_m7_macro_library_init(out_lib);
-    } else if (from_legacy) {
-        (void)kc_gui_save_library(out_lib);
-    }
-    return ok;
+    return kc_m7_config_load_win(out_lib);
 }
 
 bool kc_gui_save_library(const kc_m7_macro_library_t *lib) {
-    if (!lib) {
-        return false;
-    }
-    wchar_t dir[MAX_PATH];
-    if (!kc_gui_get_config_dir(dir, true)) {
-        return false;
-    }
-    wchar_t path[MAX_PATH];
-    _snwprintf(path, MAX_PATH, L"%ls\\m7_config.json", dir);
-    path[MAX_PATH - 1U] = L'\0';
-
-    char *buf = (char *)malloc(KC_GUI_MAX_JSON_BYTES);
-    if (!buf) {
-        return false;
-    }
-    size_t len = 0U;
-    bool ok = kc_m7_library_to_json(lib, buf, KC_GUI_MAX_JSON_BYTES, &len) &&
-              kc_gui_write_file_atomic(path, buf, len);
-    free(buf);
-    return ok;
+    return kc_m7_config_save_win(lib);
 }
 
 bool kc_gui_export_profile_dialog(HWND owner, const kc_m7_profile_snapshot_t *snap) {
@@ -239,7 +136,7 @@ bool kc_gui_export_profile_dialog(HWND owner, const kc_m7_profile_snapshot_t *sn
     }
     size_t len = 0U;
     bool ok = kc_m7_profile_to_json(snap, buf, KC_GUI_MAX_JSON_BYTES, &len) &&
-              kc_gui_write_file_atomic(file, buf, len);
+              kc_write_file_atomic_w(file, buf, len);
     free(buf);
     if (!ok) {
         MessageBoxW(owner, L"Could not write profile JSON file.", L"Export Failed", MB_OK | MB_ICONERROR);

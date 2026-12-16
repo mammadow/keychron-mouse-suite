@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Releases & Downloads
+    url: https://github.com/mammadow/keychron-mouse-suite/releases
+    about: Grab the latest Win64 zip, SHA256SUMS.txt, and Scoop manifest
+  - name: Security Policy
+    url: https://github.com/mammadow/keychron-mouse-suite/blob/main/SECURITY.md
+    about: How to report security or updater vulnerabilities safely

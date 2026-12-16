@@ -1,5 +1,6 @@
 #include "hid_win.h"
 #include "icon_render.h"
+#include "m7_hid_win.h"
 #include "protocol.h"
 #include "settings_win.h"
 #include "updater_win.h"
@@ -21,6 +22,10 @@
 #define WM_APP_UPDATE_CHECK_DONE   (WM_APP + 2)
 #define WM_APP_UPDATE_INSTALL_DONE (WM_APP + 3)
 #define WM_APP_REMOTE_REFRESH      (WM_APP + 4)
+#define WM_APP_RELOAD_CONFIG       (WM_APP + 5)
+#define WM_APP_ASSIST_FAIL         (WM_APP + 6)
+#define WM_APP_TRAY_SYNC           (WM_APP + 21)
+#define WM_APP_SELECT_TAB          (WM_APP + 22)
 
 #define IDI_APP_ICON          101U
 #define TRAY_ICON_UID         1U
@@ -28,6 +33,7 @@
 #define TIMER_USB_REFRESH     2U
 #define TIMER_INPUT_WAKE      3U
 #define TIMER_TRAY_RETRY      4U
+#define TIMER_ASSIST_SWITCH   5U
 
 #define KC_RAW_CACHE_CAP      8U
 #define KC_GUI_WND_CLASS      L"KeychronMouseGuiWnd"
@@ -41,6 +47,7 @@
 #define IDM_STATUS_EST        1007U
 #define IDM_CHECK_UPDATES     1008U
 #define IDM_CONFIGURE_MOUSE   1009U
+#define IDM_STATUS_TELEM      1010U
 
 #define KC_WIDE2(x)           L##x
 #define KC_WIDE(x)            KC_WIDE2(x)
@@ -69,6 +76,10 @@
 #define IDM_PROT_CAL_TOGGLE   1420U
 #define IDM_PROT_CAL_SNOOZE   1421U
 #define IDM_PROT_CAL_RESET    1422U
+
+#define IDM_PROF_0            1500U /* 1500..1504 */
+#define IDM_ASSIST_TOGGLE     1510U
+#define IDM_ASSIST_MANAGE     1511U
 
 #define KC_DISPLAY_WAKE_COOLDOWN_MS 60000ULL
 
@@ -145,6 +156,16 @@ typedef struct kc_tray_app {
     int modal_depth;
     kc_upd_ui_state_t update_ui_state;
     HANDLE update_thread;
+
+    char profile_names[KC_M7_MAX_PROFILES][KC_M7_PROFILE_NAME_CAP];
+    kc_m7_assist_config_t assist;
+    HWINEVENTHOOK fg_hook;
+    wchar_t pending_fg_exe[KC_M7_APP_EXE_CAP];
+    char last_fg_exe[KC_M7_APP_EXE_CAP];
+    int assist_last_target;
+    int pending_profile_switch;
+    bool pending_profile_is_manual;
+    bool pending_profile_notify_gui;
 } kc_tray_app_t;
 
 static kc_tray_app_t g_app;
@@ -492,6 +513,18 @@ static void kc_build_display_state(kc_tray_app_t *app,
     }
 
     kc_format_status_line(app, out_tip);
+    if (app->poll_state.has_reading &&
+        app->poll_state.consecutive_failures == 0U &&
+        app->hid_session.telemetry.valid) {
+        size_t len = wcslen(out_tip);
+        if (len + 16U < 127U) {
+            _snwprintf(out_tip + len, 128U - len, L"\nP%u \x00B7 %u DPI \x00B7 %u Hz",
+                       (unsigned)app->hid_session.telemetry.profile_current + 1U,
+                       (unsigned)app->hid_session.telemetry.dpi_value,
+                       (unsigned)app->hid_session.telemetry.polling_hz);
+        }
+    }
+    out_tip[127] = L'\0';
     out_glyph[7] = '\0';
 }
 
@@ -716,7 +749,7 @@ static void kc_start_update_check(kc_tray_app_t *app) {
     app->update_thread = th;
 }
 
-static void kc_launch_mouse_gui(kc_tray_app_t *app) {
+static void kc_launch_mouse_gui(kc_tray_app_t *app, const wchar_t *extra_args) {
     wchar_t exe_dir[MAX_PATH];
     DWORD len = GetModuleFileNameW(NULL, exe_dir, MAX_PATH);
     if (len == 0U || len >= MAX_PATH) {
@@ -744,9 +777,13 @@ static void kc_launch_mouse_gui(kc_tray_app_t *app) {
         return;
     }
 
-    wchar_t cmd[MAX_PATH + 4];
-    _snwprintf(cmd, MAX_PATH + 4, L"\"%ls\"", gui_exe);
-    cmd[MAX_PATH + 3U] = L'\0';
+    wchar_t cmd[MAX_PATH + 64];
+    if (extra_args && extra_args[0] != L'\0') {
+        _snwprintf(cmd, MAX_PATH + 64, L"\"%ls\" %ls", gui_exe, extra_args);
+    } else {
+        _snwprintf(cmd, MAX_PATH + 64, L"\"%ls\"", gui_exe);
+    }
+    cmd[MAX_PATH + 63U] = L'\0';
 
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -762,6 +799,123 @@ static void kc_launch_mouse_gui(kc_tray_app_t *app) {
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+}
+
+static VOID CALLBACK kc_fg_event_proc(HWINEVENTHOOK hook,
+                                       DWORD event,
+                                       HWND hwnd,
+                                       LONG id_object,
+                                       LONG id_child,
+                                       DWORD event_thread,
+                                       DWORD event_time) {
+    (void)hook;
+    (void)id_child;
+    (void)event_thread;
+    (void)event_time;
+    if (event != EVENT_SYSTEM_FOREGROUND || id_object != OBJID_WINDOW || !hwnd || !g_app.hwnd) {
+        return;
+    }
+    DWORD pid = 0U;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0U || pid == GetCurrentProcessId()) {
+        return;
+    }
+    HANDLE hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hproc) {
+        return;
+    }
+    wchar_t full_path[MAX_PATH];
+    DWORD plen = MAX_PATH;
+    bool got = QueryFullProcessImageNameW(hproc, 0U, full_path, &plen) != FALSE;
+    CloseHandle(hproc);
+    if (!got || plen == 0U) {
+        return;
+    }
+    full_path[MAX_PATH - 1U] = L'\0';
+    const wchar_t *base = wcsrchr(full_path, L'\\');
+    const wchar_t *name = base ? (base + 1) : full_path;
+    if (name[0] == L'\0') {
+        return;
+    }
+    wcsncpy(g_app.pending_fg_exe, name, KC_M7_APP_EXE_CAP - 1U);
+    g_app.pending_fg_exe[KC_M7_APP_EXE_CAP - 1U] = L'\0';
+    SetTimer(g_app.hwnd, TIMER_ASSIST_SWITCH, 250U, NULL);
+}
+
+static void kc_tray_update_fg_hook(kc_tray_app_t *app) {
+    if (!app) {
+        return;
+    }
+    bool want = app->assist.enabled && app->hwnd != NULL &&
+                WaitForSingleObject(app->stop_event, 0) != WAIT_OBJECT_0;
+    if (want && !app->fg_hook) {
+        app->fg_hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+            NULL, kc_fg_event_proc, 0U, 0U,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    } else if (!want && app->fg_hook) {
+        UnhookWinEvent(app->fg_hook);
+        app->fg_hook = NULL;
+        if (app->hwnd) {
+            KillTimer(app->hwnd, TIMER_ASSIST_SWITCH);
+        }
+    }
+}
+
+static void kc_tray_reload_m7_config(kc_tray_app_t *app) {
+    if (!app) {
+        return;
+    }
+    kc_m7_macro_library_t *lib = (kc_m7_macro_library_t *)calloc(1U, sizeof(kc_m7_macro_library_t));
+    if (!lib) {
+        return;
+    }
+    (void)kc_m7_config_load_win(lib);
+    EnterCriticalSection(&app->state_lock);
+    for (size_t i = 0U; i < KC_M7_MAX_PROFILES; ++i) {
+        snprintf(app->profile_names[i], KC_M7_PROFILE_NAME_CAP, "%s", lib->profile_names[i]);
+    }
+    app->assist = lib->assist;
+    LeaveCriticalSection(&app->state_lock);
+    free(lib);
+    app->assist_last_target = -1;
+    app->last_fg_exe[0] = '\0';
+    kc_tray_update_fg_hook(app);
+}
+
+static void kc_tray_save_assist_enabled(kc_tray_app_t *app, bool enabled) {
+    kc_m7_macro_library_t *lib = (kc_m7_macro_library_t *)calloc(1U, sizeof(kc_m7_macro_library_t));
+    if (!lib) {
+        return;
+    }
+    (void)kc_m7_config_load_win(lib);
+    lib->assist.enabled = enabled;
+    (void)kc_m7_config_save_win(lib);
+    EnterCriticalSection(&app->state_lock);
+    app->assist = lib->assist;
+    LeaveCriticalSection(&app->state_lock);
+    free(lib);
+
+    app->assist_last_target = -1;
+    app->last_fg_exe[0] = '\0';
+    kc_tray_update_fg_hook(app);
+
+    HWND gui = FindWindowW(KC_GUI_WND_CLASS, NULL);
+    if (gui) {
+        PostMessageW(gui, WM_APP_TRAY_SYNC, 0, 0);
+    }
+}
+
+static void kc_tray_queue_profile_switch(kc_tray_app_t *app, int target_prof, bool is_manual, bool notify_gui) {
+    if (!app || target_prof < 0 || target_prof >= (int)KC_M7_MAX_PROFILES) {
+        return;
+    }
+    EnterCriticalSection(&app->state_lock);
+    app->pending_profile_switch = target_prof;
+    app->pending_profile_is_manual = is_manual;
+    app->pending_profile_notify_gui = notify_gui;
+    SetEvent(app->wake_event);
+    LeaveCriticalSection(&app->state_lock);
 }
 
 static void kc_request_refresh(kc_tray_app_t *app, bool reset_cache) {
@@ -781,10 +935,49 @@ static void kc_request_refresh(kc_tray_app_t *app, bool reset_cache) {
 static DWORD WINAPI kc_worker_proc(LPVOID param) {
     kc_tray_app_t *app = (kc_tray_app_t *)param;
     HANDLE waits[2] = {app->stop_event, app->wake_event};
+    kc_m7_hid_t m7_hid;
+    kc_m7_hid_init(&m7_hid, app->stop_event);
 
     while (WaitForSingleObject(app->stop_event, 0) != WAIT_OBJECT_0) {
         EnterCriticalSection(&app->state_lock);
         ResetEvent(app->wake_event);
+        int prof_req = app->pending_profile_switch;
+        bool prof_manual = app->pending_profile_is_manual;
+        bool prof_notify_gui = app->pending_profile_notify_gui;
+        app->pending_profile_switch = -1;
+        uint16_t p_vid = app->target_vid;
+        uint16_t p_pid = app->target_pid;
+        int p_iface = app->target_interface;
+        uint8_t p_cnt = (app->hid_session.telemetry.valid &&
+                         app->hid_session.telemetry.profile_count >= 1U &&
+                         app->hid_session.telemetry.profile_count <= KC_M7_MAX_PROFILES)
+            ? app->hid_session.telemetry.profile_count : KC_M7_MAX_PROFILES;
+        LeaveCriticalSection(&app->state_lock);
+
+        if (prof_req >= 0 && prof_req < (int)KC_M7_MAX_PROFILES) {
+            kc_m7_hid_set_target(&m7_hid, p_vid, p_pid, p_iface);
+            wchar_t perr[192] = L"";
+            kc_hid_status_t pst = kc_m7_hid_set_profile(
+                &m7_hid, (uint8_t)prof_req, p_cnt, perr);
+            if (pst == KC_HID_CANCELLED) {
+                break;
+            }
+            if (pst == KC_HID_OK) {
+                if (WaitForSingleObject(app->stop_event, 60U) == WAIT_OBJECT_0) {
+                    break;
+                }
+                if (prof_notify_gui) {
+                    HWND gui = FindWindowW(KC_GUI_WND_CLASS, NULL);
+                    if (gui) {
+                        PostMessageW(gui, WM_APP_TRAY_SYNC, 0, 0);
+                    }
+                }
+            } else if (!prof_manual) {
+                PostMessageW(app->hwnd, WM_APP_ASSIST_FAIL, 0, 0);
+            }
+        }
+
+        EnterCriticalSection(&app->state_lock);
         app->refresh_in_flight = true;
         app->pending_refresh = false;
         uint32_t start_epoch = app->session_epoch;
@@ -819,7 +1012,7 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
             kc_hid_session_invalidate(&app->hid_session);
         }
         app->refresh_in_flight = false;
-        bool rerun_now = app->pending_refresh;
+        bool rerun_now = app->pending_refresh || (app->pending_profile_switch >= 0);
         app->pending_refresh = false;
         bool epoch_match = (app->session_epoch == start_epoch);
         if (epoch_match) {
@@ -858,6 +1051,7 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
             break;
         }
     }
+    kc_m7_hid_close(&m7_hid);
     return 0;
 }
 
@@ -1027,6 +1221,9 @@ static void kc_copy_diagnostics(kc_tray_app_t *app) {
     uint32_t rate_x10 = 0U, hours_x10 = 0U;
     bool has_est = kc_estimate_drain(&app->poll_state, &rate_x10, &hours_x10);
     kc_protector_persist_t prot = app->prot_persist;
+    kc_mouse_telemetry_t telem = app->hid_session.telemetry;
+    bool assist_en = app->assist.enabled;
+    uint8_t assist_rules = app->assist.rule_count;
     bool has_sys_batt = app->has_sys_battery;
     bool on_batt = app->on_laptop_battery;
     uint8_t lap_pct = app->laptop_pct;
@@ -1067,21 +1264,31 @@ static void kc_copy_diagnostics(kc_tray_app_t *app) {
                  on_batt ? "true" : "false", (unsigned)lap_pct);
     }
 
+    char telem_buf[96] = "";
+    if (telem.valid) {
+        snprintf(telem_buf, sizeof(telem_buf),
+                 ",\"profile\":%u,\"dpi\":%u,\"polling_hz\":%u",
+                 (unsigned)telem.profile_current + 1U,
+                 (unsigned)telem.dpi_value,
+                 (unsigned)telem.polling_hz);
+    }
+
     char json[2048];
     int jn = snprintf(json, sizeof(json),
                       "{\"version\":\"%s\",\"vid\":\"0x%04x\",\"pid\":\"0x%04x\",\"interface\":%d,"
                       "\"link\":\"%s\",\"product\":\"%s\"%s,\"has_reading\":%s,\"battery\":%u,"
-                      "\"charging\":%s,\"status\":\"%s\",\"failures\":%u,\"raw_wake_armed\":%s%s,"
+                      "\"charging\":%s,\"status\":\"%s\",\"failures\":%u,\"raw_wake_armed\":%s%s%s,"
                       "\"protector_mode\":\"%s\",\"calibrating\":%s,\"cycles\":%u.%u,"
-                      "\"days_since_cal\":%u,\"cal_due\":%s%s}",
+                      "\"days_since_cal\":%u,\"cal_due\":%s,\"assist_enabled\":%s,\"assist_rules\":%u%s}",
                       KC_APP_VERSION, (unsigned)vid, (unsigned)pid, iface,
                       link_str, prod_esc, paired_buf,
                       has_reading ? "true" : "false", (unsigned)pct,
                       charging ? "true" : "false", status_esc, (unsigned)fails,
-                      raw_armed ? "true" : "false", est_buf,
+                      raw_armed ? "true" : "false", est_buf, telem_buf,
                       prot_mode_s, prot.calibrating ? "true" : "false",
                       (unsigned)(cal_cyc_x10 / 10U), (unsigned)(cal_cyc_x10 % 10U),
-                      (unsigned)cal_days, cal_due ? "true" : "false", host_buf);
+                      (unsigned)cal_days, cal_due ? "true" : "false",
+                      assist_en ? "true" : "false", (unsigned)assist_rules, host_buf);
     if (jn <= 0 || (size_t)jn >= sizeof(json)) {
         return;
     }
@@ -1221,11 +1428,13 @@ static void kc_populate_protector_submenu(const kc_tray_app_t *app,
 
 static void kc_show_context_menu(kc_tray_app_t *app) {
     HMENU menu = CreatePopupMenu();
+    HMENU prof_sub = CreatePopupMenu();
     HMENU dev_sub = CreatePopupMenu();
     HMENU prot_sub = CreatePopupMenu();
     HMENU poll_sub = CreatePopupMenu();
     HMENU alert_sub = CreatePopupMenu();
-    if (!menu || !dev_sub || !prot_sub || !poll_sub || !alert_sub) {
+    if (!menu || !prof_sub || !dev_sub || !prot_sub || !poll_sub || !alert_sub) {
+        if (prof_sub) DestroyMenu(prof_sub);
         if (dev_sub) DestroyMenu(dev_sub);
         if (prot_sub) DestroyMenu(prot_sub);
         if (poll_sub) DestroyMenu(poll_sub);
@@ -1239,12 +1448,21 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
     kc_populate_device_submenu(app, dev_sub, devs, &dev_count);
 
     wchar_t status_line[128];
+    wchar_t telem_line[128] = L"";
     wchar_t est_line[96] = L"";
     wchar_t prot_title[64] = L"Battery Protector";
+    wchar_t prof_menu_title[64] = L"Profile";
     uint32_t poll_minutes = 30U;
     uint8_t low_pct = 15U;
     bool notify_full = true;
     bool has_est = false;
+    bool has_telem = false;
+    kc_mouse_telemetry_t telem_snap;
+    memset(&telem_snap, 0, sizeof(telem_snap));
+    bool is_ble = false;
+    char pnames[KC_M7_MAX_PROFILES][KC_M7_PROFILE_NAME_CAP];
+    bool assist_en = false;
+    uint8_t assist_rcnt = 0U;
     uint64_t now_unix = kc_unix_now_sec();
 
     EnterCriticalSection(&app->state_lock);
@@ -1252,6 +1470,13 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
     poll_minutes = app->settings.poll_minutes;
     low_pct = app->settings.low_alert_pct;
     notify_full = app->settings.notify_full;
+    telem_snap = app->hid_session.telemetry;
+    has_telem = telem_snap.valid && app->poll_state.has_reading &&
+                app->poll_state.consecutive_failures == 0U;
+    is_ble = (app->hid_session.active_link == KC_LINK_BLE);
+    memcpy(pnames, app->profile_names, sizeof(pnames));
+    assist_en = app->assist.enabled;
+    assist_rcnt = app->assist.rule_count;
     kc_format_status_line(app, status_line);
     kc_populate_protector_submenu(app, prot_sub, &app->prot_persist, now_unix, prot_title);
     uint32_t rate_x10 = 0U, hours_x10 = 0U;
@@ -1269,6 +1494,59 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
         est_line[95] = L'\0';
     }
     LeaveCriticalSection(&app->state_lock);
+
+    if (has_telem) {
+        wchar_t pn_w[KC_M7_PROFILE_NAME_CAP] = L"";
+        uint8_t cur_p = (telem_snap.profile_current < KC_M7_MAX_PROFILES)
+            ? telem_snap.profile_current : 0U;
+        if (MultiByteToWideChar(CP_UTF8, 0, pnames[cur_p], -1, pn_w, KC_M7_PROFILE_NAME_CAP) <= 0 ||
+            pn_w[0] == L'\0') {
+            _snwprintf(pn_w, KC_M7_PROFILE_NAME_CAP, L"Profile %u", (unsigned)cur_p + 1U);
+        }
+        pn_w[KC_M7_PROFILE_NAME_CAP - 1U] = L'\0';
+        wchar_t raw_telem[112];
+        _snwprintf(raw_telem, 112, L"P%u (%ls)  \x00B7  %u DPI  \x00B7  %u Hz",
+                   (unsigned)cur_p + 1U, pn_w,
+                   (unsigned)telem_snap.dpi_value, (unsigned)telem_snap.polling_hz);
+        raw_telem[111] = L'\0';
+        kc_escape_menu_amp(raw_telem, telem_line, 128U);
+        _snwprintf(prof_menu_title, 64,
+                   assist_en ? L"Profile (P%u \x00B7 Auto)" : L"Profile (P%u)",
+                   (unsigned)cur_p + 1U);
+    } else if (assist_en) {
+        wcsncpy(prof_menu_title, L"Profile (Auto)", 63);
+    }
+    prof_menu_title[63] = L'\0';
+
+    uint8_t prof_cnt = (telem_snap.valid && telem_snap.profile_count >= 1U &&
+                        telem_snap.profile_count <= KC_M7_MAX_PROFILES)
+        ? telem_snap.profile_count : KC_M7_MAX_PROFILES;
+    for (uint8_t i = 0U; i < prof_cnt; ++i) {
+        wchar_t pn_w[KC_M7_PROFILE_NAME_CAP] = L"";
+        if (MultiByteToWideChar(CP_UTF8, 0, pnames[i], -1, pn_w, KC_M7_PROFILE_NAME_CAP) <= 0 ||
+            pn_w[0] == L'\0') {
+            _snwprintf(pn_w, KC_M7_PROFILE_NAME_CAP, L"Profile %u", (unsigned)i + 1U);
+        }
+        pn_w[KC_M7_PROFILE_NAME_CAP - 1U] = L'\0';
+        wchar_t raw_item[80];
+        _snwprintf(raw_item, 80, L"P%u \x2014 %ls", (unsigned)i + 1U, pn_w);
+        raw_item[79] = L'\0';
+        wchar_t esc_item[96];
+        kc_escape_menu_amp(raw_item, esc_item, 96U);
+        AppendMenuW(prof_sub, MF_STRING | (is_ble ? MF_GRAYED : 0U), IDM_PROF_0 + i, esc_item);
+    }
+    if (has_telem && !is_ble) {
+        uint8_t cur_p = (telem_snap.profile_current < prof_cnt) ? telem_snap.profile_current : 0U;
+        CheckMenuRadioItem(prof_sub, IDM_PROF_0, IDM_PROF_0 + (UINT)prof_cnt - 1U,
+                           IDM_PROF_0 + (UINT)cur_p, MF_BYCOMMAND);
+    }
+    AppendMenuW(prof_sub, MF_SEPARATOR, 0, NULL);
+    wchar_t assist_lbl[64];
+    _snwprintf(assist_lbl, 64, L"Auto-switch by app (%u rules)", (unsigned)assist_rcnt);
+    assist_lbl[63] = L'\0';
+    AppendMenuW(prof_sub, MF_STRING | (assist_en ? MF_CHECKED : MF_UNCHECKED),
+                IDM_ASSIST_TOGGLE, assist_lbl);
+    AppendMenuW(prof_sub, MF_STRING, IDM_ASSIST_MANAGE, L"Manage auto-switch rules...");
 
     AppendMenuW(poll_sub, MF_STRING, IDM_POLL_5, L"Every 5 minutes");
     AppendMenuW(poll_sub, MF_STRING, IDM_POLL_15, L"Every 15 minutes");
@@ -1290,11 +1568,15 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
     wchar_t esc_status_line[160];
     kc_escape_menu_amp(status_line, esc_status_line, sizeof(esc_status_line) / sizeof(esc_status_line[0]));
     AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_STATUS, esc_status_line);
+    if (has_telem && telem_line[0] != L'\0') {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_STATUS_TELEM, telem_line);
+    }
     if (has_est) {
         AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_STATUS_EST, est_line);
     }
     AppendMenuW(menu, MF_STRING, IDM_REFRESH, L"Refresh now");
     AppendMenuW(menu, MF_STRING, IDM_CONFIGURE_MOUSE, L"Configure Mouse...");
+    AppendMenuW(menu, MF_POPUP, (UINT_PTR)prof_sub, prof_menu_title);
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)prot_sub, prot_title);
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)dev_sub, L"Device");
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)poll_sub, L"Poll interval");
@@ -1366,7 +1648,20 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
         return;
     }
 
+    if (cmd >= IDM_PROF_0 && cmd < IDM_PROF_0 + KC_M7_MAX_PROFILES) {
+        int p = (int)(cmd - IDM_PROF_0);
+        app->assist_last_target = p;
+        kc_tray_queue_profile_switch(app, p, true, true);
+        return;
+    }
+
     switch (cmd) {
+        case IDM_ASSIST_TOGGLE:
+            kc_tray_save_assist_enabled(app, !app->assist.enabled);
+            break;
+        case IDM_ASSIST_MANAGE:
+            kc_launch_mouse_gui(app, L"--tab assist");
+            break;
         case IDM_PROT_LONGEVITY:
         case IDM_PROT_BALANCED:
         case IDM_PROT_OFF: {
@@ -1427,7 +1722,7 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
             kc_request_refresh(app, false);
             break;
         case IDM_CONFIGURE_MOUSE:
-            kc_launch_mouse_gui(app);
+            kc_launch_mouse_gui(app, NULL);
             break;
         case IDM_COPY_DIAG:
             kc_copy_diagnostics(app);
@@ -1615,6 +1910,16 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             app->hid_session.next_fallback_probe_ms = 0ULL;
             LeaveCriticalSection(&app->state_lock);
             kc_request_refresh(app, false);
+            return 0;
+
+        case WM_APP_RELOAD_CONFIG:
+            kc_tray_reload_m7_config(app);
+            kc_request_refresh(app, false);
+            return 0;
+
+        case WM_APP_ASSIST_FAIL:
+            app->assist_last_target = -1;
+            app->last_fg_exe[0] = '\0';
             return 0;
 
         case WM_APP_UPDATE_CHECK_DONE: {
@@ -1823,6 +2128,50 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 EnterCriticalSection(&app->state_lock);
                 kc_sync_tray_icon(app, true);
                 LeaveCriticalSection(&app->state_lock);
+            } else if (wparam == TIMER_ASSIST_SWITCH) {
+                KillTimer(hwnd, TIMER_ASSIST_SWITCH);
+                if (!app->assist.enabled || app->pending_fg_exe[0] == L'\0') {
+                    return 0;
+                }
+                char fg_u8[KC_M7_APP_EXE_CAP] = "";
+                if (WideCharToMultiByte(CP_UTF8, 0, app->pending_fg_exe, -1,
+                                        fg_u8, KC_M7_APP_EXE_CAP, NULL, NULL) <= 0) {
+                    return 0;
+                }
+                fg_u8[KC_M7_APP_EXE_CAP - 1U] = '\0';
+                char fg_norm[KC_M7_APP_EXE_CAP];
+                kc_m7_assist_normalize_exe(fg_u8, fg_norm, sizeof(fg_norm));
+                if (fg_norm[0] == '\0' || kc_m7_assist_is_ignored_exe(fg_norm)) {
+                    return 0;
+                }
+                if (app->last_fg_exe[0] != '\0' && _stricmp(app->last_fg_exe, fg_norm) == 0 &&
+                    app->assist_last_target >= 0) {
+                    return 0;
+                }
+                snprintf(app->last_fg_exe, sizeof(app->last_fg_exe), "%s", fg_norm);
+
+                EnterCriticalSection(&app->state_lock);
+                bool is_ble = (app->hid_session.active_link == KC_LINK_BLE);
+                bool telem_valid = app->hid_session.telemetry.valid;
+                uint8_t cur_prof = app->hid_session.telemetry.profile_current;
+                kc_m7_assist_config_t cfg_copy = app->assist;
+                LeaveCriticalSection(&app->state_lock);
+                if (is_ble) {
+                    return 0;
+                }
+
+                uint8_t target_prof = 0U;
+                if (kc_m7_assist_match_exe(&cfg_copy, fg_norm, &target_prof)) {
+                    bool already_active = (app->assist_last_target == (int)target_prof) ||
+                                          (telem_valid && cur_prof == target_prof &&
+                                           app->assist_last_target < 0);
+                    if (!already_active) {
+                        app->assist_last_target = (int)target_prof;
+                        kc_tray_queue_profile_switch(app, (int)target_prof, false, true);
+                    } else if (app->assist_last_target < 0) {
+                        app->assist_last_target = (int)target_prof;
+                    }
+                }
             }
             return 0;
 
@@ -1869,6 +2218,11 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             KillTimer(hwnd, TIMER_USB_REFRESH);
             KillTimer(hwnd, TIMER_INPUT_WAKE);
             KillTimer(hwnd, TIMER_TRAY_RETRY);
+            KillTimer(hwnd, TIMER_ASSIST_SWITCH);
+            if (app->fg_hook) {
+                UnhookWinEvent(app->fg_hook);
+                app->fg_hook = NULL;
+            }
             kc_set_raw_mouse_watch(app, false);
             EnterCriticalSection(&app->state_lock);
             if (app->prot_dirty) {
@@ -1971,6 +2325,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
         g_app.cli_target_override ? g_app.target_interface : -1);
 
     InitializeCriticalSection(&g_app.state_lock);
+    g_app.assist_last_target = -1;
+    g_app.pending_profile_switch = -1;
     kc_hid_session_init(&g_app.hid_session);
     kc_poll_state_init(&g_app.poll_state);
     kc_icon_cache_init(&g_app.icon_cache);
@@ -2031,6 +2387,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
 
     ChangeWindowMessageFilterEx(g_app.hwnd, g_app.wm_taskbar_created, MSGFLT_ALLOW, NULL);
     ChangeWindowMessageFilterEx(g_app.hwnd, WM_APP_REMOTE_REFRESH, MSGFLT_ALLOW, NULL);
+    ChangeWindowMessageFilterEx(g_app.hwnd, WM_APP_RELOAD_CONFIG, MSGFLT_ALLOW, NULL);
+
+    kc_tray_reload_m7_config(&g_app);
 
     GUID hid_guid;
     HidD_GetHidGuid(&hid_guid);

@@ -1,0 +1,55 @@
+name: Bug Report
+description: Report a bug, protocol mismatch, or UI glitch in Keychron Mouse Suite
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Mouse model and USB VID/PID
+      description: Example - Keychron M7 8K (0x3434:0xD056) with Ultra-Link 8K (0x3434:0xD028)
+      placeholder: Keychron M7 8K (0xD056) / Ultra-Link 8K (0xD028)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection mode
+      options:
+        - Wireless 2.4 GHz (dongle)
+        - Wired USB
+        - Bluetooth LE
+    validations:
+      required: true
+
+  - type: input
+    id: suite_version
+    attributes:
+      label: Keychron Mouse Suite version
+      placeholder: "2.2.0"
+    validations:
+      required: true
+
+  - type: input
+    id: windows_version
+    attributes:
+      label: Windows version and scaling
+      placeholder: "Windows 11 24H2 (125% scaling)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce and expected behavior
+      description: What did you do, what happened instead, and how often does it occur?
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics output (optional)
+      description: Paste output from tray "Copy diagnostics", "keychron-battery.exe --json --debug", or "keychron-mouse-gui.exe --dump-json"
+      render: json

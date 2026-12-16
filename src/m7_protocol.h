@@ -18,6 +18,8 @@
 #define KC_M7_MACRO_NAME_CAP       48U
 #define KC_M7_PROFILE_NAME_CAP     32U
 #define KC_M7_MAX_MACRO_CHUNKS     16U
+#define KC_M7_MAX_APP_RULES        32U
+#define KC_M7_APP_EXE_CAP          64U
 
 #define KC_M7_ACK_ID               0xE4U
 #define KC_M7_CMD_DEV_INFO         0x02U
@@ -69,7 +71,9 @@ typedef enum kc_m7_basic_mouse {
     KC_M7_MOUSE_SCROLL_UP = 0x000200U,
     KC_M7_MOUSE_SCROLL_DOWN = 0x00FE00U,
     KC_M7_MOUSE_SCROLL_LEFT = 0x0000FEU,
-    KC_M7_MOUSE_SCROLL_RIGHT = 0x000002U
+    KC_M7_MOUSE_SCROLL_RIGHT = 0x000002U,
+    KC_M7_MOUSE_SCROLL_LEFT_SUSTAIN = 0x4000FFU,
+    KC_M7_MOUSE_SCROLL_RIGHT_SUSTAIN = 0x400001U
 } kc_m7_basic_mouse_t;
 
 typedef enum kc_m7_loop_op {
@@ -145,6 +149,7 @@ typedef struct kc_m7_features {
     bool sleep_support;
     bool pair_key_support;
     bool angle_support;
+    bool scroll_sustain_support;
     bool dpi_separate_support;
     bool report_rate_separate_support;
     bool report_rate_7level_support;
@@ -234,11 +239,26 @@ typedef struct kc_m7_macro {
     kc_m7_macro_event_t events[KC_M7_MAX_MACRO_EVENTS];
 } kc_m7_macro_t;
 
+typedef struct kc_m7_app_rule {
+    char exe_name[KC_M7_APP_EXE_CAP];
+    uint8_t profile_index;
+    bool enabled;
+} kc_m7_app_rule_t;
+
+typedef struct kc_m7_assist_config {
+    bool enabled;
+    uint8_t default_profile;
+    bool restore_default;
+    uint8_t rule_count;
+    kc_m7_app_rule_t rules[KC_M7_MAX_APP_RULES];
+} kc_m7_assist_config_t;
+
 typedef struct kc_m7_macro_library {
     uint8_t count;
     kc_m7_macro_t macros[KC_M7_MAX_MACROS];
     char profile_names[KC_M7_MAX_PROFILES][KC_M7_PROFILE_NAME_CAP];
     bool left_click_lock;
+    kc_m7_assist_config_t assist;
 } kc_m7_macro_library_t;
 
 typedef struct kc_m7_pair_keys {
@@ -289,6 +309,7 @@ size_t kc_m7_build_polling_set_req(uint8_t *buf, size_t cap, const kc_m7_polling
 size_t kc_m7_build_polling_sep_get_req(uint8_t *buf, size_t cap);
 size_t kc_m7_build_polling_sep_set_req(uint8_t *buf, size_t cap, const kc_m7_polling_config_t *poll);
 size_t kc_m7_build_sensor_set_req(uint8_t *buf, size_t cap, const kc_m7_sensor_config_t *sensor);
+size_t kc_m7_build_angle_set_req(uint8_t *buf, size_t cap, bool enable, int8_t angle_deg, bool lod_level_support);
 size_t kc_m7_build_debounce_set_req(uint8_t *buf, size_t cap, uint8_t debounce_ms, int key_idx);
 size_t kc_m7_build_sleep_get_req(uint8_t *buf, size_t cap);
 size_t kc_m7_build_sleep_set_req(uint8_t *buf, size_t cap, uint8_t minutes);
@@ -328,6 +349,11 @@ bool kc_m7_decode_macro_body(const uint8_t *body, size_t body_len, kc_m7_macro_t
 /* Local library & profile JSON serialization/parsing */
 void kc_m7_macro_library_init(kc_m7_macro_library_t *lib);
 void kc_m7_profile_snapshot_init(kc_m7_profile_snapshot_t *snap);
+
+/* App-specific auto-switching (Keychron Assist) helpers */
+void kc_m7_assist_normalize_exe(const char *src, char *dst, size_t cap);
+bool kc_m7_assist_is_ignored_exe(const char *exe_name);
+bool kc_m7_assist_match_exe(const kc_m7_assist_config_t *cfg, const char *exe_name, uint8_t *out_profile);
 
 bool kc_m7_profile_to_json(const kc_m7_profile_snapshot_t *snap, char *out, size_t cap, size_t *out_len);
 bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapshot_t *out);

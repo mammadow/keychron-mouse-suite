@@ -443,7 +443,7 @@ static void kc_gui_layout(kc_gui_app_t *app) {
     }
 
     /* Segmented Navigation Bar Buttons */
-    static const int k_nav_widths[KC_GUI_TAB_COUNT] = {134, 178, 102, 102, 108};
+    static const int k_nav_widths[KC_GUI_TAB_COUNT] = {134, 178, 102, 102, 108, 118};
     int nx = kc_scale(app, 14);
     int ny = hdr_h + 1;
     int nh = nav_h - 1;
@@ -467,6 +467,7 @@ static void kc_gui_layout(kc_gui_app_t *app) {
     kc_gui_keys_layout(app, &page_rc);
     kc_gui_macros_layout(app, &page_rc);
     kc_gui_aim_layout(app, &page_rc);
+    kc_gui_assist_layout(app, &page_rc);
 }
 
 void kc_gui_switch_tab(kc_gui_app_t *app, int tab_idx) {
@@ -495,6 +496,8 @@ void kc_gui_switch_tab(kc_gui_app_t *app, int tab_idx) {
     }
     if (tab_idx == 4) {
         kc_ra_probe_status(app->aim.writer_path, &app->ra_status);
+    } else if (tab_idx == 5) {
+        kc_gui_assist_refresh_running_apps(app);
     }
     app->active_tab = tab_idx;
     for (int i = 0; i < KC_GUI_TAB_COUNT; ++i) {
@@ -507,9 +510,18 @@ void kc_gui_switch_tab(kc_gui_app_t *app, int tab_idx) {
     }
     if (tab_idx == 4) {
         kc_gui_aim_sync(app);
+    } else if (tab_idx == 5) {
+        kc_gui_assist_sync(app);
     }
     if (app->tab_pages[tab_idx]) {
         InvalidateRect(app->tab_pages[tab_idx], NULL, TRUE);
+    }
+}
+
+void kc_gui_notify_tray_reload(void) {
+    HWND tw = FindWindowW(KC_TRAY_WND_CLASS, NULL);
+    if (tw) {
+        PostMessageW(tw, WM_APP_TRAY_RELOAD_CONFIG, 0, 0);
     }
 }
 
@@ -528,6 +540,7 @@ void kc_gui_sync_all_tabs(kc_gui_app_t *app) {
     kc_gui_keys_sync(app);
     kc_gui_macros_sync(app);
     kc_gui_aim_sync(app);
+    kc_gui_assist_sync(app);
     app->suppressing_sync = prev;
 
     InvalidateRect(app->hwnd, NULL, FALSE);
@@ -837,6 +850,13 @@ static DWORD WINAPI kc_gui_worker_proc(LPVOID param) {
                 wcsncpy(res->message, reload_after ? L"Sensor settings saved to mouse." : err, 191);
                 break;
 
+            case KC_JOB_SET_ANGLE:
+                res->status = kc_m7_hid_set_angle(
+                    &app->hid, job.bool_arg, job.i8_arg, job.features.lod_level_support, err);
+                reload_after = (res->status == KC_HID_OK);
+                wcsncpy(res->message, reload_after ? L"Sensor angle calibration saved to mouse." : err, 191);
+                break;
+
             case KC_JOB_SET_DEBOUNCE:
                 res->status = kc_m7_hid_set_debounce(&app->hid, job.u8_arg, -1, err);
                 reload_after = (res->status == KC_HID_OK);
@@ -886,10 +906,14 @@ static DWORD WINAPI kc_gui_worker_proc(LPVOID param) {
                 break;
 
             case KC_JOB_RESET:
+                if (job.bool_arg) {
+                    (void)kc_m7_hid_set_debounce(&app->hid, 8U, -1, err);
+                    res->u8_arg = 0xFFU;
+                }
                 res->status = kc_m7_hid_reset(&app->hid, job.bool_arg, job.u8_arg,
                                               job.snap.base.raw_feat1, job.snap.base.raw_feat2, err);
                 if (res->status == KC_HID_OK) {
-                    if (WaitForSingleObject(app->stop_event, job.bool_arg ? 800U : 250U) != WAIT_OBJECT_0) {
+                    if (WaitForSingleObject(app->stop_event, job.bool_arg ? 2500U : 250U) != WAIT_OBJECT_0) {
                         reload_after = true;
                     }
                 }
@@ -999,7 +1023,8 @@ static LRESULT CALLBACK kc_tab_page_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
                     return (LRESULT)th->br_readonly;
                 }
                 int cid = ctrl ? GetDlgCtrlID(ctrl) : 0;
-                bool muted = (cid == IDC_AIM_STATS_LBL || cid == IDC_AIM_RA_STATUS || cid == IDC_PERF_FACTORY_DESC);
+                bool muted = (cid == IDC_AIM_STATS_LBL || cid == IDC_AIM_RA_STATUS ||
+                              cid == IDC_PERF_FACTORY_DESC || cid == IDC_AST_TRAY_LBL);
                 SetBkMode(dc, OPAQUE);
                 SetBkColor(dc, th->bg_card);
                 SetTextColor(dc, (ctrl && !IsWindowEnabled(ctrl)) ? th->text_muted
@@ -1184,6 +1209,8 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                     if (!kc_gui_save_library(&app->library)) {
                         MessageBoxW(hwnd, L"Failed to save profile label to AppData.",
                                     L"Save Error", MB_OK | MB_ICONWARNING);
+                    } else {
+                        kc_gui_notify_tray_reload();
                     }
                     kc_gui_sync_all_tabs(app);
                     wchar_t msg_w[96];
@@ -1250,7 +1277,8 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             if (kc_gui_perf_handle_command(app, id, code, ctrl) ||
                 kc_gui_keys_handle_command(app, id, code, ctrl) ||
                 kc_gui_macros_handle_command(app, id, code, ctrl) ||
-                kc_gui_aim_handle_command(app, id, code, ctrl)) {
+                kc_gui_aim_handle_command(app, id, code, ctrl) ||
+                kc_gui_assist_handle_command(app, id, code, ctrl)) {
                 return 0;
             }
             break;
@@ -1280,7 +1308,8 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                     return cd_res;
                 }
             }
-            if (kc_gui_keys_handle_notify(app, nm)) {
+            if (kc_gui_keys_handle_notify(app, nm) ||
+                kc_gui_assist_handle_notify(app, nm)) {
                 return 0;
             }
             break;
@@ -1324,6 +1353,17 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             if (res->kind == KC_JOB_READ_MACRO && res->has_macro) {
                 kc_gui_macros_on_device_macro_loaded(app, &res->macro);
             }
+            if (res->kind == KC_JOB_RESET && res->status == KC_HID_OK && res->u8_arg == 0xFFU) {
+                app->library.left_click_lock = true;
+                (void)kc_gui_save_library(&app->library);
+            }
+            if (res->status == KC_HID_OK &&
+                (res->kind == KC_JOB_SWITCH_PROFILE || res->kind == KC_JOB_SET_DPI ||
+                 res->kind == KC_JOB_SET_POLLING || res->kind == KC_JOB_SET_SENSOR ||
+                 res->kind == KC_JOB_SET_ANGLE || res->kind == KC_JOB_RESET ||
+                 res->kind == KC_JOB_APPLY_SNAPSHOT)) {
+                kc_gui_notify_tray_reload();
+            }
             kc_gui_sync_all_tabs(app);
             kc_gui_set_status(app, res->message);
             free(res);
@@ -1337,6 +1377,27 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             }
             return 0;
         }
+
+        case WM_APP_TRAY_SYNC: {
+            (void)kc_gui_load_library(&app->library);
+            kc_gui_sync_all_tabs(app);
+            EnterCriticalSection(&app->q_lock);
+            bool is_busy = app->busy;
+            LeaveCriticalSection(&app->q_lock);
+            if (!is_busy) {
+                kc_gui_job_t sync_job;
+                memset(&sync_job, 0, sizeof(sync_job));
+                sync_job.kind = KC_JOB_READ_ALL;
+                kc_gui_enqueue_job(app, &sync_job, L"Syncing mouse state with tray...");
+            }
+            return 0;
+        }
+
+        case WM_APP_SELECT_TAB:
+            if ((int)wparam >= 0 && (int)wparam < KC_GUI_TAB_COUNT) {
+                kc_gui_switch_tab(app, (int)wparam);
+            }
+            return 0;
 
         case WM_DEVICECHANGE:
             if (wparam == DBT_DEVICEARRIVAL || wparam == DBT_DEVICEREMOVECOMPLETE) {
@@ -1499,11 +1560,15 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     (void)hprev;
     (void)cmdline;
 
+    SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
+    SetDllDirectoryW(L"");
+
     int argc = 0;
     LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool dump_json = false;
     bool show_version = false;
     bool show_help = false;
+    int initial_tab = -1;
     if (argv) {
         for (int i = 1; i < argc; ++i) {
             if (wcscmp(argv[i], L"--dump-json") == 0) {
@@ -1512,6 +1577,14 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
                 show_version = true;
             } else if (wcscmp(argv[i], L"--help") == 0 || wcscmp(argv[i], L"-h") == 0 || wcscmp(argv[i], L"/?") == 0) {
                 show_help = true;
+            } else if (wcscmp(argv[i], L"--tab") == 0 && i + 1 < argc) {
+                const wchar_t *tv = argv[++i];
+                if (_wcsicmp(tv, L"dpi") == 0 || wcscmp(tv, L"1") == 0) initial_tab = 0;
+                else if (_wcsicmp(tv, L"perf") == 0 || wcscmp(tv, L"2") == 0) initial_tab = 1;
+                else if (_wcsicmp(tv, L"keys") == 0 || wcscmp(tv, L"3") == 0) initial_tab = 2;
+                else if (_wcsicmp(tv, L"macros") == 0 || wcscmp(tv, L"4") == 0) initial_tab = 3;
+                else if (_wcsicmp(tv, L"aim") == 0 || wcscmp(tv, L"5") == 0) initial_tab = 4;
+                else if (_wcsicmp(tv, L"assist") == 0 || _wcsicmp(tv, L"auto") == 0 || wcscmp(tv, L"6") == 0) initial_tab = 5;
             }
         }
         LocalFree(argv);
@@ -1525,7 +1598,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     if (show_help) {
         kc_gui_emit_cli_text(
             L"keychron-mouse-gui v" L"" KC_APP_VERSION L"\r\n"
-            L"Usage: keychron-mouse-gui [--version] [--help] [--dump-json]\r\n"
+            L"Usage: keychron-mouse-gui [--tab <name|1-6>] [--version] [--help] [--dump-json]\r\n"
+            L"  --tab <t>     Open directly to dpi, perf, keys, macros, aim, or assist (1-6)\r\n"
             L"  --dump-json   Print full Keychron M7 device state as JSON to stdout\r\n"
             L"  --version     Show version information\r\n"
             L"  --help        Show this help text\r\n",
@@ -1557,6 +1631,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
             }
             HWND target = GetLastActivePopup(existing);
             SetForegroundWindow(target ? target : existing);
+            if (initial_tab >= 0 && initial_tab < KC_GUI_TAB_COUNT) {
+                PostMessageW(existing, WM_APP_SELECT_TAB, (WPARAM)initial_tab, 0);
+            }
         }
         CloseHandle(g_gui.instance_mutex);
         return 0;
@@ -1679,7 +1756,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
         L"Performance && Power",
         L"Buttons",
         L"Macros",
-        L"Aim Lab"
+        L"Aim Lab",
+        L"Auto-Switch"
     };
     for (int i = 0; i < KC_GUI_TAB_COUNT; ++i) {
         g_gui.nav_tabs[i] = CreateWindowExW(
@@ -1699,7 +1777,11 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     kc_gui_keys_create_page(&g_gui);
     kc_gui_macros_create_page(&g_gui);
     kc_gui_aim_create_page(&g_gui);
+    kc_gui_assist_create_page(&g_gui);
     kc_theme_refresh_tree(&g_gui);
+
+    ChangeWindowMessageFilterEx(g_gui.hwnd, WM_APP_TRAY_SYNC, MSGFLT_ALLOW, NULL);
+    ChangeWindowMessageFilterEx(g_gui.hwnd, WM_APP_SELECT_TAB, MSGFLT_ALLOW, NULL);
 
     g_gui.q_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     g_gui.stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -1716,6 +1798,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
 
     kc_gui_layout(&g_gui);
     kc_gui_sync_all_tabs(&g_gui);
+    if (initial_tab >= 0 && initial_tab < KC_GUI_TAB_COUNT) {
+        kc_gui_switch_tab(&g_gui, initial_tab);
+    }
     ShowWindow(g_gui.hwnd, (show != 0) ? show : SW_SHOW);
     UpdateWindow(g_gui.hwnd);
 
@@ -1742,7 +1827,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
         }
         if (!g_gui.capturing_key && !g_gui.recording_macro &&
             msg.message == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
-            if (msg.wParam >= '1' && msg.wParam <= '5') {
+            if (msg.wParam >= '1' && msg.wParam < (WPARAM)('1' + KC_GUI_TAB_COUNT)) {
                 kc_gui_switch_tab(&g_gui, (int)(msg.wParam - '1'));
                 continue;
             }

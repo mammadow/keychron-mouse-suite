@@ -62,6 +62,18 @@ typedef struct kc_poll_state {
  */
 size_t kc_build_status_report(uint8_t *buf, size_t buf_cap, uint16_t report_len);
 
+typedef struct kc_mouse_telemetry {
+    bool valid;
+    uint8_t profile_current;
+    uint8_t profile_count;
+    uint8_t dpi_stage;
+    uint8_t dpi_stage_count;
+    uint16_t dpi_value;
+    uint8_t poll_stage;
+    uint8_t poll_stage_count;
+    uint32_t polling_hz;
+} kc_mouse_telemetry_t;
+
 /**
  * Validate and extract battery percentage (0..100) and charging bit (0x80)
  * from a Keychron 0xB4 0x06 packet.
@@ -70,6 +82,15 @@ bool kc_parse_battery_status(const uint8_t *buf,
                              size_t len,
                              uint8_t *out_pct,
                              bool *out_charging);
+
+/**
+ * Decode active profile, active DPI stage/value, and active polling rate (Hz)
+ * from a 63+ byte Keychron 0xB4 0x06 base-status response packet.
+ */
+bool kc_parse_status_telemetry(const uint8_t *buf,
+                               size_t len,
+                               uint8_t work_mode,
+                               kc_mouse_telemetry_t *out);
 
 /** Convenience wrapper extracting only percentage (0..100). */
 bool kc_parse_battery_response(const uint8_t *buf, size_t len, uint8_t *out_pct);

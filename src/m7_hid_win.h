@@ -13,6 +13,9 @@ typedef struct kc_m7_hid {
     kc_hid_device_info_t dev_info;
     bool connected;
     uint8_t work_mode; /* 0 = USB wired, 1 = 2.4GHz Ultra-Link */
+    uint16_t target_vid;
+    uint16_t target_pid;
+    int target_interface;
     HANDLE io_event;
     HANDLE cancel_event;
 } kc_m7_hid_t;
@@ -32,6 +35,7 @@ typedef struct kc_m7_full_state {
 } kc_m7_full_state_t;
 
 void kc_m7_hid_init(kc_m7_hid_t *dev, HANDLE cancel_event);
+void kc_m7_hid_set_target(kc_m7_hid_t *dev, uint16_t vid, uint16_t pid, int interface_num);
 void kc_m7_hid_close(kc_m7_hid_t *dev);
 
 kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out);
@@ -40,6 +44,7 @@ kc_hid_status_t kc_m7_hid_set_profile(kc_m7_hid_t *dev, uint8_t prof_idx, uint8_
 kc_hid_status_t kc_m7_hid_set_dpi(kc_m7_hid_t *dev, const kc_m7_dpi_config_t *dpi, bool xy_mode, uint16_t fw_ver, wchar_t err[192]);
 kc_hid_status_t kc_m7_hid_set_polling(kc_m7_hid_t *dev, const kc_m7_polling_config_t *poll, bool separate_mode, wchar_t err[192]);
 kc_hid_status_t kc_m7_hid_set_sensor(kc_m7_hid_t *dev, const kc_m7_sensor_config_t *sensor, wchar_t err[192]);
+kc_hid_status_t kc_m7_hid_set_angle(kc_m7_hid_t *dev, bool enable, int8_t angle_deg, bool lod_level_support, wchar_t err[192]);
 kc_hid_status_t kc_m7_hid_set_debounce(kc_m7_hid_t *dev, uint8_t ms, int key_idx, wchar_t err[192]);
 kc_hid_status_t kc_m7_hid_set_sleep(kc_m7_hid_t *dev, uint8_t minutes, wchar_t err[192]);
 kc_hid_status_t kc_m7_hid_set_pair_keys(kc_m7_hid_t *dev, uint8_t mask, uint8_t hold_sec, wchar_t err[192]);

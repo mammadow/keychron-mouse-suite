@@ -155,6 +155,8 @@ bool kc_gui_perf_create_pages(kc_gui_app_t *app) {
                            app, KC_BTN_PRIMARY);
     kc_theme_attach_button(kc_mk_ctrl(p0, hi, fui, L"BUTTON", L"Reset Polling Defaults", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_POLL_RESET),
                            app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk_ctrl(p0, hi, fui, L"BUTTON", L"Live Hz && Click Tester...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_POLL_TEST),
+                           app, KC_BTN_SECONDARY);
 
     /* ---- Tab 2: Performance & Power ---- */
     kc_mk_ctrl(p1, hi, fui, L"STATIC", L"Lift-Off Distance (LOD):", 0, 0, 921);
@@ -174,6 +176,12 @@ bool kc_gui_perf_create_pages(kc_gui_app_t *app) {
     kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Lock Left Click (safety guard in Buttons tab)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_CHK_LEFTLOCK), app);
     kc_theme_attach_button(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Windows Mouse Settings...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_WIN_MOUSE_BTN),
                            app, KC_BTN_SECONDARY);
+    kc_mk_ctrl(p1, hi, fui, L"STATIC", L"Sensor Angle (-30\u00B0..+30\u00B0):", 0, 0, IDC_ANGLE_LBL);
+    HWND ed_ang = kc_mk_ctrl(p1, hi, fui, L"EDIT", L"0", ES_CENTER | WS_BORDER | WS_TABSTOP, 0, IDC_ANGLE_EDIT);
+    SendMessageW(ed_ang, EM_SETLIMITTEXT, 4, 0);
+    kc_theme_attach_edit(ed_ang, app);
+    kc_theme_attach_button(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Apply Angle", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_ANGLE_APPLY),
+                           app, KC_BTN_SUBTLE);
 
     /* Debounce Controls */
     kc_mk_ctrl(p1, hi, fui, L"STATIC", L"Global Debounce (ms):", 0, 0, 931);
@@ -332,11 +340,13 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     int pay = g2_y + g2_h - kc_scale(app, 44);
     MoveWindow(kc_t1(app, IDC_POLL_APPLY), x, pay, kc_scale(app, 176), kc_scale(app, 30), TRUE);
     MoveWindow(kc_t1(app, IDC_POLL_RESET), x + kc_scale(app, 186), pay, kc_scale(app, 176), kc_scale(app, 30), TRUE);
+    MoveWindow(kc_t1(app, IDC_POLL_TEST), x + kc_scale(app, 372), pay, kc_scale(app, 192), kc_scale(app, 30), TRUE);
 
     /* ---- Tab 2 Cards & Layout ---- */
     int col_w = (inner_w - cgap) / 2;
-    int t2_h1_min = kc_scale(app, 280);
-    int bh_min = kc_scale(app, 196);
+    bool ang_sup = app->dev.online && app->dev.features.angle_support;
+    int t2_h1_min = ang_sup ? kc_scale(app, 316) : kc_scale(app, 280);
+    int bh_min = ang_sup ? kc_scale(app, 188) : kc_scale(app, 196);
     int t2_h1 = (avail_h * 57) / 100;
     if (t2_h1 < t2_h1_min) t2_h1 = t2_h1_min;
     int bh = avail_h - t2_h1;
@@ -383,11 +393,15 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     MoveWindow(kc_t2(app, IDC_CHK_RIPPLE), lx, ly, lcw, kc_scale(app, 24), TRUE);
     ly += kc_scale(app, 25);
     MoveWindow(kc_t2(app, IDC_CHK_SCROLLREV), lx, ly, lcw, kc_scale(app, 24), TRUE);
-    ly += kc_scale(app, 30);
+    ly += kc_scale(app, ang_sup ? 28 : 30);
     MoveWindow(kc_t2(app, IDC_SENSOR_APPLY), lx, ly, kc_scale(app, 174), kc_scale(app, 30), TRUE);
     MoveWindow(kc_t2(app, IDC_WIN_MOUSE_BTN), lx + kc_scale(app, 184), ly, kc_scale(app, 188), kc_scale(app, 30), TRUE);
-    ly += kc_scale(app, 36);
+    ly += kc_scale(app, ang_sup ? 34 : 36);
     MoveWindow(kc_t2(app, IDC_CHK_LEFTLOCK), lx, ly, lcw, kc_scale(app, 24), TRUE);
+    ly += kc_scale(app, 28);
+    MoveWindow(kc_t2(app, IDC_ANGLE_LBL), lx, ly + kc_scale(app, 3), kc_scale(app, 180), kc_scale(app, 20), TRUE);
+    MoveWindow(kc_t2(app, IDC_ANGLE_EDIT), lx + kc_scale(app, 184), ly, kc_scale(app, 54), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t2(app, IDC_ANGLE_APPLY), lx + kc_scale(app, 246), ly, kc_scale(app, 108), kc_scale(app, 26), TRUE);
 
     /* Right column top: Debounce */
     int rx = rx0 + kc_scale(app, 18);
@@ -595,6 +609,19 @@ void kc_gui_perf_sync(kc_gui_app_t *app) {
     EnableWindow(kc_t2(app, IDC_CHK_SCROLLREV), on);
     EnableWindow(kc_t2(app, IDC_SENSOR_APPLY), on);
     SendMessageW(kc_t2(app, IDC_CHK_LEFTLOCK), BM_SETCHECK, app->library.left_click_lock ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    bool ang_sup = on && f->angle_support;
+    ShowWindow(kc_t2(app, IDC_ANGLE_LBL), ang_sup ? SW_SHOW : SW_HIDE);
+    ShowWindow(kc_t2(app, IDC_ANGLE_EDIT), ang_sup ? SW_SHOW : SW_HIDE);
+    ShowWindow(kc_t2(app, IDC_ANGLE_APPLY), ang_sup ? SW_SHOW : SW_HIDE);
+    EnableWindow(kc_t2(app, IDC_ANGLE_EDIT), ang_sup);
+    EnableWindow(kc_t2(app, IDC_ANGLE_APPLY), ang_sup);
+    {
+        wchar_t abuf[16];
+        _snwprintf(abuf, 16, L"%d", (int)app->sensor_draft.angle);
+        abuf[15] = L'\0';
+        SetWindowTextW(kc_t2(app, IDC_ANGLE_EDIT), abuf);
+    }
 
     SendMessageW(kc_t2(app, IDC_DEB_SLIDER), TBM_SETPOS, TRUE, (LPARAM)app->dev.snap.base.debounce_ms);
     wchar_t dbuf[16];
@@ -1127,6 +1154,10 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         }
         return true;
     }
+    if (id == IDC_POLL_TEST && code == BN_CLICKED) {
+        kc_gui_open_hz_tester(app);
+        return true;
+    }
     if (id == IDC_POLL_APPLY && code == BN_CLICKED) {
         (void)wm;
         kc_gui_job_t job;
@@ -1177,6 +1208,31 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
     }
     if (id == IDC_WIN_MOUSE_BTN && code == BN_CLICKED) {
         ShellExecuteW(app->hwnd, L"open", L"ms-settings:mousetouchpad", NULL, NULL, SW_SHOWNORMAL);
+        return true;
+    }
+    if (id == IDC_ANGLE_APPLY && code == BN_CLICKED) {
+        wchar_t abuf[16] = L"";
+        GetWindowTextW(kc_t2(app, IDC_ANGLE_EDIT), abuf, 15);
+        wchar_t *end = NULL;
+        long v = wcstol(abuf, &end, 10);
+        if (!end || end == abuf) {
+            v = (long)app->sensor_draft.angle;
+        }
+        if (v < -30) v = -30;
+        if (v > 30) v = 30;
+        app->sensor_draft.angle = (int8_t)v;
+        wchar_t norm_w[16];
+        _snwprintf(norm_w, 16, L"%ld", v);
+        norm_w[15] = L'\0';
+        SetWindowTextW(kc_t2(app, IDC_ANGLE_EDIT), norm_w);
+
+        kc_gui_job_t job;
+        memset(&job, 0, sizeof(job));
+        job.kind = KC_JOB_SET_ANGLE;
+        job.i8_arg = (int8_t)v;
+        job.bool_arg = (v != 0L);
+        job.features = app->dev.features;
+        kc_gui_enqueue_job(app, &job, L"Saving sensor angle calibration...");
         return true;
     }
     if (id == IDC_DEB_EDIT && code == EN_KILLFOCUS) {

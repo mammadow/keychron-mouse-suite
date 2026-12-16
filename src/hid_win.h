@@ -1,6 +1,8 @@
 #ifndef KEYCHRON_HID_WIN_H
 #define KEYCHRON_HID_WIN_H
 
+#include "protocol.h"
+
 #include <windows.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -60,6 +62,7 @@ typedef struct kc_hid_session {
     bool paired_probed;
     uint16_t paired_vid;
     uint16_t paired_pid;
+    kc_mouse_telemetry_t telemetry;
     uint64_t next_fallback_probe_ms;
 } kc_hid_session_t;
 

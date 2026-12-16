@@ -427,11 +427,17 @@ void kc_m7_format_binding(const kc_m7_key_binding_t *b, char *out, size_t cap) {
             snprintf(out, cap, "Default (%s)", def_lbl);
             break;
         case KC_M7_FUN_MOUSE: {
-            const char *lbl = kc_find_named_label(
-                k_basic_mouse_actions,
-                sizeof(k_basic_mouse_actions) / sizeof(k_basic_mouse_actions[0]),
-                b->mouse_code);
-            snprintf(out, cap, "%s", lbl ? lbl : "Mouse Button");
+            if (b->mouse_code == KC_M7_MOUSE_SCROLL_LEFT_SUSTAIN) {
+                snprintf(out, cap, "Scroll Left (Hold)");
+            } else if (b->mouse_code == KC_M7_MOUSE_SCROLL_RIGHT_SUSTAIN) {
+                snprintf(out, cap, "Scroll Right (Hold)");
+            } else {
+                const char *lbl = kc_find_named_label(
+                    k_basic_mouse_actions,
+                    sizeof(k_basic_mouse_actions) / sizeof(k_basic_mouse_actions[0]),
+                    b->mouse_code);
+                snprintf(out, cap, "%s", lbl ? lbl : "Mouse Button");
+            }
             break;
         }
         case KC_M7_FUN_KEYBOARD: {
@@ -717,6 +723,7 @@ void kc_m7_resolve_features(const kc_m7_device_info_t *info,
     out->sleep_support = true;
     out->pair_key_support = ((f2 >> 1) & 1U) != 0U;
     out->angle_support = ((f2 >> 2) & 1U) != 0U;
+    out->scroll_sustain_support = (f2 & 0x80U) != 0U;
     out->dpi_separate_support = (f3 & 0x01U) != 0U;
     out->report_rate_separate_support = ((f3 >> 1) & 1U) != 0U;
     out->report_rate_7level_support = (f3 & 0x80U) != 0U;
@@ -1009,6 +1016,23 @@ size_t kc_m7_build_sensor_set_req(uint8_t *buf, size_t cap, const kc_m7_sensor_c
     r[6] = sensor->scroll_reverse ? 2U : 1U;
     r[8] = sensor->fps20k ? 2U : 1U;
     r[11] = sensor->lod_level;
+    return n;
+}
+
+size_t kc_m7_build_angle_set_req(uint8_t *buf, size_t cap, bool enable, int8_t angle_deg, bool lod_level_support) {
+    size_t n = kc_init_report64(buf, cap, KEYCHRON_REPORT_ID_INFO, KC_M7_CMD_SENSOR);
+    if (n == 0U) {
+        return 0U;
+    }
+    int clamped = (int)angle_deg;
+    if (clamped < -30) clamped = -30;
+    if (clamped > 30) clamped = 30;
+    uint8_t *r = buf + 1;
+    r[9] = enable ? 2U : 0U;
+    r[10] = (uint8_t)(int8_t)clamped;
+    if (lod_level_support) {
+        r[11] = 255U;
+    }
     return n;
 }
 
@@ -1448,9 +1472,113 @@ void kc_m7_macro_library_init(kc_m7_macro_library_t *lib) {
     }
     memset(lib, 0, sizeof(*lib));
     lib->left_click_lock = true;
+    lib->assist.restore_default = true;
     for (uint8_t i = 0U; i < KC_M7_MAX_PROFILES; ++i) {
         snprintf(lib->profile_names[i], KC_M7_PROFILE_NAME_CAP, "Profile %u", (unsigned)i + 1U);
     }
+}
+
+static bool kc_ascii_ieq(const char *a, const char *b) {
+    if (!a || !b) {
+        return false;
+    }
+    while (*a && *b) {
+        char ca = (char)tolower((unsigned char)*a);
+        char cb = (char)tolower((unsigned char)*b);
+        if (ca != cb) {
+            return false;
+        }
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+void kc_m7_assist_normalize_exe(const char *src, char *dst, size_t cap) {
+    if (!dst || cap == 0U) {
+        return;
+    }
+    dst[0] = '\0';
+    if (!src) {
+        return;
+    }
+    const char *base = src;
+    for (const char *p = src; *p != '\0'; ++p) {
+        if (*p == '\\' || *p == '/') {
+            base = p + 1;
+        }
+    }
+    while (*base == ' ' || *base == '\t' || (*base != '\0' && (unsigned char)*base < 0x20U)) {
+        base++;
+    }
+    size_t pos = 0U;
+    for (const char *p = base; *p != '\0' && pos + 1U < cap; ++p) {
+        unsigned char uc = (unsigned char)*p;
+        if (uc < 0x20U) {
+            continue;
+        }
+        if (uc >= (unsigned char)'A' && uc <= (unsigned char)'Z') {
+            uc = (unsigned char)(uc + ((unsigned char)'a' - (unsigned char)'A'));
+        }
+        dst[pos++] = (char)uc;
+    }
+    while (pos > 0U && (dst[pos - 1U] == ' ' || dst[pos - 1U] == '\t')) {
+        pos--;
+    }
+    dst[pos] = '\0';
+}
+
+bool kc_m7_assist_is_ignored_exe(const char *exe_name) {
+    static const char *k_ignored[7] = {
+        "keychron-mouse-gui.exe",
+        "keychron-battery-tray.exe",
+        "shellexperiencehost.exe",
+        "startmenuexperiencehost.exe",
+        "searchhost.exe",
+        "searchapp.exe",
+        "lockapp.exe"
+    };
+    char norm[KC_M7_APP_EXE_CAP];
+    kc_m7_assist_normalize_exe(exe_name, norm, sizeof(norm));
+    if (norm[0] == '\0') {
+        return false;
+    }
+    for (size_t i = 0U; i < sizeof(k_ignored) / sizeof(k_ignored[0]); ++i) {
+        if (kc_ascii_ieq(norm, k_ignored[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool kc_m7_assist_match_exe(const kc_m7_assist_config_t *cfg, const char *exe_name, uint8_t *out_profile) {
+    if (!cfg || !cfg->enabled || !out_profile) {
+        return false;
+    }
+    char norm[KC_M7_APP_EXE_CAP];
+    kc_m7_assist_normalize_exe(exe_name, norm, sizeof(norm));
+    if (norm[0] == '\0') {
+        return false;
+    }
+    uint8_t n = (cfg->rule_count <= KC_M7_MAX_APP_RULES) ? cfg->rule_count : KC_M7_MAX_APP_RULES;
+    for (uint8_t i = 0U; i < n; ++i) {
+        if (!cfg->rules[i].enabled || cfg->rules[i].exe_name[0] == '\0') {
+            continue;
+        }
+        char rule_norm[KC_M7_APP_EXE_CAP];
+        kc_m7_assist_normalize_exe(cfg->rules[i].exe_name, rule_norm, sizeof(rule_norm));
+        if (rule_norm[0] != '\0' && kc_ascii_ieq(norm, rule_norm)) {
+            *out_profile = (cfg->rules[i].profile_index < KC_M7_MAX_PROFILES)
+                ? cfg->rules[i].profile_index : 0U;
+            return true;
+        }
+    }
+    if (cfg->restore_default) {
+        *out_profile = (cfg->default_profile < KC_M7_MAX_PROFILES)
+            ? cfg->default_profile : 0U;
+        return true;
+    }
+    return false;
 }
 
 void kc_m7_profile_snapshot_init(kc_m7_profile_snapshot_t *snap) {
@@ -1526,6 +1654,12 @@ static void kc_jb_str(kc_jbuf_t *jb, const char *s) {
     kc_jb_raw(jb, "\"");
     kc_jb_raw(jb, esc);
     kc_jb_raw(jb, "\"");
+}
+
+static void kc_jb_fmt_i(kc_jbuf_t *jb, const char *fmt, int val) {
+    char tmp[32];
+    snprintf(tmp, sizeof(tmp), fmt, val);
+    kc_jb_raw(jb, tmp);
 }
 
 static void kc_jb_write_macro_obj(kc_jbuf_t *jb, const kc_m7_macro_t *m) {
@@ -1608,6 +1742,7 @@ bool kc_m7_profile_to_json(const kc_m7_profile_snapshot_t *snap, char *out, size
     kc_jb_fmt(&jb, ",\"motion_sync\":%u", snap->base.sensor.motion_sync ? 1U : 0U);
     kc_jb_fmt(&jb, ",\"scroll_reverse\":%u", snap->base.sensor.scroll_reverse ? 1U : 0U);
     kc_jb_fmt(&jb, ",\"fps20k\":%u", snap->base.sensor.fps20k ? 1U : 0U);
+    kc_jb_fmt_i(&jb, ",\"sensor_angle\":%d", (int)snap->base.sensor.angle);
     kc_jb_fmt(&jb, ",\"debounce_ms\":%u", snap->base.debounce_ms);
     kc_jb_raw(&jb, ",\"key_debounce_ms\":[");
     for (size_t i = 0U; i < KC_M7_MAX_DEBOUNCE_KEYS; ++i) {
@@ -1673,7 +1808,28 @@ bool kc_m7_library_to_json(const kc_m7_macro_library_t *lib, char *out, size_t c
         if (i > 0U) kc_jb_raw(&jb, ",");
         kc_jb_write_macro_obj(&jb, &lib->macros[i]);
     }
-    kc_jb_raw(&jb, "]}\n");
+    kc_jb_raw(&jb, "],\"assist\":{\"enabled\":");
+    kc_jb_fmt(&jb, "%u", lib->assist.enabled ? 1U : 0U);
+    kc_jb_fmt(&jb, ",\"default_profile\":%u",
+              (lib->assist.default_profile < KC_M7_MAX_PROFILES) ? lib->assist.default_profile : 0U);
+    kc_jb_fmt(&jb, ",\"restore_default\":%u", lib->assist.restore_default ? 1U : 0U);
+    kc_jb_raw(&jb, ",\"rules\":[");
+    uint8_t rcnt = (lib->assist.rule_count <= KC_M7_MAX_APP_RULES) ? lib->assist.rule_count : KC_M7_MAX_APP_RULES;
+    bool first_r = true;
+    for (uint8_t i = 0U; i < rcnt; ++i) {
+        char norm[KC_M7_APP_EXE_CAP];
+        kc_m7_assist_normalize_exe(lib->assist.rules[i].exe_name, norm, sizeof(norm));
+        if (norm[0] == '\0') continue;
+        if (!first_r) kc_jb_raw(&jb, ",");
+        first_r = false;
+        kc_jb_raw(&jb, "{\"exe\":");
+        kc_jb_str(&jb, norm);
+        kc_jb_fmt(&jb, ",\"profile\":%u",
+                  (lib->assist.rules[i].profile_index < KC_M7_MAX_PROFILES)
+                      ? lib->assist.rules[i].profile_index : 0U);
+        kc_jb_fmt(&jb, ",\"enabled\":%u}", lib->assist.rules[i].enabled ? 1U : 0U);
+    }
+    kc_jb_raw(&jb, "]}}\n");
 
     if (jb.overflow) {
         return false;
@@ -1785,6 +1941,38 @@ static bool kc_js_u32(kc_jscan_t *js, uint32_t *out) {
     }
     if (out) {
         *out = (uint32_t)acc;
+    }
+    return true;
+}
+
+static bool kc_js_i32(kc_jscan_t *js, int32_t *out) {
+    kc_js_ws(js);
+    const char *save = js->p;
+    bool neg = false;
+    if (js->p < js->end && *js->p == '-') {
+        neg = true;
+        js->p++;
+    }
+    if (js->p >= js->end || !isdigit((unsigned char)*js->p)) {
+        js->p = save;
+        return false;
+    }
+    uint64_t acc = 0ULL;
+    uint64_t limit = neg ? 2147483648ULL : 2147483647ULL;
+    while (js->p < js->end && isdigit((unsigned char)*js->p)) {
+        acc = acc * 10ULL + (uint64_t)(*js->p - '0');
+        if (acc > limit) {
+            js->p = save;
+            return false;
+        }
+        js->p++;
+    }
+    if (js->p < js->end && (*js->p == '.' || *js->p == 'e' || *js->p == 'E')) {
+        js->p = save;
+        return false;
+    }
+    if (out) {
+        *out = neg ? (int32_t)(-(int64_t)acc) : (int32_t)acc;
     }
     return true;
 }
@@ -2095,6 +2283,15 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
                     if (!kc_js_consume(&js, ',')) return false;
                 }
             }
+        } else if (strcmp(key, "sensor_angle") == 0) {
+            int32_t ang = 0;
+            if (!kc_js_i32(&js, &ang)) {
+                if (!kc_js_skip_value(&js, 1)) return false;
+            } else {
+                if (ang < -30) ang = -30;
+                if (ang > 30) ang = 30;
+                out->base.sensor.angle = (int8_t)ang;
+            }
         } else {
             uint32_t v = 0U;
             if (!kc_js_u32(&js, &v)) {
@@ -2245,6 +2442,68 @@ bool kc_m7_library_from_json(const char *json, size_t len, kc_m7_macro_library_t
                         out->macros[out->count++] = m;
                     }
                     if (kc_js_consume(&js, ']')) break;
+                    if (!kc_js_consume(&js, ',')) return false;
+                }
+            }
+        } else if (strcmp(key, "assist") == 0) {
+            if (!kc_js_consume(&js, '{')) return false;
+            if (!kc_js_consume(&js, '}')) {
+                for (;;) {
+                    char ak[32];
+                    if (!kc_js_string(&js, ak, sizeof(ak)) || !kc_js_consume(&js, ':')) return false;
+                    if (strcmp(ak, "rules") == 0) {
+                        if (!kc_js_consume(&js, '[')) return false;
+                        if (!kc_js_consume(&js, ']')) {
+                            for (;;) {
+                                if (!kc_js_consume(&js, '{')) return false;
+                                kc_m7_app_rule_t rule;
+                                memset(&rule, 0, sizeof(rule));
+                                rule.enabled = true;
+                                if (!kc_js_consume(&js, '}')) {
+                                    for (;;) {
+                                        char rk[24];
+                                        if (!kc_js_string(&js, rk, sizeof(rk)) || !kc_js_consume(&js, ':')) {
+                                            return false;
+                                        }
+                                        if (strcmp(rk, "exe") == 0) {
+                                            char raw_exe[KC_M7_APP_EXE_CAP];
+                                            if (!kc_js_string(&js, raw_exe, sizeof(raw_exe))) return false;
+                                            kc_m7_assist_normalize_exe(raw_exe, rule.exe_name, sizeof(rule.exe_name));
+                                        } else {
+                                            uint32_t rv = 0U;
+                                            if (!kc_js_u32(&js, &rv)) {
+                                                if (!kc_js_skip_value(&js, 1)) return false;
+                                            } else if (strcmp(rk, "profile") == 0) {
+                                                rule.profile_index = (rv < KC_M7_MAX_PROFILES) ? (uint8_t)rv : 0U;
+                                            } else if (strcmp(rk, "enabled") == 0) {
+                                                rule.enabled = (rv != 0U);
+                                            }
+                                        }
+                                        if (kc_js_consume(&js, '}')) break;
+                                        if (!kc_js_consume(&js, ',')) return false;
+                                    }
+                                }
+                                if (rule.exe_name[0] != '\0' &&
+                                    out->assist.rule_count < KC_M7_MAX_APP_RULES) {
+                                    out->assist.rules[out->assist.rule_count++] = rule;
+                                }
+                                if (kc_js_consume(&js, ']')) break;
+                                if (!kc_js_consume(&js, ',')) return false;
+                            }
+                        }
+                    } else {
+                        uint32_t av = 0U;
+                        if (!kc_js_u32(&js, &av)) {
+                            if (!kc_js_skip_value(&js, 1)) return false;
+                        } else if (strcmp(ak, "enabled") == 0) {
+                            out->assist.enabled = (av != 0U);
+                        } else if (strcmp(ak, "default_profile") == 0) {
+                            out->assist.default_profile = (av < KC_M7_MAX_PROFILES) ? (uint8_t)av : 0U;
+                        } else if (strcmp(ak, "restore_default") == 0) {
+                            out->assist.restore_default = (av != 0U);
+                        }
+                    }
+                    if (kc_js_consume(&js, '}')) break;
                     if (!kc_js_consume(&js, ',')) return false;
                 }
             }
