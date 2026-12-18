@@ -62,6 +62,8 @@ typedef struct kc_hid_session {
     bool paired_probed;
     uint16_t paired_vid;
     uint16_t paired_pid;
+    bool proto_detected;
+    kc_mouse_proto_t active_proto;
     kc_mouse_telemetry_t telemetry;
     uint64_t next_fallback_probe_ms;
 } kc_hid_session_t;

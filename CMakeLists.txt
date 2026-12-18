@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_mouse_suite VERSION 2.2.0 LANGUAGES C)
+project(keychron_mouse_suite VERSION 2.3.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -86,6 +86,7 @@ target_link_libraries(keychron_win PUBLIC keychron_pure hid cfgmgr32 gdi32 user3
 
 add_executable(keychron-battery-tray WIN32
     src/tray_main.c
+    src/osd_win.c
     assets/tray.rc
 )
 target_compile_options(keychron-battery-tray PRIVATE ${KC_WARN_FLAGS} ${KC_OPT_FLAGS})
@@ -117,6 +118,7 @@ add_executable(keychron-mouse-gui WIN32
     src/gui_tab_aim.c
     src/gui_tab_assist.c
     src/gui_hz_tester.c
+    src/gui_batt_history.c
     src/gui_storage_win.c
     assets/gui.rc
 )

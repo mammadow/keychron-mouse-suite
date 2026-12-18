@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: mammadow.KeychronMouseSuite
+PackageVersion: REPLACE_WITH_TAG_VERSION
+PackageLocale: en-US
+Publisher: mammadow
+PublisherUrl: https://github.com/mammadow
+PublisherSupportUrl: https://github.com/mammadow/keychron-mouse-suite/issues
+PackageName: Keychron Mouse Suite
+PackageUrl: https://github.com/mammadow/keychron-mouse-suite
+License: MIT
+LicenseUrl: https://github.com/mammadow/keychron-mouse-suite/blob/main/LICENSE
+ShortDescription: Lightweight native C17/Win32 Windows tray monitor, configurator, Auto-Switch assistant, Aim Lab, and CLI for Keychron wireless mice.
+Tags:
+  - keychron
+  - mouse
+  - battery
+  - dpi
+  - gaming
+  - utility
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

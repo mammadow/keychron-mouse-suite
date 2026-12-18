@@ -1344,6 +1344,239 @@ static void test_v220_features(void) {
     }
 }
 
+static void test_v230_features(void) {
+    /* 1. Protocol enumeration & PID guessing */
+    KC_CHECK(strcmp(kc_proto_name(KC_PROTO_8K), "8k") == 0);
+    KC_CHECK(strcmp(kc_proto_name(KC_PROTO_KC_LITE), "kc_lite") == 0);
+    KC_CHECK(strcmp(kc_proto_name(KC_PROTO_8K_NORDIC), "8k_nordic") == 0);
+    KC_CHECK(strcmp(kc_proto_name(KC_PROTO_4K), "4k") == 0);
+    KC_CHECK(kc_guess_proto_for_pid(0xD056U, 0xFFC1U) == KC_PROTO_8K);
+    KC_CHECK(kc_guess_proto_for_pid(0xD037U, 0xFFC1U) == KC_PROTO_4K);
+    KC_CHECK(kc_guess_proto_for_pid(0xD046U, 0xFFC1U) == KC_PROTO_4K);
+
+    /* 2. Monitor push notification parser (8k, kc_lite, 4k, 8k_nordic) */
+    {
+        uint8_t p8k[64];
+        memset(p8k, 0, sizeof(p8k));
+        p8k[0] = KEYCHRON_REPORT_ID_RESP;
+        p8k[1] = 226U;
+        p8k[4] = 1U;
+        p8k[5] = 78U;
+        p8k[6] = 2U;
+        p8k[7] = 4U;
+        p8k[8] = 5U;
+        kc_monitor_event_t ev;
+        KC_CHECK(kc_parse_monitor_packet(p8k, sizeof(p8k), KC_PROTO_8K, &ev));
+        KC_CHECK(ev.has_base && ev.has_power && ev.charging && ev.battery_pct == 78U);
+        KC_CHECK(ev.dpi_stage == 2U && ev.poll_stage == 4U && ev.dpi_stage_count == 5U);
+
+        uint8_t prof_ev[8] = {KEYCHRON_REPORT_ID_RESP, 229U, 3U, 0U};
+        KC_CHECK(kc_parse_monitor_packet(prof_ev, sizeof(prof_ev), KC_PROTO_8K, &ev));
+        KC_CHECK(ev.has_profile && ev.profile_current == 3U);
+
+        uint8_t plite[64];
+        memset(plite, 0, sizeof(plite));
+        plite[0] = KEYCHRON_REPORT_ID_RESP;
+        plite[1] = 231U;
+        plite[2] = 2U;
+        plite[5] = 0U;
+        plite[6] = 64U;
+        plite[7] = 1U;
+        plite[8] = 2U;
+        KC_CHECK(kc_parse_monitor_packet(plite, sizeof(plite), KC_PROTO_KC_LITE, &ev));
+        KC_CHECK(ev.has_base && ev.has_power && !ev.charging && ev.battery_pct == 64U && ev.dpi_stage == 1U);
+
+        uint8_t p4k[64];
+        memset(p4k, 0, sizeof(p4k));
+        p4k[0] = 65U;
+        p4k[2] = 140U;
+        p4k[3] = 1U;
+        p4k[5] = 0U;
+        p4k[6] = 55U;
+        p4k[8] = 3U;
+        p4k[9] = 4U;
+        KC_CHECK(kc_parse_monitor_packet(p4k, sizeof(p4k), KC_PROTO_4K, &ev));
+        KC_CHECK(ev.has_base && ev.has_power && ev.battery_pct == 55U &&
+                 ev.dpi_stage == 3U && ev.poll_stage == 3U);
+
+        uint8_t pnord[65];
+        memset(pnord, 0, sizeof(pnord));
+        pnord[0] = 0U; /* Report ID prefix stripped cleanly */
+        pnord[1] = 65U;
+        pnord[3] = 140U;
+        pnord[4] = 1U;
+        pnord[11] = 1U;
+        pnord[12] = 91U;
+        pnord[13] = 2U;
+        pnord[14] = 4U;
+        pnord[28] = 3U;
+        KC_CHECK(kc_parse_monitor_packet(pnord, sizeof(pnord), KC_PROTO_8K_NORDIC, &ev));
+        KC_CHECK(ev.has_base && ev.has_profile && ev.has_power && ev.charging &&
+                 ev.battery_pct == 91U && ev.profile_current == 2U &&
+                 ev.dpi_stage == 4U && ev.poll_stage == 3U);
+
+        /* Regular polled 0xB4 0x06 status must NOT fire monitor event */
+        uint8_t poll6[64];
+        memset(poll6, 0, sizeof(poll6));
+        poll6[0] = KEYCHRON_REPORT_ID_RESP;
+        poll6[1] = KEYCHRON_CMD_STATUS;
+        KC_CHECK(!kc_parse_monitor_packet(poll6, sizeof(poll6), KC_PROTO_8K, &ev));
+    }
+
+    /* 3. Battery history CSV ring, deduplication, and endurance math */
+    {
+        kc_batt_sample_t ring[4];
+        size_t cnt = 0U;
+        kc_batt_sample_t s1 = {1700000000ULL, 90U, false, 4000U, false, 1U};
+        kc_batt_sample_t s_dup = {1700000060ULL, 90U, false, 4000U, false, 1U}; /* <5m, unchanged -> skip */
+        kc_batt_sample_t s2 = {1700003600ULL, 86U, false, 4000U, false, 1U}; /* 1h -> 4%/h */
+        kc_batt_sample_t s3 = {1700007200ULL, 82U, false, 1000U, false, 1U}; /* 4%/h, rate changed to 1k */
+        KC_CHECK(kc_batt_history_should_record(NULL, &s1));
+        KC_CHECK(!kc_batt_history_should_record(&s1, &s_dup));
+        KC_CHECK(kc_batt_history_should_record(&s1, &s2));
+        cnt = kc_batt_history_append(ring, cnt, 4U, &s1);
+        cnt = kc_batt_history_append(ring, cnt, 4U, &s2);
+        cnt = kc_batt_history_append(ring, cnt, 4U, &s3);
+        KC_CHECK(cnt == 3U);
+
+        char csv[1024];
+        size_t csv_len = 0U;
+        KC_CHECK(kc_batt_history_format_csv(ring, cnt, csv, sizeof(csv), &csv_len));
+        kc_batt_sample_t parsed[8];
+        size_t pn = kc_batt_history_parse_csv(csv, csv_len, parsed, 8U);
+        KC_CHECK(pn == 3U && parsed[1].pct == 86U && parsed[1].polling_hz == 4000U);
+
+        kc_batt_endurance_t end;
+        kc_batt_history_analyze(parsed, pn, 84U, &end);
+        KC_CHECK(end.sample_count == 3U && end.has_overall_rate);
+        KC_CHECK(end.buckets[2].measured && fabs(end.buckets[2].drain_pct_per_hr - 4.0) < 0.05);
+        KC_CHECK(fabs(end.buckets[2].full_hours - 25.0) < 0.5);
+        /* 8000 Hz bucket should inherit scaled non-zero fallback estimate from measured 4000 Hz */
+        KC_CHECK(!end.buckets[3].measured && end.buckets[3].full_hours > 0.0);
+
+        /* Ring wrap when cap is full */
+        kc_batt_sample_t s4 = {1700010800ULL, 82U, false, 1000U, false, 1U};
+        kc_batt_sample_t s5 = {1700014400ULL, 80U, false, 1000U, false, 1U};
+        cnt = kc_batt_history_append(ring, cnt, 4U, &s4);
+        cnt = kc_batt_history_append(ring, cnt, 4U, &s5);
+        KC_CHECK(cnt == 4U && ring[0].unix_sec == s2.unix_sec && ring[3].pct == 80U);
+    }
+
+    /* 4. Named Pipe IPC command parser */
+    {
+        kc_ipc_cmd_t cmd;
+        KC_CHECK(kc_ipc_parse_command("status\r\n", &cmd) && cmd.kind == KC_IPC_STATUS);
+        KC_CHECK(kc_ipc_parse_command("refresh", &cmd) && cmd.kind == KC_IPC_REFRESH);
+        KC_CHECK(kc_ipc_parse_command("profile 3", &cmd) && cmd.kind == KC_IPC_PROFILE && cmd.int_arg == 3);
+        KC_CHECK(kc_ipc_parse_command("dpi 1600", &cmd) && cmd.kind == KC_IPC_DPI && cmd.int_arg == 1600);
+        KC_CHECK(kc_ipc_parse_command("dpi_stage 2", &cmd) && cmd.kind == KC_IPC_DPI_STAGE && cmd.int_arg == 2);
+        KC_CHECK(kc_ipc_parse_command("rate 4000", &cmd) && cmd.kind == KC_IPC_RATE && cmd.int_arg == 4000);
+        KC_CHECK(kc_ipc_parse_command("assist on", &cmd) && cmd.kind == KC_IPC_ASSIST && cmd.int_arg == 1);
+        KC_CHECK(kc_ipc_parse_command("assist toggle", &cmd) && cmd.kind == KC_IPC_ASSIST && cmd.int_arg == 2);
+        KC_CHECK(kc_ipc_parse_command("osd Profile 2|1600 DPI", &cmd) &&
+                 cmd.kind == KC_IPC_OSD &&
+                 strcmp(cmd.text1, "Profile 2") == 0 &&
+                 strcmp(cmd.text2, "1600 DPI") == 0);
+        KC_CHECK(!kc_ipc_parse_command("profile 9", &cmd));
+        KC_CHECK(!kc_ipc_parse_command("dpi 25", &cmd));
+        KC_CHECK(!kc_ipc_parse_command("rate 333", &cmd));
+        KC_CHECK(!kc_ipc_parse_command("unknown_cmd", &cmd));
+    }
+
+    /* 5. Multi-protocol 4K / 8K Nordic / KC Lite packet roundtrips & checksums */
+    {
+        uint8_t pkt[64];
+        KC_CHECK(kc_n4k_build_fw_req(pkt, 1U) == 64U);
+        KC_CHECK((pkt[0] & 0x40U) != 0U && kc_n4k_verify_checksum(pkt));
+        uint8_t bad_pkt[64];
+        memcpy(bad_pkt, pkt, 64U);
+        bad_pkt[10] ^= 0x01U;
+        KC_CHECK(!kc_n4k_verify_checksum(bad_pkt));
+
+        pkt[0] = 64U; pkt[3] = 0U; pkt[9] = 1U; pkt[8] = 0x62U;
+        kc_n4k_finalize_pkt(pkt, 1U);
+        char fw[24];
+        KC_CHECK(kc_n4k_parse_fw_resp(pkt, fw, sizeof(fw)) && strcmp(fw, "1.6.2") == 0);
+
+        kc_m7_base_config_t cfg, parsed_cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        memset(&parsed_cfg, 0, sizeof(parsed_cfg));
+        cfg.dpi.stage_count = 3U;
+        cfg.dpi.active_stage[1] = 1U;
+        cfg.dpi.values[0] = 800U;
+        cfg.dpi.values[1] = 1600U;
+        cfg.dpi.values[2] = 3200U;
+        cfg.polling.stage_count = 5U;
+        cfg.polling.active_stage[0] = 3U;
+        cfg.sensor.lod = KC_M7_LOD_2_0_MM;
+        cfg.sensor.motion_sync = true;
+        cfg.sensor.ripple = true;
+        cfg.sensor.angle = -5;
+        cfg.debounce_ms = 4U;
+        cfg.sleep_minutes = 15U;
+
+        KC_CHECK(kc_4k_build_base_set_req(pkt, 1U, &cfg) == 64U);
+        pkt[3] = 1U;
+        kc_n4k_finalize_pkt(pkt, 1U);
+        KC_CHECK(kc_4k_parse_base_resp(pkt, &parsed_cfg));
+        KC_CHECK(parsed_cfg.dpi.stage_count == 3U && parsed_cfg.dpi.values[1] == 1600U);
+        KC_CHECK(parsed_cfg.sensor.motion_sync && parsed_cfg.sensor.lod == KC_M7_LOD_2_0_MM);
+        KC_CHECK(parsed_cfg.sleep_minutes == 15U && parsed_cfg.debounce_ms == 4U);
+
+        uint8_t s_pkt[64];
+        KC_CHECK(kc_nordic_build_sensor_set_req(s_pkt, 1U, &cfg) == 64U);
+        /* Transform sensor-set layout into sensor-get response layout (cmd=4, b3=1, +4) */
+        uint8_t g_pkt[64];
+        memset(g_pkt, 0, sizeof(g_pkt));
+        g_pkt[0] = 4U; g_pkt[3] = 1U;
+        memcpy(g_pkt + 4, s_pkt + 4, 28U);
+        kc_n4k_finalize_pkt(g_pkt, 1U);
+        kc_m7_base_config_t n_cfg;
+        memset(&n_cfg, 0, sizeof(n_cfg));
+        KC_CHECK(kc_nordic_parse_sensor_resp(g_pkt, &n_cfg));
+        KC_CHECK(n_cfg.sensor.motion_sync && n_cfg.sensor.angle == -5 && n_cfg.dpi.values[2] == 3200U);
+
+        /* kc_lite adapter maps 0xB5 -> 0xB3 */
+        uint8_t lite[64];
+        lite[0] = KEYCHRON_REPORT_ID_INFO;
+        lite[1] = KC_M7_CMD_SLEEP;
+        kc_m7_adapt_req_for_proto(lite, sizeof(lite), KC_PROTO_KC_LITE);
+        KC_CHECK(lite[0] == KEYCHRON_REPORT_ID_CMD);
+    }
+
+    /* 6. Profile metadata + standalone macro pack JSON roundtrips */
+    {
+        kc_m7_profile_snapshot_t ps, ps2;
+        kc_m7_profile_snapshot_init(&ps);
+        snprintf(ps.meta_name, sizeof(ps.meta_name), "Pro FPS Low-Sens");
+        snprintf(ps.meta_author, sizeof(ps.meta_author), "Elnur");
+        snprintf(ps.meta_desc, sizeof(ps.meta_desc), "1600 DPI 4KHz tactical setup");
+        snprintf(ps.meta_tags, sizeof(ps.meta_tags), "fps,valorant,4k");
+        char json[16384];
+        size_t jlen = 0U;
+        KC_CHECK(kc_m7_profile_to_json(&ps, json, sizeof(json), &jlen));
+        KC_CHECK(kc_m7_profile_from_json(json, jlen, &ps2));
+        KC_CHECK(strcmp(ps2.meta_name, "Pro FPS Low-Sens") == 0);
+        KC_CHECK(strcmp(ps2.meta_author, "Elnur") == 0);
+        KC_CHECK(strcmp(ps2.meta_tags, "fps,valorant,4k") == 0);
+
+        kc_m7_macro_pack_t pk, pk2;
+        kc_m7_macro_pack_init(&pk);
+        snprintf(pk.name, sizeof(pk.name), "MMO Utility Pack");
+        snprintf(pk.author, sizeof(pk.author), "Community");
+        snprintf(pk.description, sizeof(pk.description), "Quick pings");
+        pk.count = 1U;
+        snprintf(pk.macros[0].name, sizeof(pk.macros[0].name), "Ping");
+        pk.macros[0].event_count = 2U;
+        pk.macros[0].events[0] = (kc_m7_macro_event_t){KC_M7_MEV_KEY, true, 0x04U};
+        pk.macros[0].events[1] = (kc_m7_macro_event_t){KC_M7_MEV_KEY, false, 0x04U};
+        KC_CHECK(kc_m7_macro_pack_to_json(&pk, json, sizeof(json), &jlen));
+        KC_CHECK(kc_m7_macro_pack_from_json(json, jlen, &pk2));
+        KC_CHECK(pk2.count == 1U && strcmp(pk2.name, "MMO Utility Pack") == 0);
+        KC_CHECK(strcmp(pk2.macros[0].name, "Ping") == 0 && pk2.macros[0].event_count == 2U);
+    }
+}
+
 int main(void) {
     test_build_and_parse_report();
     test_recv_state_and_model_lookup();
@@ -1362,6 +1595,7 @@ int main(void) {
     test_aim_calib_and_rawaccel();
     test_v210_core_regressions();
     test_v220_features();
+    test_v230_features();
     printf("All keychron core tests passed.\n");
     return 0;
 }

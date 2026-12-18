@@ -14,6 +14,7 @@
 #define WM_APP_JOB_DONE          (WM_APP + 20)
 #define WM_APP_TRAY_SYNC         (WM_APP + 21)
 #define WM_APP_SELECT_TAB        (WM_APP + 22)
+#define WM_APP_OPEN_HISTORY      (WM_APP + 23)
 #define WM_APP_TRAY_RELOAD_CONFIG (WM_APP + 5)
 #define KC_TRAY_WND_CLASS        L"KeychronBatteryTrayWindow"
 #define TIMER_HOTPLUG            10U
@@ -78,6 +79,7 @@
 #define IDC_ANGLE_LBL     330
 #define IDC_ANGLE_EDIT    331
 #define IDC_ANGLE_APPLY   332
+#define IDC_BATT_HIST_BTN 333
 #define IDC_PERF_FACTORY_DESC 943
 
 /* Tab 3: Buttons */
@@ -130,6 +132,8 @@
 #define IDC_MAC_TGT_CB    529
 #define IDC_MAC_SAVE_LIB  530
 #define IDC_MAC_WRITE_DEV 531
+#define IDC_MAC_EXP_PACK  532
+#define IDC_MAC_IMP_PACK  533
 
 /* Tab 5: Aim Lab (Calibration, Polar Bias Analyzer & RawAccel) */
 #define IDC_AIM_POLAR_CHART 600
@@ -316,6 +320,7 @@ void kc_gui_sync_all_tabs(kc_gui_app_t *app);
 void kc_gui_switch_tab(kc_gui_app_t *app, int tab_idx);
 void kc_gui_notify_tray_reload(void);
 void kc_gui_open_hz_tester(kc_gui_app_t *app);
+void kc_gui_open_batt_history(kc_gui_app_t *app);
 
 /* Tab 1 (index 0) and Tab 2 (index 1) */
 bool kc_gui_perf_create_pages(kc_gui_app_t *app);

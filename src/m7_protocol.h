@@ -273,7 +273,19 @@ typedef struct kc_m7_profile_snapshot {
     kc_m7_key_binding_t keys[KC_M7_BUTTON_COUNT];
     bool has_macro[KC_M7_BUTTON_COUNT];
     kc_m7_macro_t macros[KC_M7_BUTTON_COUNT];
+    char meta_name[64];
+    char meta_author[48];
+    char meta_desc[160];
+    char meta_tags[64];
 } kc_m7_profile_snapshot_t;
+
+typedef struct kc_m7_macro_pack {
+    char name[64];
+    char author[48];
+    char description[160];
+    uint8_t count;
+    kc_m7_macro_t macros[KC_M7_MAX_MACROS];
+} kc_m7_macro_pack_t;
 
 /* Lookup tables & formatters */
 const kc_m7_button_desc_t *kc_m7_buttons(size_t *out_count);
@@ -355,8 +367,47 @@ void kc_m7_assist_normalize_exe(const char *src, char *dst, size_t cap);
 bool kc_m7_assist_is_ignored_exe(const char *exe_name);
 bool kc_m7_assist_match_exe(const kc_m7_assist_config_t *cfg, const char *exe_name, uint8_t *out_profile);
 
+/* Multi-protocol adapters (kc_lite, 8k_nordic, 4k) */
+void kc_m7_adapt_req_for_proto(uint8_t *buf, size_t len, kc_mouse_proto_t proto);
+void kc_n4k_finalize_pkt(uint8_t pkt[64], uint8_t work_mode);
+bool kc_n4k_verify_checksum(const uint8_t pkt[64]);
+size_t kc_n4k_build_fw_req(uint8_t pkt[64], uint8_t work_mode);
+bool kc_n4k_parse_fw_resp(const uint8_t pkt[64], char *out_ver, size_t cap);
+size_t kc_n4k_build_save_req(uint8_t pkt[64], uint8_t work_mode);
+size_t kc_n4k_build_power_req(uint8_t pkt[64], uint8_t work_mode);
+bool kc_4k_parse_power_resp(const uint8_t pkt[64], uint8_t *out_pct, bool *out_chg, uint8_t *out_prof, uint8_t *out_rate_max);
+size_t kc_4k_build_recv_req(uint8_t pkt[64]);
+bool kc_4k_parse_recv_resp(const uint8_t pkt[64], uint16_t *out_pid, bool *out_conn);
+size_t kc_4k_build_base_get_req(uint8_t pkt[64], uint8_t work_mode);
+bool kc_4k_parse_base_resp(const uint8_t pkt[64], kc_m7_base_config_t *out);
+size_t kc_4k_build_base_set_req(uint8_t pkt[64], uint8_t work_mode, const kc_m7_base_config_t *cfg);
+
+bool kc_nordic_parse_power_resp(const uint8_t pkt[64],
+                                uint16_t *out_vid,
+                                uint16_t *out_pid,
+                                bool *out_conn,
+                                uint8_t *out_pct,
+                                bool *out_chg,
+                                uint8_t *out_prof,
+                                uint8_t *out_dpi_idx,
+                                uint16_t *out_dpi_x,
+                                uint8_t *out_rate_max);
+size_t kc_nordic_build_sensor_get_req(uint8_t pkt[64], uint8_t work_mode);
+bool kc_nordic_parse_sensor_resp(const uint8_t pkt[64], kc_m7_base_config_t *io_cfg);
+size_t kc_nordic_build_sensor_set_req(uint8_t pkt[64], uint8_t work_mode, const kc_m7_base_config_t *cfg);
+size_t kc_nordic_build_system_get_req(uint8_t pkt[64], uint8_t work_mode);
+bool kc_nordic_parse_system_resp(const uint8_t pkt[64], bool sep_rates, kc_m7_base_config_t *io_cfg);
+size_t kc_nordic_build_system_set_req(uint8_t pkt[64], uint8_t work_mode, bool sep_rates, const kc_m7_base_config_t *cfg);
+
+size_t kc_n4k_build_profile_set_req(uint8_t pkt[64], uint8_t work_mode, bool is_nordic, uint8_t prof_idx);
+size_t kc_n4k_build_reset_req(uint8_t pkt[64], uint8_t work_mode, bool factory_all, uint8_t section_mask, uint8_t sub);
+
 bool kc_m7_profile_to_json(const kc_m7_profile_snapshot_t *snap, char *out, size_t cap, size_t *out_len);
 bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapshot_t *out);
+
+void kc_m7_macro_pack_init(kc_m7_macro_pack_t *pack);
+bool kc_m7_macro_pack_to_json(const kc_m7_macro_pack_t *pack, char *out, size_t cap, size_t *out_len);
+bool kc_m7_macro_pack_from_json(const char *json, size_t len, kc_m7_macro_pack_t *out);
 
 bool kc_m7_library_to_json(const kc_m7_macro_library_t *lib, char *out, size_t cap, size_t *out_len);
 bool kc_m7_library_from_json(const char *json, size_t len, kc_m7_macro_library_t *out);

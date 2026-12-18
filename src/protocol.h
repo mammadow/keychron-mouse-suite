@@ -62,6 +62,16 @@ typedef struct kc_poll_state {
  */
 size_t kc_build_status_report(uint8_t *buf, size_t buf_cap, uint16_t report_len);
 
+typedef enum kc_mouse_proto {
+    KC_PROTO_8K = 0,        /* Default 0xB3/0xB5 (M7 8K, M6 8K, M5, Ultra-Link 8K) */
+    KC_PROTO_KC_LITE = 1,   /* 0xB3-only 63B variant */
+    KC_PROTO_8K_NORDIC = 2, /* Report ID 0x00, work_mode<<6, 0xA1-sum checksum */
+    KC_PROTO_4K = 3         /* Legacy 4K (M2/M3/M3 Mini/M4/M6 4K), Report ID 0x00 */
+} kc_mouse_proto_t;
+
+const char *kc_proto_name(kc_mouse_proto_t proto);
+kc_mouse_proto_t kc_guess_proto_for_pid(uint16_t pid, uint16_t usage_page);
+
 typedef struct kc_mouse_telemetry {
     bool valid;
     uint8_t profile_current;
@@ -72,7 +82,20 @@ typedef struct kc_mouse_telemetry {
     uint8_t poll_stage;
     uint8_t poll_stage_count;
     uint32_t polling_hz;
+    bool fps20k;
 } kc_mouse_telemetry_t;
+
+typedef struct kc_monitor_event {
+    bool has_base;
+    bool has_profile;
+    bool has_power;
+    uint8_t profile_current;
+    uint8_t dpi_stage;
+    uint8_t dpi_stage_count;
+    uint8_t poll_stage;
+    uint8_t battery_pct;
+    bool charging;
+} kc_monitor_event_t;
 
 /**
  * Validate and extract battery percentage (0..100) and charging bit (0x80)
@@ -373,5 +396,71 @@ bool kc_parse_scoop_manifest(const char *json, size_t len, kc_release_info_t *ou
 
 /** Validate that a release download URL matches KC_RELEASE_URL_PREFIX safely (no traversal/query). */
 bool kc_validate_release_url(const char *url);
+
+/** Parse unsolicited hardware push notification report (DPI/profile/battery live updates). */
+bool kc_parse_monitor_packet(const uint8_t *buf, size_t len, kc_mouse_proto_t proto, kc_monitor_event_t *out);
+
+#define KC_BATT_HIST_MAX     512U
+#define KC_ENDURANCE_BUCKETS 5U
+
+typedef struct kc_batt_sample {
+    uint64_t unix_sec;
+    uint8_t pct;
+    bool charging;
+    uint16_t polling_hz;
+    bool fps20k;
+    uint8_t link;
+} kc_batt_sample_t;
+
+typedef struct kc_endurance_bucket {
+    const char *label;
+    uint16_t ref_hz;
+    bool ref_fps20k;
+    bool measured;
+    double drain_pct_per_hr;
+    double full_hours;
+    double rem_hours;
+    uint32_t active_mins;
+} kc_endurance_bucket_t;
+
+typedef struct kc_batt_endurance {
+    size_t sample_count;
+    uint8_t latest_pct;
+    bool latest_charging;
+    uint16_t latest_hz;
+    bool latest_fps20k;
+    bool has_overall_rate;
+    double overall_pct_per_hr;
+    double overall_rem_hours;
+    uint32_t total_active_mins;
+    kc_endurance_bucket_t buckets[KC_ENDURANCE_BUCKETS];
+} kc_batt_endurance_t;
+
+bool kc_batt_history_should_record(const kc_batt_sample_t *last, const kc_batt_sample_t *cur);
+size_t kc_batt_history_append(kc_batt_sample_t *ring, size_t count, size_t cap, const kc_batt_sample_t *sample);
+size_t kc_batt_history_parse_csv(const char *csv, size_t len, kc_batt_sample_t *out, size_t cap);
+bool kc_batt_history_format_csv(const kc_batt_sample_t *samples, size_t count, char *out, size_t cap, size_t *out_len);
+void kc_batt_history_analyze(const kc_batt_sample_t *samples, size_t count, uint8_t current_pct, kc_batt_endurance_t *out);
+
+typedef enum kc_ipc_cmd_kind {
+    KC_IPC_INVALID = 0,
+    KC_IPC_STATUS,
+    KC_IPC_REFRESH,
+    KC_IPC_PROFILE,
+    KC_IPC_DPI,
+    KC_IPC_DPI_STAGE,
+    KC_IPC_RATE,
+    KC_IPC_ASSIST,
+    KC_IPC_OSD
+} kc_ipc_cmd_kind_t;
+
+typedef struct kc_ipc_cmd {
+    kc_ipc_cmd_kind_t kind;
+    int32_t int_arg;
+    char text1[64];
+    char text2[96];
+} kc_ipc_cmd_t;
+
+bool kc_ipc_parse_command(const char *line, kc_ipc_cmd_t *out);
 
 #endif /* KEYCHRON_PROTOCOL_H */

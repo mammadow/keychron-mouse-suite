@@ -1,4 +1,5 @@
 #include "hid_win.h"
+#include "m7_protocol.h"
 #include "protocol.h"
 
 #include <bluetoothleapis.h>
@@ -128,6 +129,8 @@ void kc_hid_session_invalidate(kc_hid_session_t *session) {
     session->paired_probed = false;
     session->paired_vid = 0U;
     session->paired_pid = 0U;
+    session->proto_detected = false;
+    session->active_proto = KC_PROTO_8K;
     memset(&session->telemetry, 0, sizeof(session->telemetry));
     session->next_fallback_probe_ms = 0ULL;
 }
@@ -1050,6 +1053,80 @@ static void kc_probe_receiver_paired_model(kc_hid_session_t *session,
     session->cached_info.product[127] = L'\0';
 }
 
+typedef struct kc_n4k_power_ctx {
+    kc_mouse_proto_t proto;
+    uint8_t pct;
+    bool charging;
+    uint8_t profile;
+    uint8_t dpi_idx;
+    uint16_t dpi_x;
+} kc_n4k_power_ctx_t;
+
+static size_t kc_build_n4k_power_common(uint8_t *buf, size_t cap, uint16_t report_len, uint8_t work_mode) {
+    if (!buf || cap < 65U) {
+        return 0U;
+    }
+    size_t want = (report_len == 65U) ? 65U : 64U;
+    if (want > cap) {
+        want = cap;
+    }
+    memset(buf, 0, want);
+    uint8_t pkt[64];
+    kc_n4k_build_power_req(pkt, work_mode);
+    if (want == 65U) {
+        buf[0] = 0x00U;
+        memcpy(buf + 1, pkt, 64U);
+    } else {
+        memcpy(buf, pkt, 64U);
+    }
+    return want;
+}
+
+static size_t kc_build_n4k_power_wired(uint8_t *buf, size_t cap, uint16_t report_len) {
+    return kc_build_n4k_power_common(buf, cap, report_len, 0U);
+}
+
+static size_t kc_build_n4k_power_24g(uint8_t *buf, size_t cap, uint16_t report_len) {
+    return kc_build_n4k_power_common(buf, cap, report_len, 1U);
+}
+
+static bool kc_parse_n4k_power_pkt(const uint8_t *buf, size_t len, void *vctx) {
+    kc_n4k_power_ctx_t *ctx = (kc_n4k_power_ctx_t *)vctx;
+    if (!buf || !ctx || (len != 64U && len != 65U)) {
+        return false;
+    }
+    const uint8_t *pkt = (len == 65U && buf[0] == 0x00U) ? (buf + 1U) : buf;
+    if (!kc_n4k_verify_checksum(pkt) || (pkt[0] & 0x3FU) != 1U || pkt[3] != 1U) {
+        return false;
+    }
+    uint16_t nvid = (uint16_t)(((uint16_t)pkt[7] << 8U) | pkt[6]);
+    uint8_t pct = 0U;
+    bool chg = false;
+    uint8_t prof = 0U;
+    uint8_t dpi_idx = 0U;
+    uint16_t dpi_x = 0U;
+    if (nvid == KEYCHRON_VID &&
+        kc_nordic_parse_power_resp(pkt, NULL, NULL, NULL, &pct, &chg, &prof, &dpi_idx, &dpi_x, NULL)) {
+        ctx->proto = KC_PROTO_8K_NORDIC;
+        ctx->pct = pct;
+        ctx->charging = chg;
+        ctx->profile = prof;
+        ctx->dpi_idx = dpi_idx;
+        ctx->dpi_x = dpi_x;
+        return true;
+    }
+    if (kc_4k_parse_power_resp(pkt, &pct, &chg, &prof, NULL)) {
+        ctx->proto = KC_PROTO_4K;
+        ctx->pct = pct;
+        ctx->charging = chg;
+        ctx->profile = prof;
+        ctx->dpi_idx = 0U;
+        ctx->dpi_x = 0U;
+        return true;
+    }
+    return false;
+}
+
 static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
                                        HANDLE h,
                                        uint32_t retries,
@@ -1105,12 +1182,56 @@ static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
         kc_battery_parse_ctx_t bctx;
         memset(&bctx, 0, sizeof(bctx));
         bctx.work_mode = (session->has_info && session->cached_info.pid == KEYCHRON_RECEIVER_PID) ? 1U : 0U;
-        final_status = kc_hid_transact(
-            h, in_len, out_len, feat_len, io_event, cancel_event,
-            kc_build_status_report, kc_parse_battery_pkt, &bctx,
-            &session->preferred_transport,
-            (!session->transport_verified && attempt > 0U),
-            attempt_timeout_ms, debug, debug_stream);
+        kc_mouse_proto_t guess = session->proto_detected
+            ? session->active_proto
+            : (session->has_info
+                ? kc_guess_proto_for_pid(session->cached_info.pid, session->cached_info.usage_page)
+                : KC_PROTO_8K);
+        bool prefer_n4k = (guess == KC_PROTO_4K || guess == KC_PROTO_8K_NORDIC);
+
+        if (!prefer_n4k) {
+            final_status = kc_hid_transact(
+                h, in_len, out_len, feat_len, io_event, cancel_event,
+                kc_build_status_report, kc_parse_battery_pkt, &bctx,
+                &session->preferred_transport,
+                (!session->transport_verified && attempt > 0U),
+                attempt_timeout_ms, debug, debug_stream);
+            if (final_status == KC_HID_OK && !session->proto_detected) {
+                session->active_proto = KC_PROTO_8K;
+                session->proto_detected = true;
+            }
+        }
+
+        if (prefer_n4k || (final_status == KC_HID_TIMEOUT && attempt == 0U &&
+                           (out_len == 64U || out_len == 65U))) {
+            kc_n4k_power_ctx_t nctx;
+            memset(&nctx, 0, sizeof(nctx));
+            kc_report_builder_fn nbuilder = (bctx.work_mode == 1U)
+                ? kc_build_n4k_power_24g : kc_build_n4k_power_wired;
+            uint32_t n_timeout = prefer_n4k ? attempt_timeout_ms
+                : ((attempt_timeout_ms < 350U) ? attempt_timeout_ms : 350U);
+            kc_hid_status_t nst = kc_hid_transact(
+                h, in_len, out_len, feat_len, io_event, cancel_event,
+                nbuilder, kc_parse_n4k_power_pkt, &nctx,
+                &session->preferred_transport,
+                false, n_timeout, debug, debug_stream);
+            if (nst == KC_HID_OK) {
+                final_status = KC_HID_OK;
+                session->active_proto = nctx.proto;
+                session->proto_detected = true;
+                bctx.pct = nctx.pct;
+                bctx.charging = nctx.charging;
+                memset(&bctx.telemetry, 0, sizeof(bctx.telemetry));
+                bctx.telemetry.valid = true;
+                bctx.telemetry.profile_current = nctx.profile;
+                bctx.telemetry.profile_count = KC_M7_MAX_PROFILES;
+                bctx.telemetry.dpi_stage = nctx.dpi_idx;
+                bctx.telemetry.dpi_stage_count = KC_M7_MAX_DPI_STAGES;
+                bctx.telemetry.dpi_value = nctx.dpi_x;
+            } else if (prefer_n4k) {
+                final_status = nst;
+            }
+        }
 
         if (final_status == KC_HID_OK) {
             session->transport_verified = true;
@@ -1119,9 +1240,13 @@ static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
             if (out_charging) {
                 *out_charging = bctx.charging;
             }
-            kc_probe_receiver_paired_model(
-                session, h, in_len, out_len, feat_len, io_event,
-                cancel_event, debug, debug_stream);
+            if (!session->proto_detected ||
+                session->active_proto == KC_PROTO_8K ||
+                session->active_proto == KC_PROTO_KC_LITE) {
+                kc_probe_receiver_paired_model(
+                    session, h, in_len, out_len, feat_len, io_event,
+                    cancel_event, debug, debug_stream);
+            }
             kc_hid_unlock_vendor_bus(bus_mtx);
             break;
         }

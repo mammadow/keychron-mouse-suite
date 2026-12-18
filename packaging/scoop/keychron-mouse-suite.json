@@ -1,11 +1,11 @@
 {
-  "version": "2.2.0",
-  "description": "Lightweight native C17/Win32 Windows suite for Keychron wireless mice: battery tray & Battery Protector, Auto-Switch by app, M7 8K configurator, 8000 Hz Live Polling/Bounce Tester, Aim Lab with RawAccel, and CLI",
+  "version": "2.3.0",
+  "description": "Lightweight native C17/Win32 Windows suite for Keychron wireless mice: battery tray & Battery Protector, Auto-Switch by app + OSD toast, Named Pipe IPC & CLI triggers, discharge history analytics, multi-protocol configurator, 8000 Hz Tester, and Aim Lab with RawAccel",
   "homepage": "https://github.com/mammadow/keychron-mouse-suite",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/mammadow/keychron-mouse-suite/releases/download/v2.2.0/keychron-mouse-suite-win64-v2.2.0.zip",
+      "url": "https://github.com/mammadow/keychron-mouse-suite/releases/download/v2.3.0/keychron-mouse-suite-win64-v2.3.0.zip",
       "hash": "REPLACE_WITH_RELEASE_ZIP_SHA256"
     }
   },

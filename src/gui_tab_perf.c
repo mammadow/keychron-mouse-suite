@@ -221,8 +221,10 @@ bool kc_gui_perf_create_pages(kc_gui_app_t *app) {
     kc_theme_attach_button(kc_mk_ctrl(p1, hi, fb, L"BUTTON", L"Factory Reset Mouse...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_FACTORY_RESET),
                            app, KC_BTN_DANGER);
     kc_mk_ctrl(p1, hi, app->font_small, L"STATIC",
-               L"Restores all 5 onboard profiles, DPI stages, button bindings, and macros to factory defaults.",
+               L"Restores all 5 onboard profiles, DPI stages, button bindings, and macros.",
                0, 0, IDC_PERF_FACTORY_DESC);
+    kc_theme_attach_button(kc_mk_ctrl(p1, hi, fb, L"BUTTON", L"Battery History...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_BATT_HIST_BTN),
+                           app, KC_BTN_SECONDARY);
 
     return true;
 }
@@ -457,9 +459,11 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
 
     iy += kc_scale(app, 48);
     int rst_w = kc_scale(app, 196);
+    int hist_w = kc_scale(app, 168);
     MoveWindow(kc_t2(app, IDC_FACTORY_RESET), bx, iy, rst_w, kc_scale(app, 32), TRUE);
     MoveWindow(kc_t2(app, IDC_PERF_FACTORY_DESC), bx + rst_w + kc_scale(app, 14), iy + kc_scale(app, 7),
-               bcw - rst_w - kc_scale(app, 14), kc_scale(app, 20), TRUE);
+               bcw - rst_w - hist_w - kc_scale(app, 28), kc_scale(app, 20), TRUE);
+    MoveWindow(kc_t2(app, IDC_BATT_HIST_BTN), bx + bcw - hist_w, iy, hist_w, kc_scale(app, 32), TRUE);
 }
 
 static void kc_t1_sync_selected_dpi_controls(kc_gui_app_t *app) {
@@ -1338,6 +1342,10 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
             job.bool_arg = true;
             kc_gui_enqueue_job(app, &job, L"Performing factory reset on mouse...");
         }
+        return true;
+    }
+    if (id == IDC_BATT_HIST_BTN && code == BN_CLICKED) {
+        kc_gui_open_batt_history(app);
         return true;
     }
     return false;

@@ -1,6 +1,7 @@
 #include "hid_win.h"
 #include "icon_render.h"
 #include "m7_hid_win.h"
+#include "osd_win.h"
 #include "protocol.h"
 #include "settings_win.h"
 #include "updater_win.h"
@@ -24,8 +25,11 @@
 #define WM_APP_REMOTE_REFRESH      (WM_APP + 4)
 #define WM_APP_RELOAD_CONFIG       (WM_APP + 5)
 #define WM_APP_ASSIST_FAIL         (WM_APP + 6)
+#define WM_APP_OSD_NOTIFY          (WM_APP + 7)
+#define WM_APP_IPC_ASSIST          (WM_APP + 8)
 #define WM_APP_TRAY_SYNC           (WM_APP + 21)
 #define WM_APP_SELECT_TAB          (WM_APP + 22)
+#define WM_APP_OPEN_HISTORY        (WM_APP + 23)
 
 #define IDI_APP_ICON          101U
 #define TRAY_ICON_UID         1U
@@ -76,10 +80,14 @@
 #define IDM_PROT_CAL_TOGGLE   1420U
 #define IDM_PROT_CAL_SNOOZE   1421U
 #define IDM_PROT_CAL_RESET    1422U
+#define IDM_PROT_HISTORY      1423U
 
 #define IDM_PROF_0            1500U /* 1500..1504 */
 #define IDM_ASSIST_TOGGLE     1510U
 #define IDM_ASSIST_MANAGE     1511U
+#define IDM_OSD_TOGGLE        1512U
+
+#define KC_IPC_PIPE_NAME      L"\\\\.\\pipe\\KeychronMouseSuiteIPC"
 
 #define KC_DISPLAY_WAKE_COOLDOWN_MS 60000ULL
 
@@ -166,7 +174,22 @@ typedef struct kc_tray_app {
     int pending_profile_switch;
     bool pending_profile_is_manual;
     bool pending_profile_notify_gui;
+    int pending_dpi_set;
+    int pending_dpi_stage_set;
+    int pending_rate_set;
+    bool pending_osd_announce;
+
+    kc_osd_t osd;
+    HANDLE monitor_thread;
+    HANDLE monitor_rearm_event;
+    HANDLE ipc_thread;
 } kc_tray_app_t;
+
+typedef struct kc_osd_msg {
+    wchar_t title[96];
+    wchar_t subtitle[128];
+    COLORREF accent;
+} kc_osd_msg_t;
 
 static kc_tray_app_t g_app;
 
@@ -906,6 +929,70 @@ static void kc_tray_save_assist_enabled(kc_tray_app_t *app, bool enabled) {
     }
 }
 
+static void kc_tray_post_osd(kc_tray_app_t *app,
+                               const wchar_t *title,
+                               const wchar_t *subtitle,
+                               COLORREF accent,
+                               bool force) {
+    if (!app || !app->hwnd || !title || title[0] == L'\0') {
+        return;
+    }
+    if (!force && !app->settings.osd_enabled) {
+        return;
+    }
+    kc_osd_msg_t *msg = (kc_osd_msg_t *)calloc(1U, sizeof(kc_osd_msg_t));
+    if (!msg) {
+        return;
+    }
+    wcsncpy(msg->title, title, 95U);
+    msg->title[95U] = L'\0';
+    if (subtitle && subtitle[0] != L'\0') {
+        wcsncpy(msg->subtitle, subtitle, 127U);
+        msg->subtitle[127U] = L'\0';
+    }
+    msg->accent = accent;
+    if (!PostMessageW(app->hwnd, WM_APP_OSD_NOTIFY, 0, (LPARAM)msg)) {
+        free(msg);
+    }
+}
+
+static void kc_tray_post_osd_profile(kc_tray_app_t *app,
+                                       uint8_t prof,
+                                       const char pname[KC_M7_PROFILE_NAME_CAP],
+                                       uint16_t dpi_val,
+                                       uint32_t hz,
+                                       uint8_t pct,
+                                       bool has_pct,
+                                       const wchar_t *prefix,
+                                       bool force) {
+    wchar_t pn_w[KC_M7_PROFILE_NAME_CAP] = L"";
+    if (!pname || MultiByteToWideChar(CP_UTF8, 0, pname, -1, pn_w, KC_M7_PROFILE_NAME_CAP) <= 0 ||
+        pn_w[0] == L'\0') {
+        _snwprintf(pn_w, KC_M7_PROFILE_NAME_CAP, L"Profile %u", (unsigned)prof + 1U);
+    }
+    pn_w[KC_M7_PROFILE_NAME_CAP - 1U] = L'\0';
+
+    wchar_t title[96];
+    if (prefix && prefix[0] != L'\0') {
+        _snwprintf(title, 96, L"%ls \x00B7 P%u %ls", prefix, (unsigned)prof + 1U, pn_w);
+    } else {
+        _snwprintf(title, 96, L"P%u \x00B7 %ls", (unsigned)prof + 1U, pn_w);
+    }
+    title[95] = L'\0';
+
+    wchar_t sub[128] = L"";
+    if (dpi_val > 0U && hz > 0U && has_pct) {
+        _snwprintf(sub, 128, L"%u DPI \x00B7 %u Hz \x00B7 %u%%",
+                   (unsigned)dpi_val, (unsigned)hz, (unsigned)pct);
+    } else if (dpi_val > 0U && hz > 0U) {
+        _snwprintf(sub, 128, L"%u DPI \x00B7 %u Hz", (unsigned)dpi_val, (unsigned)hz);
+    } else if (has_pct) {
+        _snwprintf(sub, 128, L"Battery %u%%", (unsigned)pct);
+    }
+    sub[127] = L'\0';
+    kc_tray_post_osd(app, title, sub, RGB(255, 106, 43), force);
+}
+
 static void kc_tray_queue_profile_switch(kc_tray_app_t *app, int target_prof, bool is_manual, bool notify_gui) {
     if (!app || target_prof < 0 || target_prof >= (int)KC_M7_MAX_PROFILES) {
         return;
@@ -914,6 +1001,7 @@ static void kc_tray_queue_profile_switch(kc_tray_app_t *app, int target_prof, bo
     app->pending_profile_switch = target_prof;
     app->pending_profile_is_manual = is_manual;
     app->pending_profile_notify_gui = notify_gui;
+    app->pending_osd_announce = true;
     SetEvent(app->wake_event);
     LeaveCriticalSection(&app->state_lock);
 }
@@ -944,7 +1032,15 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
         int prof_req = app->pending_profile_switch;
         bool prof_manual = app->pending_profile_is_manual;
         bool prof_notify_gui = app->pending_profile_notify_gui;
+        int dpi_req = app->pending_dpi_set;
+        int dpi_stg_req = app->pending_dpi_stage_set;
+        int rate_req = app->pending_rate_set;
+        bool osd_announce = app->pending_osd_announce;
         app->pending_profile_switch = -1;
+        app->pending_dpi_set = 0;
+        app->pending_dpi_stage_set = -1;
+        app->pending_rate_set = 0;
+        app->pending_osd_announce = false;
         uint16_t p_vid = app->target_vid;
         uint16_t p_pid = app->target_pid;
         int p_iface = app->target_interface;
@@ -972,8 +1068,88 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
                         PostMessageW(gui, WM_APP_TRAY_SYNC, 0, 0);
                     }
                 }
-            } else if (!prof_manual) {
-                PostMessageW(app->hwnd, WM_APP_ASSIST_FAIL, 0, 0);
+            } else {
+                osd_announce = false;
+                if (!prof_manual) {
+                    PostMessageW(app->hwnd, WM_APP_ASSIST_FAIL, 0, 0);
+                }
+            }
+        }
+
+        if (dpi_req > 0 || dpi_stg_req >= 0 || rate_req > 0) {
+            kc_m7_hid_set_target(&m7_hid, p_vid, p_pid, p_iface);
+            kc_m7_full_state_t *fst = (kc_m7_full_state_t *)calloc(1U, sizeof(kc_m7_full_state_t));
+            if (fst) {
+                if (kc_m7_hid_read_all(&m7_hid, fst) == KC_HID_OK) {
+                    bool changed = false;
+                    wchar_t herr[192] = L"";
+                    if (dpi_stg_req >= 0 && (uint8_t)dpi_stg_req < fst->snap.base.dpi.stage_count) {
+                        for (size_t w = 0U; w < 3U; ++w) {
+                            fst->snap.base.dpi.active_stage[w] = (uint8_t)dpi_stg_req;
+                            fst->snap.base.dpi.stage_y[w] = (uint8_t)dpi_stg_req;
+                        }
+                        if (kc_m7_hid_set_dpi(&m7_hid, &fst->snap.base.dpi,
+                                              fst->features.dpi_separate_support,
+                                              fst->dev_info.version, herr) == KC_HID_OK) {
+                            changed = true;
+                        }
+                    }
+                    if (dpi_req >= 50 && dpi_req <= 30000) {
+                        uint8_t wm = (m7_hid.work_mode < 3U) ? m7_hid.work_mode : 0U;
+                        uint8_t stg = fst->snap.base.dpi.active_stage[wm];
+                        if (stg >= fst->snap.base.dpi.stage_count) stg = 0U;
+                        fst->snap.base.dpi.values[stg] = (uint16_t)dpi_req;
+                        fst->snap.base.dpi.values_y[stg] = (uint16_t)dpi_req;
+                        if (kc_m7_hid_set_dpi(&m7_hid, &fst->snap.base.dpi,
+                                              fst->features.dpi_separate_support,
+                                              fst->dev_info.version, herr) == KC_HID_OK) {
+                            changed = true;
+                        }
+                    }
+                    if (rate_req > 0) {
+                        uint8_t code = 0U;
+                        if (kc_m7_polling_code_for_hz((uint32_t)rate_req, &code)) {
+                            kc_m7_polling_config_t *pc = &fst->snap.base.polling;
+                            bool sep = fst->features.report_rate_separate_support;
+                            bool is_wl = (m7_hid.work_mode == 1U);
+                            uint8_t *cnt_p = sep ? (is_wl ? &pc->wireless_count : &pc->wired_count) : &pc->stage_count;
+                            uint8_t *act_p = sep ? (is_wl ? &pc->wireless_active : &pc->wired_active) : &pc->active_stage[m7_hid.work_mode < 3U ? m7_hid.work_mode : 0U];
+                            uint8_t *codes = sep ? (is_wl ? pc->wireless_codes : pc->wired_codes) : pc->stage_codes;
+                            int found = -1;
+                            for (uint8_t k = 0U; k < *cnt_p && k < KC_M7_MAX_POLL_STAGES; ++k) {
+                                if (codes[k] == code) {
+                                    found = (int)k;
+                                    break;
+                                }
+                            }
+                            if (found < 0) {
+                                if (*cnt_p < KC_M7_MAX_POLL_STAGES) {
+                                    found = (int)((*cnt_p)++);
+                                } else {
+                                    found = (*act_p < *cnt_p) ? (int)*act_p : 0;
+                                }
+                                codes[found] = code;
+                            }
+                            *act_p = (uint8_t)found;
+                            if (!sep) {
+                                for (size_t w = 0U; w < 3U; ++w) {
+                                    pc->active_stage[w] = (uint8_t)found;
+                                }
+                            }
+                            if (kc_m7_hid_set_polling(&m7_hid, pc, sep, herr) == KC_HID_OK) {
+                                changed = true;
+                            }
+                        }
+                    }
+                    if (changed) {
+                        osd_announce = true;
+                        HWND gui = FindWindowW(KC_GUI_WND_CLASS, NULL);
+                        if (gui) {
+                            PostMessageW(gui, WM_APP_TRAY_SYNC, 0, 0);
+                        }
+                    }
+                }
+                free(fst);
             }
         }
 
@@ -1002,7 +1178,13 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
         }
 
         EnterCriticalSection(&app->state_lock);
+        bool rearm_mon = false;
         if (app->session_epoch == start_epoch) {
+            if (_wcsicmp(app->hid_session.cached_path, local_session.cached_path) != 0 ||
+                app->hid_session.active_link != local_session.active_link ||
+                app->hid_session.active_proto != local_session.active_proto) {
+                rearm_mon = true;
+            }
             app->hid_session = local_session;
             if (local_session.has_info) {
                 wcsncpy(app->device_product, local_session.cached_info.product, 127);
@@ -1010,25 +1192,55 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
             }
         } else {
             kc_hid_session_invalidate(&app->hid_session);
+            rearm_mon = true;
         }
         app->refresh_in_flight = false;
-        bool rerun_now = app->pending_refresh || (app->pending_profile_switch >= 0);
+        bool rerun_now = app->pending_refresh || (app->pending_profile_switch >= 0) ||
+                         (app->pending_dpi_set > 0) || (app->pending_dpi_stage_set >= 0) ||
+                         (app->pending_rate_set > 0);
         app->pending_refresh = false;
         bool epoch_match = (app->session_epoch == start_epoch);
+        uint8_t osd_prof = 0U;
+        char osd_pname[KC_M7_PROFILE_NAME_CAP] = "";
+        uint16_t osd_dpi = 0U;
+        uint32_t osd_hz = 0U;
+        bool do_osd = false;
+        kc_batt_sample_t hist_sample;
+        memset(&hist_sample, 0, sizeof(hist_sample));
+        bool do_hist = false;
+
         if (epoch_match) {
             app->last_status = st;
             if (st == KC_HID_OK) {
+                uint64_t now_s = kc_unix_now_sec();
                 GetLocalTime(&app->last_reading_time);
                 app->has_reading_time = true;
                 kc_poll_state_record_success(&app->poll_state, pct, charging, GetTickCount64());
                 bool cal_completed = false;
                 if (kc_protector_record_sample(
-                        &app->prot_persist, &app->prot_rt, pct, charging, kc_unix_now_sec(),
+                        &app->prot_persist, &app->prot_rt, pct, charging, now_s,
                         &cal_completed)) {
                     app->prot_dirty = true;
                 }
                 if (cal_completed) {
                     app->poll_state.full_battery_notified = true;
+                }
+                hist_sample.unix_sec = now_s;
+                hist_sample.pct = pct;
+                hist_sample.charging = charging;
+                hist_sample.polling_hz = local_session.telemetry.valid
+                    ? (uint16_t)local_session.telemetry.polling_hz : 0U;
+                hist_sample.fps20k = local_session.telemetry.valid && local_session.telemetry.fps20k;
+                hist_sample.link = (uint8_t)local_session.active_link;
+                do_hist = (now_s > 0ULL);
+
+                if (osd_announce && local_session.telemetry.valid) {
+                    osd_prof = (local_session.telemetry.profile_current < KC_M7_MAX_PROFILES)
+                        ? local_session.telemetry.profile_current : 0U;
+                    snprintf(osd_pname, sizeof(osd_pname), "%s", app->profile_names[osd_prof]);
+                    osd_dpi = local_session.telemetry.dpi_value;
+                    osd_hz = local_session.telemetry.polling_hz;
+                    do_osd = true;
                 }
             } else {
                 kc_poll_state_record_failure(&app->poll_state);
@@ -1038,6 +1250,16 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
         uint32_t wait_ms = kc_next_wait_ms_for_wake(
             &app->poll_state, normal_ms, app->raw_watch_armed);
         LeaveCriticalSection(&app->state_lock);
+
+        if (rearm_mon && app->monitor_rearm_event) {
+            SetEvent(app->monitor_rearm_event);
+        }
+        if (do_hist) {
+            (void)kc_batt_history_record_win(&hist_sample);
+        }
+        if (do_osd) {
+            kc_tray_post_osd_profile(app, osd_prof, osd_pname, osd_dpi, osd_hz, pct, true, NULL, false);
+        }
 
         if (epoch_match) {
             PostMessageW(app->hwnd, WM_APP_POLL_RESULT, (WPARAM)start_epoch, (LPARAM)st);
@@ -1052,6 +1274,380 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
         }
     }
     kc_m7_hid_close(&m7_hid);
+    return 0;
+}
+
+static DWORD WINAPI kc_monitor_proc(LPVOID param) {
+    kc_tray_app_t *app = (kc_tray_app_t *)param;
+    HANDLE io_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!io_ev) {
+        return 1;
+    }
+
+    HANDLE hdev = INVALID_HANDLE_VALUE;
+    wchar_t open_path[KC_HID_PATH_CAP] = L"";
+    uint16_t in_len = KEYCHRON_REPORT_SIZE;
+    kc_mouse_proto_t active_proto = KC_PROTO_8K;
+    ULONGLONG last_trig_ms = 0ULL;
+
+    while (WaitForSingleObject(app->stop_event, 0) != WAIT_OBJECT_0) {
+        EnterCriticalSection(&app->state_lock);
+        wchar_t want_path[KC_HID_PATH_CAP] = L"";
+        if (app->hid_session.has_info &&
+            app->hid_session.active_link != KC_LINK_BLE &&
+            app->hid_session.cached_path[0] != L'\0') {
+            wcsncpy(want_path, app->hid_session.cached_path, KC_HID_PATH_CAP - 1U);
+            want_path[KC_HID_PATH_CAP - 1U] = L'\0';
+            in_len = kc_clamp_report_len(app->hid_session.cached_info.input_report_len);
+            active_proto = app->hid_session.active_proto;
+        }
+        ResetEvent(app->monitor_rearm_event);
+        LeaveCriticalSection(&app->state_lock);
+
+        if (want_path[0] == L'\0') {
+            if (hdev != INVALID_HANDLE_VALUE) {
+                CloseHandle(hdev);
+                hdev = INVALID_HANDLE_VALUE;
+                open_path[0] = L'\0';
+            }
+            HANDLE w[2] = {app->stop_event, app->monitor_rearm_event};
+            DWORD wr = WaitForMultipleObjects(2, w, FALSE, INFINITE);
+            if (wr == WAIT_OBJECT_0) {
+                break;
+            }
+            continue;
+        }
+
+        if (hdev != INVALID_HANDLE_VALUE && _wcsicmp(open_path, want_path) != 0) {
+            CloseHandle(hdev);
+            hdev = INVALID_HANDLE_VALUE;
+            open_path[0] = L'\0';
+        }
+
+        if (hdev == INVALID_HANDLE_VALUE) {
+            hdev = CreateFileW(want_path, GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+            if (hdev == INVALID_HANDLE_VALUE) {
+                HANDLE w[2] = {app->stop_event, app->monitor_rearm_event};
+                if (WaitForMultipleObjects(2, w, FALSE, 3000U) == WAIT_OBJECT_0) {
+                    break;
+                }
+                continue;
+            }
+            wcsncpy(open_path, want_path, KC_HID_PATH_CAP - 1U);
+            open_path[KC_HID_PATH_CAP - 1U] = L'\0';
+        }
+
+        uint8_t rx[KC_HID_MAX_REPORT];
+        memset(rx, 0, sizeof(rx));
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof(ov));
+        ResetEvent(io_ev);
+        ov.hEvent = io_ev;
+
+        DWORD rd = 0U;
+        BOOL ok = ReadFile(hdev, rx, (DWORD)in_len, &rd, &ov);
+        if (!ok) {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                HANDLE w[3] = {app->stop_event, app->monitor_rearm_event, io_ev};
+                DWORD wr = WaitForMultipleObjects(3, w, FALSE, INFINITE);
+                if (wr == WAIT_OBJECT_0) {
+                    CancelIoEx(hdev, &ov);
+                    GetOverlappedResult(hdev, &ov, &rd, TRUE);
+                    break;
+                }
+                if (wr == WAIT_OBJECT_0 + 1U) {
+                    CancelIoEx(hdev, &ov);
+                    GetOverlappedResult(hdev, &ov, &rd, TRUE);
+                    continue;
+                }
+                if (wr != WAIT_OBJECT_0 + 2U || !GetOverlappedResult(hdev, &ov, &rd, FALSE)) {
+                    CloseHandle(hdev);
+                    hdev = INVALID_HANDLE_VALUE;
+                    open_path[0] = L'\0';
+                    HANDLE w2[2] = {app->stop_event, app->monitor_rearm_event};
+                    if (WaitForMultipleObjects(2, w2, FALSE, 2000U) == WAIT_OBJECT_0) {
+                        break;
+                    }
+                    continue;
+                }
+            } else {
+                CloseHandle(hdev);
+                hdev = INVALID_HANDLE_VALUE;
+                open_path[0] = L'\0';
+                HANDLE w2[2] = {app->stop_event, app->monitor_rearm_event};
+                if (WaitForMultipleObjects(2, w2, FALSE, 3000U) == WAIT_OBJECT_0) {
+                    break;
+                }
+                continue;
+            }
+        }
+
+        kc_monitor_event_t ev;
+        if (rd > 0U && kc_parse_monitor_packet(rx, (size_t)rd, active_proto, &ev)) {
+            ULONGLONG now_ms = GetTickCount64();
+            if (now_ms - last_trig_ms >= 250ULL) {
+                bool delta = false;
+                EnterCriticalSection(&app->state_lock);
+                if (app->hid_session.telemetry.valid) {
+                    const kc_mouse_telemetry_t *t = &app->hid_session.telemetry;
+                    if ((ev.has_base && (ev.dpi_stage != t->dpi_stage || ev.poll_stage != t->poll_stage)) ||
+                        (ev.has_profile && ev.profile_current != t->profile_current)) {
+                        delta = true;
+                    }
+                }
+                if (delta) {
+                    last_trig_ms = now_ms;
+                    app->pending_osd_announce = true;
+                    app->pending_refresh = true;
+                    if (!app->refresh_in_flight) {
+                        SetEvent(app->wake_event);
+                    }
+                }
+                LeaveCriticalSection(&app->state_lock);
+            }
+        }
+    }
+
+    if (hdev != INVALID_HANDLE_VALUE) {
+        CloseHandle(hdev);
+    }
+    CloseHandle(io_ev);
+    return 0;
+}
+
+static PACL kc_ipc_create_user_acl(SECURITY_DESCRIPTOR *sd) {
+    if (!InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION)) {
+        return NULL;
+    }
+    HANDLE tok = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+        return NULL;
+    }
+    uint8_t tbuf[128];
+    DWORD tsz = 0U;
+    BOOL ok = GetTokenInformation(tok, TokenUser, tbuf, sizeof(tbuf), &tsz);
+    CloseHandle(tok);
+    if (!ok) {
+        return NULL;
+    }
+    const TOKEN_USER *tu = (const TOKEN_USER *)tbuf;
+    if (!tu->User.Sid || !IsValidSid(tu->User.Sid)) {
+        return NULL;
+    }
+    DWORD acl_sz = (DWORD)(sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(tu->User.Sid));
+    PACL acl = (PACL)LocalAlloc(LPTR, acl_sz);
+    if (!acl) {
+        return NULL;
+    }
+    if (!InitializeAcl(acl, acl_sz, ACL_REVISION) ||
+        !AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, tu->User.Sid) ||
+        !SetSecurityDescriptorDacl(sd, TRUE, acl, FALSE)) {
+        LocalFree(acl);
+        return NULL;
+    }
+    return acl;
+}
+
+static void kc_ipc_handle_line(kc_tray_app_t *app, const char *req_line, char *resp, size_t resp_cap) {
+    kc_ipc_cmd_t cmd;
+    if (!kc_ipc_parse_command(req_line, &cmd)) {
+        snprintf(resp, resp_cap, "{\"ok\":false,\"error\":\"invalid command\"}\n");
+        return;
+    }
+
+    switch (cmd.kind) {
+        case KC_IPC_STATUS: {
+            bool online = false, chg = false, assist_en = false, osd_en = false, telem_v = false;
+            uint8_t pct = 0U, prof = 0U;
+            uint16_t dpi = 0U;
+            uint32_t hz = 0U;
+            kc_hid_link_t link = KC_LINK_UNKNOWN;
+            kc_mouse_proto_t proto = KC_PROTO_8K;
+            EnterCriticalSection(&app->state_lock);
+            online = app->poll_state.has_reading && app->poll_state.consecutive_failures == 0U;
+            pct = app->poll_state.last_pct;
+            chg = app->poll_state.last_charging;
+            link = app->hid_session.active_link;
+            proto = app->hid_session.active_proto;
+            assist_en = app->assist.enabled;
+            osd_en = app->settings.osd_enabled;
+            if (app->hid_session.telemetry.valid) {
+                telem_v = true;
+                prof = app->hid_session.telemetry.profile_current;
+                dpi = app->hid_session.telemetry.dpi_value;
+                hz = app->hid_session.telemetry.polling_hz;
+            }
+            LeaveCriticalSection(&app->state_lock);
+            snprintf(resp, resp_cap,
+                     "{\"ok\":true,\"online\":%s,\"battery\":%u,\"charging\":%s,\"link\":\"%s\","
+                     "\"protocol\":\"%s\",\"profile\":%u,\"dpi\":%u,\"rate\":%u,\"assist\":%s,\"osd\":%s}\n",
+                     online ? "true" : "false", (unsigned)pct, chg ? "true" : "false",
+                     kc_hid_link_label_a(link), kc_proto_name(proto),
+                     telem_v ? (unsigned)prof + 1U : 0U, (unsigned)dpi, (unsigned)hz,
+                     assist_en ? "true" : "false", osd_en ? "true" : "false");
+            break;
+        }
+        case KC_IPC_REFRESH:
+            kc_request_refresh(app, false);
+            snprintf(resp, resp_cap, "{\"ok\":true,\"queued\":\"refresh\"}\n");
+            break;
+        case KC_IPC_PROFILE:
+            app->assist_last_target = cmd.int_arg - 1;
+            kc_tray_queue_profile_switch(app, cmd.int_arg - 1, true, true);
+            snprintf(resp, resp_cap, "{\"ok\":true,\"profile\":%d}\n", cmd.int_arg);
+            break;
+        case KC_IPC_DPI:
+            EnterCriticalSection(&app->state_lock);
+            app->pending_dpi_set = cmd.int_arg;
+            SetEvent(app->wake_event);
+            LeaveCriticalSection(&app->state_lock);
+            snprintf(resp, resp_cap, "{\"ok\":true,\"dpi\":%d}\n", cmd.int_arg);
+            break;
+        case KC_IPC_DPI_STAGE:
+            EnterCriticalSection(&app->state_lock);
+            app->pending_dpi_stage_set = cmd.int_arg - 1;
+            SetEvent(app->wake_event);
+            LeaveCriticalSection(&app->state_lock);
+            snprintf(resp, resp_cap, "{\"ok\":true,\"dpi_stage\":%d}\n", cmd.int_arg);
+            break;
+        case KC_IPC_RATE:
+            EnterCriticalSection(&app->state_lock);
+            app->pending_rate_set = cmd.int_arg;
+            SetEvent(app->wake_event);
+            LeaveCriticalSection(&app->state_lock);
+            snprintf(resp, resp_cap, "{\"ok\":true,\"rate\":%d}\n", cmd.int_arg);
+            break;
+        case KC_IPC_ASSIST:
+            PostMessageW(app->hwnd, WM_APP_IPC_ASSIST, (WPARAM)cmd.int_arg, 0);
+            snprintf(resp, resp_cap, "{\"ok\":true,\"assist\":%d}\n", cmd.int_arg);
+            break;
+        case KC_IPC_OSD: {
+            wchar_t t_w[96] = L"";
+            wchar_t s_w[128] = L"";
+            MultiByteToWideChar(CP_UTF8, 0, cmd.text1, -1, t_w, 96);
+            t_w[95] = L'\0';
+            if (cmd.text2[0] != '\0') {
+                MultiByteToWideChar(CP_UTF8, 0, cmd.text2, -1, s_w, 128);
+                s_w[127] = L'\0';
+            }
+            kc_tray_post_osd(app, t_w, s_w, RGB(255, 106, 43), true);
+            snprintf(resp, resp_cap, "{\"ok\":true}\n");
+            break;
+        }
+        default:
+            snprintf(resp, resp_cap, "{\"ok\":false,\"error\":\"unsupported command\"}\n");
+            break;
+    }
+}
+
+static DWORD WINAPI kc_ipc_proc(LPVOID param) {
+    kc_tray_app_t *app = (kc_tray_app_t *)param;
+    SECURITY_DESCRIPTOR sd;
+    PACL acl = kc_ipc_create_user_acl(&sd);
+    if (!acl) {
+        return 1;
+    }
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = &sd;
+    sa.bInheritHandle = FALSE;
+
+    HANDLE pipe = CreateNamedPipeW(
+        KC_IPC_PIPE_NAME,
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1U,
+        1024U,
+        512U,
+        0U,
+        &sa);
+    LocalFree(acl);
+    if (pipe == INVALID_HANDLE_VALUE) {
+        return 1;
+    }
+
+    HANDLE io_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!io_ev) {
+        CloseHandle(pipe);
+        return 1;
+    }
+
+    while (WaitForSingleObject(app->stop_event, 0) != WAIT_OBJECT_0) {
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof(ov));
+        ResetEvent(io_ev);
+        ov.hEvent = io_ev;
+
+        BOOL connected = ConnectNamedPipe(pipe, &ov);
+        if (!connected) {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                HANDLE w[2] = {app->stop_event, io_ev};
+                DWORD wr = WaitForMultipleObjects(2, w, FALSE, INFINITE);
+                if (wr != WAIT_OBJECT_0 + 1U) {
+                    CancelIoEx(pipe, &ov);
+                    DWORD dummy = 0U;
+                    GetOverlappedResult(pipe, &ov, &dummy, TRUE);
+                    break;
+                }
+                DWORD dummy = 0U;
+                connected = GetOverlappedResult(pipe, &ov, &dummy, FALSE);
+            } else if (err == ERROR_PIPE_CONNECTED) {
+                connected = TRUE;
+            }
+        }
+        if (!connected) {
+            continue;
+        }
+
+        char req[512];
+        memset(req, 0, sizeof(req));
+        OVERLAPPED rov;
+        memset(&rov, 0, sizeof(rov));
+        ResetEvent(io_ev);
+        rov.hEvent = io_ev;
+        DWORD rd = 0U;
+        BOOL rok = ReadFile(pipe, req, sizeof(req) - 1U, &rd, &rov);
+        if (!rok && GetLastError() == ERROR_IO_PENDING) {
+            HANDLE w[2] = {app->stop_event, io_ev};
+            if (WaitForMultipleObjects(2, w, FALSE, 2000U) == WAIT_OBJECT_0 + 1U) {
+                rok = GetOverlappedResult(pipe, &rov, &rd, FALSE);
+            } else {
+                CancelIoEx(pipe, &rov);
+                GetOverlappedResult(pipe, &rov, &rd, TRUE);
+            }
+        }
+        if (rok && rd > 0U) {
+            if (rd >= sizeof(req)) rd = sizeof(req) - 1U;
+            req[rd] = '\0';
+            char resp[512];
+            kc_ipc_handle_line(app, req, resp, sizeof(resp));
+            DWORD rlen = (DWORD)strlen(resp);
+            OVERLAPPED wov;
+            memset(&wov, 0, sizeof(wov));
+            ResetEvent(io_ev);
+            wov.hEvent = io_ev;
+            DWORD wr_bytes = 0U;
+            if (!WriteFile(pipe, resp, rlen, &wr_bytes, &wov) &&
+                GetLastError() == ERROR_IO_PENDING) {
+                HANDLE w[2] = {app->stop_event, io_ev};
+                if (WaitForMultipleObjects(2, w, FALSE, 1000U) == WAIT_OBJECT_0 + 1U) {
+                    GetOverlappedResult(pipe, &wov, &wr_bytes, FALSE);
+                } else {
+                    CancelIoEx(pipe, &wov);
+                    GetOverlappedResult(pipe, &wov, &wr_bytes, TRUE);
+                }
+            }
+            FlushFileBuffers(pipe);
+        }
+        DisconnectNamedPipe(pipe);
+    }
+
+    CloseHandle(io_ev);
+    CloseHandle(pipe);
     return 0;
 }
 
@@ -1424,6 +2020,9 @@ static void kc_populate_protector_submenu(const kc_tray_app_t *app,
                 snooze_label);
     AppendMenuW(prot_sub, MF_STRING, IDM_PROT_CAL_RESET,
                 L"Reset cycle counter (mark calibrated)");
+    AppendMenuW(prot_sub, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(prot_sub, MF_STRING, IDM_PROT_HISTORY,
+                L"Battery history & endurance...");
 }
 
 static void kc_show_context_menu(kc_tray_app_t *app) {
@@ -1547,6 +2146,9 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
     AppendMenuW(prof_sub, MF_STRING | (assist_en ? MF_CHECKED : MF_UNCHECKED),
                 IDM_ASSIST_TOGGLE, assist_lbl);
     AppendMenuW(prof_sub, MF_STRING, IDM_ASSIST_MANAGE, L"Manage auto-switch rules...");
+    AppendMenuW(prof_sub, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(prof_sub, MF_STRING | (app->settings.osd_enabled ? MF_CHECKED : MF_UNCHECKED),
+                IDM_OSD_TOGGLE, L"Show OSD banner on switches");
 
     AppendMenuW(poll_sub, MF_STRING, IDM_POLL_5, L"Every 5 minutes");
     AppendMenuW(poll_sub, MF_STRING, IDM_POLL_15, L"Every 15 minutes");
@@ -1661,6 +2263,20 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
             break;
         case IDM_ASSIST_MANAGE:
             kc_launch_mouse_gui(app, L"--tab assist");
+            break;
+        case IDM_OSD_TOGGLE:
+            EnterCriticalSection(&app->state_lock);
+            app->settings.osd_enabled = !app->settings.osd_enabled;
+            kc_settings_save(&app->settings);
+            LeaveCriticalSection(&app->state_lock);
+            if (app->settings.osd_enabled) {
+                kc_tray_post_osd(app, L"On-Screen Display Enabled",
+                                 L"Shows brief toast on profile/DPI/rate switches",
+                                 RGB(255, 106, 43), true);
+            }
+            break;
+        case IDM_PROT_HISTORY:
+            kc_launch_mouse_gui(app, L"--history");
             break;
         case IDM_PROT_LONGEVITY:
         case IDM_PROT_BALANCED:
@@ -1921,6 +2537,25 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             app->assist_last_target = -1;
             app->last_fg_exe[0] = '\0';
             return 0;
+
+        case WM_APP_OSD_NOTIFY: {
+            kc_osd_msg_t *osd_msg = (kc_osd_msg_t *)lparam;
+            if (osd_msg) {
+                kc_osd_show(&app->osd, osd_msg->title, osd_msg->subtitle, osd_msg->accent);
+                free(osd_msg);
+            }
+            return 0;
+        }
+
+        case WM_APP_IPC_ASSIST: {
+            bool target_en = (wparam == 2U) ? !app->assist.enabled : (wparam != 0U);
+            kc_tray_save_assist_enabled(app, target_en);
+            kc_tray_post_osd(app,
+                             target_en ? L"Keychron Assist Enabled" : L"Keychron Assist Paused",
+                             target_en ? L"App auto-switching active" : L"Manual profile control",
+                             RGB(255, 106, 43), false);
+            return 0;
+        }
 
         case WM_APP_UPDATE_CHECK_DONE: {
             kc_update_check_result_t *heap_res = (kc_update_check_result_t *)lparam;
@@ -2327,15 +2962,18 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     InitializeCriticalSection(&g_app.state_lock);
     g_app.assist_last_target = -1;
     g_app.pending_profile_switch = -1;
+    g_app.pending_dpi_stage_set = -1;
     kc_hid_session_init(&g_app.hid_session);
     kc_poll_state_init(&g_app.poll_state);
     kc_icon_cache_init(&g_app.icon_cache);
 
     g_app.wake_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     g_app.stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!g_app.wake_event || !g_app.stop_event) {
+    g_app.monitor_rearm_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!g_app.wake_event || !g_app.stop_event || !g_app.monitor_rearm_event) {
         if (g_app.wake_event) CloseHandle(g_app.wake_event);
         if (g_app.stop_event) CloseHandle(g_app.stop_event);
+        if (g_app.monitor_rearm_event) CloseHandle(g_app.monitor_rearm_event);
         DeleteCriticalSection(&g_app.state_lock);
         CloseHandle(g_app.mutex);
         return 1;
@@ -2380,10 +3018,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
         UnregisterClassW(wc.lpszClassName, hinst);
         CloseHandle(g_app.wake_event);
         CloseHandle(g_app.stop_event);
+        CloseHandle(g_app.monitor_rearm_event);
         DeleteCriticalSection(&g_app.state_lock);
         CloseHandle(g_app.mutex);
         return 1;
     }
+
+    (void)kc_osd_create(&g_app.osd, hinst);
 
     ChangeWindowMessageFilterEx(g_app.hwnd, g_app.wm_taskbar_created, MSGFLT_ALLOW, NULL);
     ChangeWindowMessageFilterEx(g_app.hwnd, WM_APP_REMOTE_REFRESH, MSGFLT_ALLOW, NULL);
@@ -2414,6 +3055,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
         kc_sync_tray_icon(&g_app, false);
         LeaveCriticalSection(&g_app.state_lock);
     }
+    g_app.monitor_thread = CreateThread(NULL, 0, kc_monitor_proc, &g_app, 0, NULL);
+    g_app.ipc_thread = CreateThread(NULL, 0, kc_ipc_proc, &g_app, 0, NULL);
 
     MSG msg;
     BOOL ret;
@@ -2426,6 +3069,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     kc_updater_cancel_active_http();
     bool upd_done = true;
     bool wrk_done = true;
+    bool mon_done = true;
+    bool ipc_done = true;
     if (g_app.update_thread) {
         upd_done = (WaitForSingleObject(g_app.update_thread, 8000U) == WAIT_OBJECT_0);
         if (upd_done) {
@@ -2440,7 +3085,21 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
             g_app.worker_thread = NULL;
         }
     }
-    while (PeekMessageW(&msg, NULL, WM_APP_UPDATE_CHECK_DONE, WM_APP_UPDATE_INSTALL_DONE, PM_REMOVE)) {
+    if (g_app.monitor_thread) {
+        mon_done = (WaitForSingleObject(g_app.monitor_thread, 3000U) == WAIT_OBJECT_0);
+        if (mon_done) {
+            CloseHandle(g_app.monitor_thread);
+            g_app.monitor_thread = NULL;
+        }
+    }
+    if (g_app.ipc_thread) {
+        ipc_done = (WaitForSingleObject(g_app.ipc_thread, 3000U) == WAIT_OBJECT_0);
+        if (ipc_done) {
+            CloseHandle(g_app.ipc_thread);
+            g_app.ipc_thread = NULL;
+        }
+    }
+    while (PeekMessageW(&msg, NULL, WM_APP_UPDATE_CHECK_DONE, WM_APP_OSD_NOTIFY, PM_REMOVE)) {
         if (msg.message == WM_APP_UPDATE_CHECK_DONE && msg.lParam) {
             free((void *)msg.lParam);
         } else if (msg.message == WM_APP_UPDATE_INSTALL_DONE && msg.lParam) {
@@ -2449,8 +3108,11 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
                 kc_updater_cleanup_dir(res->work_dir);
             }
             free(res);
+        } else if (msg.message == WM_APP_OSD_NOTIFY && msg.lParam) {
+            free((void *)msg.lParam);
         }
     }
+    kc_osd_destroy(&g_app.osd);
     if (g_app.power_notify) {
         UnregisterPowerSettingNotification(g_app.power_notify);
     }
@@ -2460,9 +3122,10 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
 
     kc_icon_cache_destroy(&g_app.icon_cache);
     UnregisterClassW(wc.lpszClassName, hinst);
-    if (upd_done && wrk_done) {
+    if (upd_done && wrk_done && mon_done && ipc_done) {
         CloseHandle(g_app.wake_event);
         CloseHandle(g_app.stop_event);
+        CloseHandle(g_app.monitor_rearm_event);
         DeleteCriticalSection(&g_app.state_lock);
     }
     CloseHandle(g_app.mutex);

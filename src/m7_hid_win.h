@@ -13,6 +13,10 @@ typedef struct kc_m7_hid {
     kc_hid_device_info_t dev_info;
     bool connected;
     uint8_t work_mode; /* 0 = USB wired, 1 = 2.4GHz Ultra-Link */
+    bool proto_detected;
+    kc_mouse_proto_t proto;
+    kc_m7_base_config_t cached_base;
+    kc_m7_features_t cached_features;
     uint16_t target_vid;
     uint16_t target_pid;
     int target_interface;
@@ -23,6 +27,7 @@ typedef struct kc_m7_hid {
 typedef struct kc_m7_full_state {
     bool online;
     kc_hid_link_t link;
+    kc_mouse_proto_t proto;
     uint16_t paired_vid;
     uint16_t paired_pid;
     bool paired_connected;

@@ -15,6 +15,9 @@ bool kc_gui_save_library(const kc_m7_macro_library_t *lib);
 
 bool kc_gui_export_profile_dialog(HWND owner, const kc_m7_profile_snapshot_t *snap);
 bool kc_gui_import_profile_dialog(HWND owner, kc_m7_profile_snapshot_t *out_snap);
+bool kc_gui_export_macro_pack_dialog(HWND owner, const kc_m7_macro_library_t *lib);
+bool kc_gui_import_macro_pack_dialog(HWND owner, kc_m7_macro_pack_t *out_pack);
+bool kc_gui_export_batt_csv_dialog(HWND owner, const kc_batt_sample_t *samples, size_t count);
 
 bool kc_gui_format_dump_json(const kc_m7_full_state_t *st, char *out, size_t cap);
 

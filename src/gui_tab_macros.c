@@ -113,6 +113,8 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app) {
     HWND cb_imp = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_MAC_IMP_CB);
     kc_theme_attach_combo(cb_imp, app);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Import", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_IMP_BTN), app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Export Pack...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_EXP_PACK), app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Import Pack...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_IMP_PACK), app, KC_BTN_SECONDARY);
 
     HWND lv = kc_mk4(p3, hi, fui, WC_LISTVIEWW, L"",
                      LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
@@ -326,7 +328,7 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
     int lx = m + kc_scale(app, 16);
     int lw = left_w - kc_scale(app, 32);
     int list_y = m + kc_scale(app, 50);
-    int list_h = box_h - kc_scale(app, 198);
+    int list_h = box_h - kc_scale(app, 236);
     if (list_h < 100) list_h = 100;
     MoveWindow(kc_t4(app, IDC_MAC_LIST), lx, list_y, lw, list_h, TRUE);
 
@@ -338,12 +340,17 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
     MoveWindow(kc_t4(app, IDC_MAC_RENAME), lx + bw + kc_scale(app, 5), ly, bw, kc_scale(app, 28), TRUE);
     MoveWindow(kc_t4(app, IDC_MAC_DELETE), lx + 2 * (bw + kc_scale(app, 5)), ly, bw, kc_scale(app, 28), TRUE);
 
-    ly += kc_scale(app, 40);
+    ly += kc_scale(app, 38);
     MoveWindow(kc_t4(app, 961), lx, ly, lw, kc_scale(app, 18), TRUE);
     ly += kc_scale(app, 22);
     int imp_bw = kc_scale(app, 78);
     MoveWindow(kc_t4(app, IDC_MAC_IMP_CB), lx, ly, lw - imp_bw - kc_scale(app, 8), kc_scale(app, 180), TRUE);
     MoveWindow(kc_t4(app, IDC_MAC_IMP_BTN), lx + lw - imp_bw, ly - 1, imp_bw, kc_scale(app, 28), TRUE);
+
+    ly += kc_scale(app, 36);
+    int pkw = (lw - kc_scale(app, 8)) / 2;
+    MoveWindow(kc_t4(app, IDC_MAC_EXP_PACK), lx, ly, pkw, kc_scale(app, 28), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_IMP_PACK), lx + lw - pkw, ly, pkw, kc_scale(app, 28), TRUE);
 
     /* Right box */
     int rx = right_x + kc_scale(app, 16);
@@ -871,6 +878,59 @@ bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
             MessageBoxW(app->hwnd, L"Failed to save macro library to AppData.",
                         L"Save Error", MB_OK | MB_ICONWARNING);
         }
+        return true;
+    }
+
+    if (id == IDC_MAC_EXP_PACK && code == BN_CLICKED) {
+        kc_m7_macro_t *m = kc_cur_macro(app);
+        if (m) {
+            kc_t4_read_footer_into_macro(app, m);
+        }
+        if (kc_gui_export_macro_pack_dialog(app->hwnd, &app->library)) {
+            kc_gui_set_status(app, L"Macro pack exported to JSON.");
+        }
+        return true;
+    }
+
+    if (id == IDC_MAC_IMP_PACK && code == BN_CLICKED) {
+        kc_m7_macro_pack_t *pack = (kc_m7_macro_pack_t *)calloc(1U, sizeof(kc_m7_macro_pack_t));
+        if (!pack) return true;
+        if (kc_gui_import_macro_pack_dialog(app->hwnd, pack)) {
+            size_t added = 0U;
+            int first_added = -1;
+            for (uint8_t i = 0U; i < pack->count && app->library.count < KC_M7_MAX_MACROS; ++i) {
+                kc_m7_macro_t tmp = pack->macros[i];
+                bool dup = false;
+                for (uint8_t e = 0U; e < app->library.count; ++e) {
+                    if (_stricmp(app->library.macros[e].name, tmp.name) == 0) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) {
+                    char base[KC_M7_MACRO_NAME_CAP];
+                    snprintf(base, sizeof(base), "%s", tmp.name);
+                    snprintf(tmp.name, sizeof(tmp.name), "%.20s (Pack)", base);
+                }
+                int idx = (int)app->library.count;
+                app->library.macros[app->library.count++] = tmp;
+                if (first_added < 0) first_added = idx;
+                added++;
+            }
+            if (added > 0U) {
+                app->selected_macro_idx = first_added;
+                (void)kc_gui_save_library(&app->library);
+                kc_gui_macros_sync(app);
+                wchar_t msg[96];
+                _snwprintf(msg, 96, L"Imported %u macro(s) into local library.", (unsigned)added);
+                msg[95] = L'\0';
+                kc_gui_set_status(app, msg);
+            } else {
+                MessageBoxW(app->hwnd, L"Macro library is full (max 32 macros).",
+                            L"Library Full", MB_OK | MB_ICONWARNING);
+            }
+        }
+        free(pack);
         return true;
     }
 

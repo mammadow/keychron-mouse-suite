@@ -11,6 +11,7 @@ typedef struct kc_tray_settings {
     uint32_t poll_minutes;
     uint8_t low_alert_pct;
     bool notify_full;
+    bool osd_enabled;
     uint16_t target_pid;
     int32_t target_interface;
 } kc_tray_settings_t;
@@ -47,5 +48,11 @@ bool kc_write_file_atomic_w(const wchar_t *path, const char *data, size_t len);
 /** Load/save shared M7 library, profile names & Assist app rules under %APPDATA%\KeychronMouseSuite\m7_config.json (with legacy migration). */
 bool kc_m7_config_load_win(kc_m7_macro_library_t *out_lib);
 bool kc_m7_config_save_win(const kc_m7_macro_library_t *lib);
+
+/** Load/record/clear battery discharge CSV ring buffer under %APPDATA%\KeychronMouseSuite\battery_history.csv. */
+bool kc_batt_history_get_path_win(wchar_t *out_path, size_t cap, bool create_dir);
+size_t kc_batt_history_load_win(kc_batt_sample_t *out_samples, size_t cap);
+bool kc_batt_history_record_win(const kc_batt_sample_t *sample);
+bool kc_batt_history_clear_win(void);
 
 #endif /* KEYCHRON_SETTINGS_WIN_H */

@@ -1,4 +1,5 @@
 #include "gui_state.h"
+#include "settings_win.h"
 #include "version.h"
 
 #include <dbt.h>
@@ -289,10 +290,23 @@ static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int cl
         kc_gui_utf8_to_wide(app->dev.mouse_fw[0] ? app->dev.mouse_fw : "?", mfw, 32);
         kc_gui_utf8_to_wide(app->dev.dongle_fw[0] ? app->dev.dongle_fw : "-", dfw, 32);
         if (app->dev.link == KC_LINK_24G) {
-            _snwprintf(sub_w, 192,
-                       L"Mouse FW v%ls   \x00B7   Ultra-Link FW v%ls", mfw, dfw);
+            if (app->dev.proto == KC_PROTO_8K) {
+                _snwprintf(sub_w, 192,
+                           L"Mouse FW v%ls   \x00B7   Ultra-Link FW v%ls", mfw, dfw);
+            } else {
+                wchar_t pw[24];
+                kc_gui_utf8_to_wide(kc_proto_name(app->dev.proto), pw, 24);
+                _snwprintf(sub_w, 192,
+                           L"Mouse FW v%ls   \x00B7   Dongle v%ls   \x00B7   %ls", mfw, dfw, pw);
+            }
         } else {
-            _snwprintf(sub_w, 192, L"Mouse FW v%ls   \x00B7   Wired USB Mode", mfw);
+            if (app->dev.proto == KC_PROTO_8K) {
+                _snwprintf(sub_w, 192, L"Mouse FW v%ls   \x00B7   Wired USB Mode", mfw);
+            } else {
+                wchar_t pw[24];
+                kc_gui_utf8_to_wide(kc_proto_name(app->dev.proto), pw, 24);
+                _snwprintf(sub_w, 192, L"Mouse FW v%ls   \x00B7   Wired USB   \x00B7   %ls", mfw, pw);
+            }
         }
         SetTextColor(mem, RGB(148, 163, 184));
     } else {
@@ -963,6 +977,34 @@ static DWORD WINAPI kc_gui_worker_proc(LPVOID param) {
             kc_m7_hid_read_all(&app->hid, &res->state);
             res->has_state = res->state.online;
         }
+        if (res->has_state && res->state.online) {
+            FILETIME ft;
+            GetSystemTimeAsFileTime(&ft);
+            ULARGE_INTEGER uli;
+            uli.LowPart = ft.dwLowDateTime;
+            uli.HighPart = ft.dwHighDateTime;
+            if (uli.QuadPart >= 116444736000000000ULL) {
+                kc_batt_sample_t smp;
+                memset(&smp, 0, sizeof(smp));
+                smp.unix_sec = (uint64_t)((uli.QuadPart - 116444736000000000ULL) / 10000000ULL);
+                smp.pct = res->state.snap.base.battery_pct;
+                smp.charging = res->state.snap.base.charging;
+                uint8_t wm = res->state.snap.base.active_work_mode < 3U ? res->state.snap.base.active_work_mode : 0U;
+                bool sep = res->state.features.report_rate_separate_support;
+                uint8_t p_act = sep ? (wm == 1U ? res->state.snap.base.polling.wireless_active
+                                                : res->state.snap.base.polling.wired_active)
+                                    : res->state.snap.base.polling.active_stage[wm];
+                uint8_t p_code = (p_act < KC_M7_MAX_POLL_STAGES)
+                    ? (sep ? (wm == 1U ? res->state.snap.base.polling.wireless_codes[p_act]
+                                        : res->state.snap.base.polling.wired_codes[p_act])
+                           : res->state.snap.base.polling.stage_codes[p_act])
+                    : 0U;
+                smp.polling_hz = (uint16_t)kc_m7_polling_hz_for_code(p_code);
+                smp.fps20k = res->state.snap.base.sensor.fps20k;
+                smp.link = (uint8_t)res->state.link;
+                (void)kc_batt_history_record_win(&smp);
+            }
+        }
         res->message[191] = L'\0';
 
         EnterCriticalSection(&app->q_lock);
@@ -1231,8 +1273,16 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 return 0;
             }
             if (id == IDC_HDR_EXPORT && code == BN_CLICKED) {
-                if (app->dev.online && kc_gui_export_profile_dialog(hwnd, &app->dev.snap)) {
-                    kc_gui_set_status(app, L"Profile exported to JSON.");
+                if (app->dev.online) {
+                    kc_m7_profile_snapshot_t exp = app->dev.snap;
+                    uint8_t cur_p = (exp.base.profile_current < KC_M7_MAX_PROFILES)
+                        ? exp.base.profile_current : 0U;
+                    if (exp.meta_name[0] == '\0' && app->library.profile_names[cur_p][0] != '\0') {
+                        snprintf(exp.meta_name, sizeof(exp.meta_name), "%s", app->library.profile_names[cur_p]);
+                    }
+                    if (kc_gui_export_profile_dialog(hwnd, &exp)) {
+                        kc_gui_set_status(app, L"Profile exported to JSON.");
+                    }
                 }
                 return 0;
             }
@@ -1397,6 +1447,10 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             if ((int)wparam >= 0 && (int)wparam < KC_GUI_TAB_COUNT) {
                 kc_gui_switch_tab(app, (int)wparam);
             }
+            return 0;
+
+        case WM_APP_OPEN_HISTORY:
+            kc_gui_open_batt_history(app);
             return 0;
 
         case WM_DEVICECHANGE:
@@ -1568,11 +1622,14 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     bool dump_json = false;
     bool show_version = false;
     bool show_help = false;
+    bool open_history = false;
     int initial_tab = -1;
     if (argv) {
         for (int i = 1; i < argc; ++i) {
             if (wcscmp(argv[i], L"--dump-json") == 0) {
                 dump_json = true;
+            } else if (wcscmp(argv[i], L"--history") == 0) {
+                open_history = true;
             } else if (wcscmp(argv[i], L"--version") == 0 || wcscmp(argv[i], L"-v") == 0) {
                 show_version = true;
             } else if (wcscmp(argv[i], L"--help") == 0 || wcscmp(argv[i], L"-h") == 0 || wcscmp(argv[i], L"/?") == 0) {
@@ -1598,8 +1655,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     if (show_help) {
         kc_gui_emit_cli_text(
             L"keychron-mouse-gui v" L"" KC_APP_VERSION L"\r\n"
-            L"Usage: keychron-mouse-gui [--tab <name|1-6>] [--version] [--help] [--dump-json]\r\n"
+            L"Usage: keychron-mouse-gui [--tab <name|1-6>] [--history] [--version] [--help] [--dump-json]\r\n"
             L"  --tab <t>     Open directly to dpi, perf, keys, macros, aim, or assist (1-6)\r\n"
+            L"  --history     Open Battery Discharge History & Endurance analyzer\r\n"
             L"  --dump-json   Print full Keychron M7 device state as JSON to stdout\r\n"
             L"  --version     Show version information\r\n"
             L"  --help        Show this help text\r\n",
@@ -1633,6 +1691,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
             SetForegroundWindow(target ? target : existing);
             if (initial_tab >= 0 && initial_tab < KC_GUI_TAB_COUNT) {
                 PostMessageW(existing, WM_APP_SELECT_TAB, (WPARAM)initial_tab, 0);
+            }
+            if (open_history) {
+                PostMessageW(existing, WM_APP_OPEN_HISTORY, 0, 0);
             }
         }
         CloseHandle(g_gui.instance_mutex);
@@ -1782,6 +1843,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
 
     ChangeWindowMessageFilterEx(g_gui.hwnd, WM_APP_TRAY_SYNC, MSGFLT_ALLOW, NULL);
     ChangeWindowMessageFilterEx(g_gui.hwnd, WM_APP_SELECT_TAB, MSGFLT_ALLOW, NULL);
+    ChangeWindowMessageFilterEx(g_gui.hwnd, WM_APP_OPEN_HISTORY, MSGFLT_ALLOW, NULL);
 
     g_gui.q_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     g_gui.stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -1810,6 +1872,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     memset(&init_job, 0, sizeof(init_job));
     init_job.kind = KC_JOB_READ_ALL;
     kc_gui_enqueue_job(&g_gui, &init_job, L"Connecting to Keychron M7 8K...");
+    if (open_history) {
+        PostMessageW(g_gui.hwnd, WM_APP_OPEN_HISTORY, 0, 0);
+    }
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {

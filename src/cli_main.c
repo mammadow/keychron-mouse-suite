@@ -31,18 +31,22 @@ static BOOL WINAPI kc_cli_ctrl_handler(DWORD ctrl_type) {
 static void print_usage(void) {
     wprintf(L"Usage: keychron-battery [OPTIONS]\n\n"
             L"Options:\n"
-            L"  --list             List Keychron HID interfaces and exit\n"
-            L"  --watch [seconds]  Poll continuously (1-3600s, default: 5) until Ctrl+C\n"
-            L"  --profile <1-5>    Switch active onboard profile (1-5)\n"
-            L"  --vid <hex|dec>    Vendor ID (default: 0x3434)\n"
-            L"  --pid <hex|dec>    Product ID (auto-detects vendor interface if omitted)\n"
-            L"  --interface <n>    USB interface number (auto-detects if omitted)\n"
-            L"  --timeout <ms>     Per-attempt response timeout (100-10000, default: 1500)\n"
-            L"  --raw              Print bare percentage integer (e.g. 46)\n"
-            L"  --json             Output structured JSON (works with query, --watch, or --list)\n"
-            L"  --debug            Print raw HID caps, send method, and response bytes\n"
-            L"  --version, -v      Print version and exit\n"
-            L"  --help, -h         Show this help message\n");
+            L"  --list                 List Keychron HID interfaces and exit\n"
+            L"  --watch [seconds]      Poll continuously (1-3600s, default: 5) until Ctrl+C\n"
+            L"  --profile <1-5>        Switch active onboard profile (1-5)\n"
+            L"  --set-dpi <50-30000>   Set active DPI stage value (step 50)\n"
+            L"  --set-dpi-stage <1-5>  Switch active DPI stage index (1-5)\n"
+            L"  --set-rate <hz>        Set polling rate (125, 250, 500, 1000, 2000, 4000, 8000)\n"
+            L"  --pipe-cmd <command>   Send command to running tray Named Pipe IPC server\n"
+            L"  --vid <hex|dec>        Vendor ID (default: 0x3434)\n"
+            L"  --pid <hex|dec>        Product ID (auto-detects vendor interface if omitted)\n"
+            L"  --interface <n>        USB interface number (auto-detects if omitted)\n"
+            L"  --timeout <ms>         Per-attempt response timeout (100-10000, default: 1500)\n"
+            L"  --raw                  Print bare percentage integer (e.g. 46)\n"
+            L"  --json                 Output structured JSON (works with query, --watch, or --list)\n"
+            L"  --debug                Print raw HID caps, send method, and response bytes\n"
+            L"  --version, -v          Print version and exit\n"
+            L"  --help, -h             Show this help message\n");
 }
 
 static void wide_to_utf8(const wchar_t *wstr, char *out, size_t out_cap) {
@@ -150,8 +154,9 @@ static void kc_cli_print_reading(const kc_hid_session_t *session,
                      (unsigned)session->telemetry.polling_hz);
         }
         printf("{\"ok\":true,\"vid\":\"0x%04x\",\"pid\":\"0x%04x\",\"interface\":%d,"
-               "\"product\":\"%s\"%s%s%s,\"battery\":%u,\"charging\":%s}\n",
-               out_vid, out_pid, out_iface, prod_esc, paired_field, link_field, telem_field,
+               "\"protocol\":\"%s\",\"product\":\"%s\"%s%s%s,\"battery\":%u,\"charging\":%s}\n",
+               out_vid, out_pid, out_iface, kc_proto_name(session->active_proto),
+               prod_esc, paired_field, link_field, telem_field,
                (unsigned)pct, charging ? "true" : "false");
         fflush(stdout);
     } else if (raw_mode) {
@@ -228,6 +233,77 @@ static int kc_cli_run_once(kc_hid_session_t *session,
     return 0;
 }
 
+static void kc_cli_notify_tray_and_gui(void) {
+    HWND tray = FindWindowW(L"KeychronBatteryTrayWindow", NULL);
+    if (tray) {
+        PostMessageW(tray, WM_APP + 4 /* WM_APP_REMOTE_REFRESH */, 0, 0);
+    }
+    HWND gui = FindWindowW(L"KeychronMouseGuiWnd", NULL);
+    if (gui) {
+        PostMessageW(gui, WM_APP + 21 /* WM_APP_TRAY_SYNC */, 0, 0);
+    }
+}
+
+static int kc_cli_send_pipe_cmd(const wchar_t *wcmd, bool json_mode) {
+    char cmd_u8[512];
+    wide_to_utf8(wcmd, cmd_u8, sizeof(cmd_u8));
+    kc_ipc_cmd_t parsed;
+    if (!kc_ipc_parse_command(cmd_u8, &parsed)) {
+        if (json_mode) {
+            printf("{\"ok\":false,\"error\":\"invalid pipe command\"}\n");
+        } else {
+            fwprintf(stderr, L"Invalid pipe command: %ls\n", wcmd);
+        }
+        return 2;
+    }
+
+    const wchar_t *pipe_name = L"\\\\.\\pipe\\KeychronMouseSuiteIPC";
+    HANDLE pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0U, NULL,
+                              OPEN_EXISTING, 0U, NULL);
+    if (pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) {
+        if (WaitNamedPipeW(pipe_name, 2000U)) {
+            pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0U, NULL,
+                               OPEN_EXISTING, 0U, NULL);
+        }
+    }
+    if (pipe == INVALID_HANDLE_VALUE) {
+        if (json_mode) {
+            printf("{\"ok\":false,\"error\":\"tray pipe unavailable\"}\n");
+        } else {
+            fwprintf(stderr, L"Error: keychron-battery-tray IPC pipe unavailable.\n");
+        }
+        return 1;
+    }
+
+    char tx[520];
+    int tlen = snprintf(tx, sizeof(tx), "%s\n", cmd_u8);
+    if (tlen <= 0 || (size_t)tlen >= sizeof(tx)) {
+        CloseHandle(pipe);
+        return 2;
+    }
+    DWORD wr = 0U;
+    BOOL wok = WriteFile(pipe, tx, (DWORD)tlen, &wr, NULL);
+    char rx[1024];
+    memset(rx, 0, sizeof(rx));
+    DWORD rd = 0U;
+    BOOL rok = wok && ReadFile(pipe, rx, sizeof(rx) - 1U, &rd, NULL);
+    CloseHandle(pipe);
+    if (!rok || rd == 0U) {
+        if (json_mode) {
+            printf("{\"ok\":false,\"error\":\"pipe i/o failed\"}\n");
+        } else {
+            fwprintf(stderr, L"Error: failed reading IPC response.\n");
+        }
+        return 1;
+    }
+    rx[rd] = '\0';
+    printf("%s", rx);
+    if (rx[rd - 1U] != '\n') {
+        printf("\n");
+    }
+    return (strstr(rx, "\"ok\":true") != NULL) ? 0 : 1;
+}
+
 int wmain(int argc, wchar_t **argv) {
     SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
     SetDllDirectoryW(L"");
@@ -236,6 +312,10 @@ int wmain(int argc, wchar_t **argv) {
     bool watch_mode = false;
     int watch_sec = 5;
     int set_profile = -1;
+    int set_dpi = 0;
+    int set_dpi_stage = -1;
+    int set_rate = 0;
+    const wchar_t *pipe_cmd = NULL;
     bool debug = false;
     bool raw_mode = false;
     bool json_mode = false;
@@ -294,6 +374,25 @@ int wmain(int argc, wchar_t **argv) {
                 fwprintf(stderr, L"Invalid --profile value (expected 1-5): %ls\n", argv[i]);
                 return 2;
             }
+        } else if (wcscmp(arg, L"--set-dpi") == 0 && i + 1 < argc) {
+            if (!kc_parse_int_range_w(argv[++i], 50, 30000, &set_dpi)) {
+                fwprintf(stderr, L"Invalid --set-dpi value (expected 50-30000): %ls\n", argv[i]);
+                return 2;
+            }
+        } else if (wcscmp(arg, L"--set-dpi-stage") == 0 && i + 1 < argc) {
+            if (!kc_parse_int_range_w(argv[++i], 1, 5, &set_dpi_stage)) {
+                fwprintf(stderr, L"Invalid --set-dpi-stage value (expected 1-5): %ls\n", argv[i]);
+                return 2;
+            }
+        } else if (wcscmp(arg, L"--set-rate") == 0 && i + 1 < argc) {
+            uint8_t dummy_code = 0U;
+            if (!kc_parse_int_range_w(argv[++i], 125, 8000, &set_rate) ||
+                !kc_m7_polling_code_for_hz((uint32_t)set_rate, &dummy_code)) {
+                fwprintf(stderr, L"Invalid --set-rate value (use 125/250/500/1000/2000/4000/8000): %ls\n", argv[i]);
+                return 2;
+            }
+        } else if (wcscmp(arg, L"--pipe-cmd") == 0 && i + 1 < argc) {
+            pipe_cmd = argv[++i];
         } else {
             fwprintf(stderr, L"Unknown or incomplete argument: %ls\n", arg);
             print_usage();
@@ -301,6 +400,9 @@ int wmain(int argc, wchar_t **argv) {
         }
     }
 
+    if (pipe_cmd) {
+        return kc_cli_send_pipe_cmd(pipe_cmd, json_mode);
+    }
     if (do_list && watch_mode) {
         fwprintf(stderr, L"--list and --watch cannot be combined.\n");
         return 2;
@@ -309,8 +411,9 @@ int wmain(int argc, wchar_t **argv) {
         fwprintf(stderr, L"--raw cannot be combined with --json or --list.\n");
         return 2;
     }
-    if (set_profile >= 1 && (do_list || watch_mode)) {
-        fwprintf(stderr, L"--profile cannot be combined with --list or --watch.\n");
+    bool has_writes = (set_profile >= 1 || set_dpi > 0 || set_dpi_stage >= 1 || set_rate > 0);
+    if (has_writes && (do_list || watch_mode)) {
+        fwprintf(stderr, L"Configuration write options cannot be combined with --list or --watch.\n");
         return 2;
     }
     if (!do_list && vid == 0U) {
@@ -326,43 +429,120 @@ int wmain(int argc, wchar_t **argv) {
     kc_hid_session_t session;
     kc_hid_session_init(&session);
 
-    if (set_profile >= 1) {
-        uint8_t cur_pct = 0U;
-        bool cur_chg = false;
-        kc_hid_status_t qst = kc_hid_query_battery(
-            &session, vid, pid, interface_num, 2U, (uint32_t)timeout_ms,
-            NULL, debug, stderr, &cur_pct, &cur_chg);
-        if (qst != KC_HID_OK) {
-            kc_cli_print_status_error(qst, json_mode, false);
-            return 1;
-        }
-        uint8_t target_p = (uint8_t)(set_profile - 1);
-        uint8_t prof_cnt = (session.telemetry.valid &&
-                            session.telemetry.profile_count >= 1U &&
-                            session.telemetry.profile_count <= KC_M7_MAX_PROFILES)
-            ? session.telemetry.profile_count : KC_M7_MAX_PROFILES;
-        if (session.telemetry.valid && session.telemetry.profile_current == target_p) {
-            kc_cli_print_reading(&session, vid, pid, interface_num, cur_pct, cur_chg,
-                                 raw_mode, json_mode, false);
-            return 0;
-        }
+    if (has_writes) {
         kc_m7_hid_t m7;
         kc_m7_hid_init(&m7, NULL);
         kc_m7_hid_set_target(&m7, vid, pid, interface_num);
         wchar_t err[192] = L"";
-        kc_hid_status_t pst = kc_m7_hid_set_profile(&m7, target_p, prof_cnt, err);
-        kc_m7_hid_close(&m7);
-        if (pst != KC_HID_OK) {
-            if (json_mode) {
-                char err_u8[256], err_esc[512];
-                wide_to_utf8(err[0] ? err : kc_hid_status_text_w(pst), err_u8, sizeof(err_u8));
-                kc_json_escape(err_u8, err_esc, sizeof(err_esc));
-                printf("{\"ok\":false,\"error\":\"%s\"}\n", err_esc);
-            } else {
-                fwprintf(stderr, L"Error: %ls\n", err[0] ? err : kc_hid_status_text_w(pst));
+
+        if (set_profile >= 1) {
+            kc_hid_status_t pst = kc_m7_hid_set_profile(
+                &m7, (uint8_t)(set_profile - 1), KC_M7_MAX_PROFILES, err);
+            if (pst != KC_HID_OK) {
+                kc_m7_hid_close(&m7);
+                if (json_mode) {
+                    char err_u8[256], err_esc[512];
+                    wide_to_utf8(err[0] ? err : kc_hid_status_text_w(pst), err_u8, sizeof(err_u8));
+                    kc_json_escape(err_u8, err_esc, sizeof(err_esc));
+                    printf("{\"ok\":false,\"error\":\"%s\"}\n", err_esc);
+                } else {
+                    fwprintf(stderr, L"Error: %ls\n", err[0] ? err : kc_hid_status_text_w(pst));
+                }
+                return 1;
             }
-            return 1;
+            if (set_dpi > 0 || set_dpi_stage >= 1 || set_rate > 0) {
+                Sleep(60U);
+            }
         }
+
+        if (set_dpi > 0 || set_dpi_stage >= 1 || set_rate > 0) {
+            kc_m7_full_state_t *fst = (kc_m7_full_state_t *)calloc(1U, sizeof(kc_m7_full_state_t));
+            kc_hid_status_t fst_st = fst ? kc_m7_hid_read_all(&m7, fst) : KC_HID_IO_ERROR;
+            if (!fst || fst_st != KC_HID_OK) {
+                const wchar_t *msg = (fst && fst->last_error[0]) ? fst->last_error : kc_hid_status_text_w(fst_st);
+                if (json_mode) {
+                    char err_u8[256], err_esc[512];
+                    wide_to_utf8(msg, err_u8, sizeof(err_u8));
+                    kc_json_escape(err_u8, err_esc, sizeof(err_esc));
+                    printf("{\"ok\":false,\"error\":\"%s\"}\n", err_esc);
+                } else {
+                    fwprintf(stderr, L"Error: %ls\n", msg);
+                }
+                free(fst);
+                kc_m7_hid_close(&m7);
+                return 1;
+            }
+
+            kc_hid_status_t wst = KC_HID_OK;
+            if (set_dpi_stage >= 1) {
+                uint8_t stg = (uint8_t)(set_dpi_stage - 1);
+                if (stg >= fst->snap.base.dpi.stage_count) stg = (uint8_t)(fst->snap.base.dpi.stage_count - 1U);
+                for (size_t w = 0U; w < 3U; ++w) {
+                    fst->snap.base.dpi.active_stage[w] = stg;
+                    fst->snap.base.dpi.stage_y[w] = stg;
+                }
+            }
+            if (set_dpi > 0) {
+                uint8_t wm = (m7.work_mode < 3U) ? m7.work_mode : 0U;
+                uint8_t stg = fst->snap.base.dpi.active_stage[wm];
+                if (stg >= fst->snap.base.dpi.stage_count) stg = 0U;
+                fst->snap.base.dpi.values[stg] = (uint16_t)set_dpi;
+                fst->snap.base.dpi.values_y[stg] = (uint16_t)set_dpi;
+            }
+            if (set_dpi > 0 || set_dpi_stage >= 1) {
+                wst = kc_m7_hid_set_dpi(&m7, &fst->snap.base.dpi,
+                                        fst->features.dpi_separate_support,
+                                        fst->dev_info.version, err);
+            }
+            if (wst == KC_HID_OK && set_rate > 0) {
+                uint8_t code = 0U;
+                kc_m7_polling_code_for_hz((uint32_t)set_rate, &code);
+                kc_m7_polling_config_t *pc = &fst->snap.base.polling;
+                bool sep = fst->features.report_rate_separate_support;
+                bool is_wl = (m7.work_mode == 1U);
+                uint8_t *cnt_p = sep ? (is_wl ? &pc->wireless_count : &pc->wired_count) : &pc->stage_count;
+                uint8_t *act_p = sep ? (is_wl ? &pc->wireless_active : &pc->wired_active) : &pc->active_stage[m7.work_mode < 3U ? m7.work_mode : 0U];
+                uint8_t *codes = sep ? (is_wl ? pc->wireless_codes : pc->wired_codes) : pc->stage_codes;
+                int found = -1;
+                for (uint8_t k = 0U; k < *cnt_p && k < KC_M7_MAX_POLL_STAGES; ++k) {
+                    if (codes[k] == code) {
+                        found = (int)k;
+                        break;
+                    }
+                }
+                if (found < 0) {
+                    if (*cnt_p < KC_M7_MAX_POLL_STAGES) {
+                        found = (int)((*cnt_p)++);
+                    } else {
+                        found = (*act_p < *cnt_p) ? (int)*act_p : 0;
+                    }
+                    codes[found] = code;
+                }
+                *act_p = (uint8_t)found;
+                if (!sep) {
+                    for (size_t w = 0U; w < 3U; ++w) {
+                        pc->active_stage[w] = (uint8_t)found;
+                    }
+                }
+                wst = kc_m7_hid_set_polling(&m7, pc, sep, err);
+            }
+            free(fst);
+            if (wst != KC_HID_OK) {
+                kc_m7_hid_close(&m7);
+                if (json_mode) {
+                    char err_u8[256], err_esc[512];
+                    wide_to_utf8(err[0] ? err : kc_hid_status_text_w(wst), err_u8, sizeof(err_u8));
+                    kc_json_escape(err_u8, err_esc, sizeof(err_esc));
+                    printf("{\"ok\":false,\"error\":\"%s\"}\n", err_esc);
+                } else {
+                    fwprintf(stderr, L"Error: %ls\n", err[0] ? err : kc_hid_status_text_w(wst));
+                }
+                return 1;
+            }
+        }
+
+        kc_m7_hid_close(&m7);
+        kc_cli_notify_tray_and_gui();
         Sleep(50U);
         int rc = kc_cli_run_once(
             &session, vid, pid, interface_num, timeout_ms, NULL,

@@ -100,6 +100,30 @@ bool kc_parse_recv_state_response(const uint8_t *buf,
     return true;
 }
 
+const char *kc_proto_name(kc_mouse_proto_t proto) {
+    switch (proto) {
+        case KC_PROTO_KC_LITE:   return "kc_lite";
+        case KC_PROTO_8K_NORDIC: return "8k_nordic";
+        case KC_PROTO_4K:        return "4k";
+        default:                 return "8k";
+    }
+}
+
+kc_mouse_proto_t kc_guess_proto_for_pid(uint16_t pid, uint16_t usage_page) {
+    switch (pid) {
+        case 0xD037U:
+        case 0xD03CU:
+        case 0xD040U:
+        case 0xD041U:
+        case 0xD045U:
+        case 0xD046U:
+            return KC_PROTO_4K;
+        default:
+            (void)usage_page;
+            return KC_PROTO_8K;
+    }
+}
+
 const char *kc_model_name_for_pid(uint16_t pid) {
     switch (pid) {
         case 0xD037U: return "Keychron M3 Mini 4K";
@@ -172,6 +196,7 @@ bool kc_parse_status_telemetry(const uint8_t *buf,
 
     uint8_t pcode = r[43U + out->poll_stage];
     out->polling_hz = (pcode < 7U) ? k_hz_tbl[pcode] : 0U;
+    out->fps20k = (r[52] & 1U) != 0U;
 
     out->valid = (out->dpi_value >= 50U && out->polling_hz > 0U);
     if (!out->valid) {
@@ -1433,6 +1458,450 @@ bool kc_parse_scoop_manifest(const char *json, size_t len, kc_release_info_t *ou
         snprintf(tmp.download_url, sizeof(tmp.download_url), "%s", root_url);
         memcpy(tmp.sha256_hex, root_hash, 65U);
         *out = tmp;
+        return true;
+    }
+    return false;
+}
+
+bool kc_parse_monitor_packet(const uint8_t *buf, size_t len, kc_mouse_proto_t proto, kc_monitor_event_t *out) {
+    if (!buf || !out || len < 3U) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+
+    if (proto == KC_PROTO_8K || proto == KC_PROTO_KC_LITE) {
+        if (buf[0] != KEYCHRON_REPORT_ID_RESP && buf[0] != KEYCHRON_REPORT_ID_INFO_RESP) {
+            return false;
+        }
+        const uint8_t *r = buf + 1;
+        size_t rlen = len - 1U;
+        if (proto == KC_PROTO_8K && r[0] == 226U && rlen >= 8U) {
+            out->has_base = true;
+            out->charging = (r[3] != 0U);
+            if (r[4] <= 100U) {
+                out->has_power = true;
+                out->battery_pct = r[4];
+            }
+            out->dpi_stage = r[5];
+            out->poll_stage = r[6];
+            out->dpi_stage_count = r[7];
+            return true;
+        }
+        if (proto == KC_PROTO_KC_LITE && r[0] == 231U && r[1] == 2U && rlen >= 9U) {
+            out->has_base = true;
+            out->charging = (r[4] != 0U);
+            if (r[5] <= 100U) {
+                out->has_power = true;
+                out->battery_pct = r[5];
+            }
+            out->dpi_stage = r[6];
+            out->poll_stage = r[7];
+            out->dpi_stage_count = r[8];
+            return true;
+        }
+        if (r[0] == 229U && rlen >= 2U) {
+            out->has_profile = true;
+            out->profile_current = (r[1] < 5U) ? r[1] : 0U;
+            return true;
+        }
+        return false;
+    }
+
+    const uint8_t *p = buf;
+    size_t plen = len;
+    if (plen == 65U && p[0] == 0U) {
+        p++;
+        plen--;
+    }
+    if (plen < 28U) {
+        return false;
+    }
+    if ((p[0] == 1U || p[0] == 65U) && p[3] == 1U) {
+        if (proto == KC_PROTO_4K && (p[2] == 140U || p[2] == 142U)) {
+            out->has_base = true;
+            out->charging = (p[5] != 0U);
+            if (p[6] <= 100U) {
+                out->has_power = true;
+                out->battery_pct = p[6];
+            }
+            out->dpi_stage = p[8];
+            out->poll_stage = (p[9] > 0U) ? (uint8_t)(p[9] - 1U) : 0U;
+            return true;
+        }
+        if (proto == KC_PROTO_8K_NORDIC && (p[2] == 140U || p[2] == 153U)) {
+            out->has_base = true;
+            out->has_profile = true;
+            out->charging = (p[10] != 0U && p[10] != 3U);
+            if (p[11] <= 100U) {
+                out->has_power = true;
+                out->battery_pct = p[11];
+            }
+            out->profile_current = (p[12] < 5U) ? p[12] : 0U;
+            out->dpi_stage = p[13];
+            out->poll_stage = p[27];
+            return true;
+        }
+    }
+    return false;
+}
+
+bool kc_batt_history_should_record(const kc_batt_sample_t *last, const kc_batt_sample_t *cur) {
+    if (!cur || cur->unix_sec == 0ULL || cur->pct > 100U) {
+        return false;
+    }
+    if (!last) {
+        return true;
+    }
+    if (cur->pct != last->pct ||
+        cur->charging != last->charging ||
+        cur->polling_hz != last->polling_hz ||
+        cur->fps20k != last->fps20k ||
+        cur->link != last->link) {
+        return true;
+    }
+    return (cur->unix_sec > last->unix_sec) && ((cur->unix_sec - last->unix_sec) >= 1800ULL);
+}
+
+size_t kc_batt_history_append(kc_batt_sample_t *ring, size_t count, size_t cap, const kc_batt_sample_t *sample) {
+    if (!ring || cap == 0U || !sample || sample->pct > 100U) {
+        return count;
+    }
+    if (count < cap) {
+        ring[count] = *sample;
+        return count + 1U;
+    }
+    memmove(ring, ring + 1, (cap - 1U) * sizeof(kc_batt_sample_t));
+    ring[cap - 1U] = *sample;
+    return cap;
+}
+
+static bool kc_csv_parse_u64(const char **p, uint64_t *out) {
+    const char *s = *p;
+    if (!s || *s < '0' || *s > '9') {
+        return false;
+    }
+    uint64_t v = 0ULL;
+    while (*s >= '0' && *s <= '9') {
+        uint64_t d = (uint64_t)(*s - '0');
+        if (v > (UINT64_MAX - d) / 10ULL) {
+            return false;
+        }
+        v = v * 10ULL + d;
+        s++;
+    }
+    *p = s;
+    *out = v;
+    return true;
+}
+
+size_t kc_batt_history_parse_csv(const char *csv, size_t len, kc_batt_sample_t *out, size_t cap) {
+    if (!csv || !out || cap == 0U || len == 0U) {
+        return 0U;
+    }
+    size_t count = 0U;
+    const char *p = csv;
+    const char *end = csv + len;
+    while (p < end) {
+        const char *eol = p;
+        while (eol < end && *eol != '\n' && *eol != '\r') {
+            eol++;
+        }
+        size_t llen = (size_t)(eol - p);
+        if (llen > 0U && llen < 128U) {
+            char line[128];
+            memcpy(line, p, llen);
+            line[llen] = '\0';
+            if (line[0] >= '0' && line[0] <= '9') {
+                const char *q = line;
+                uint64_t ux = 0ULL, pct = 0ULL, chg = 0ULL, hz = 0ULL, f20 = 0ULL, lnk = 0ULL;
+                if (kc_csv_parse_u64(&q, &ux) && *q == ',') {
+                    q++;
+                    if (kc_csv_parse_u64(&q, &pct) && *q == ',') {
+                        q++;
+                        if (kc_csv_parse_u64(&q, &chg) && *q == ',') {
+                            q++;
+                            if (kc_csv_parse_u64(&q, &hz) && *q == ',') {
+                                q++;
+                                if (kc_csv_parse_u64(&q, &f20) && *q == ',') {
+                                    q++;
+                                    if (kc_csv_parse_u64(&q, &lnk) && *q == '\0' && pct <= 100ULL && hz <= 16000ULL) {
+                                        kc_batt_sample_t smp;
+                                        smp.unix_sec = ux;
+                                        smp.pct = (uint8_t)pct;
+                                        smp.charging = (chg != 0ULL);
+                                        smp.polling_hz = (uint16_t)hz;
+                                        smp.fps20k = (f20 != 0ULL);
+                                        smp.link = (uint8_t)(lnk & 0xFFU);
+                                        count = kc_batt_history_append(out, count, cap, &smp);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        p = eol;
+        while (p < end && (*p == '\r' || *p == '\n')) {
+            p++;
+        }
+    }
+    return count;
+}
+
+bool kc_batt_history_format_csv(const kc_batt_sample_t *samples, size_t count, char *out, size_t cap, size_t *out_len) {
+    if (!out || cap < 64U) {
+        return false;
+    }
+    static const char k_hdr[] = "unix_sec,pct,charging,polling_hz,fps20k,link\n";
+    size_t pos = strlen(k_hdr);
+    if (pos >= cap) {
+        return false;
+    }
+    memcpy(out, k_hdr, pos);
+    for (size_t i = 0U; i < count; ++i) {
+        char row[96];
+        int n = snprintf(row, sizeof(row), "%llu,%u,%u,%u,%u,%u\n",
+                         (unsigned long long)samples[i].unix_sec,
+                         (unsigned)samples[i].pct,
+                         samples[i].charging ? 1U : 0U,
+                         (unsigned)samples[i].polling_hz,
+                         samples[i].fps20k ? 1U : 0U,
+                         (unsigned)samples[i].link);
+        if (n <= 0 || pos + (size_t)n >= cap) {
+            return false;
+        }
+        memcpy(out + pos, row, (size_t)n);
+        pos += (size_t)n;
+    }
+    out[pos] = '\0';
+    if (out_len) {
+        *out_len = pos;
+    }
+    return true;
+}
+
+static size_t kc_endurance_bucket_for_sample(uint16_t hz, bool fps20k) {
+    if (fps20k) return 4U;
+    if (hz >= 8000U) return 3U;
+    if (hz >= 4000U) return 2U;
+    if (hz >= 2000U) return 1U;
+    return 0U;
+}
+
+void kc_batt_history_analyze(const kc_batt_sample_t *samples, size_t count, uint8_t current_pct, kc_batt_endurance_t *out) {
+    static const char *k_labels[KC_ENDURANCE_BUCKETS] = {
+        "1000 Hz", "2000 Hz", "4000 Hz", "8000 Hz", "8000 Hz + 20K"
+    };
+    static const uint16_t k_hzs[KC_ENDURANCE_BUCKETS] = {1000U, 2000U, 4000U, 8000U, 8000U};
+    static const bool k_f20[KC_ENDURANCE_BUCKETS] = {false, false, false, false, true};
+    static const double k_scale[KC_ENDURANCE_BUCKETS] = {1.00, 1.35, 1.95, 2.85, 3.65};
+
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->sample_count = count;
+    out->latest_pct = (current_pct <= 100U) ? current_pct : 0U;
+    out->latest_hz = 1000U;
+    if (samples && count > 0U) {
+        out->latest_pct = (samples[count - 1U].pct <= 100U) ? samples[count - 1U].pct : out->latest_pct;
+        out->latest_charging = samples[count - 1U].charging;
+        if (samples[count - 1U].polling_hz > 0U) {
+            out->latest_hz = samples[count - 1U].polling_hz;
+        }
+        out->latest_fps20k = samples[count - 1U].fps20k;
+    }
+
+    double b_drop[KC_ENDURANCE_BUCKETS] = {0.0};
+    double b_sec[KC_ENDURANCE_BUCKETS] = {0.0};
+    double tot_drop = 0.0;
+    double tot_sec = 0.0;
+
+    if (samples && count >= 2U) {
+        for (size_t i = 1U; i < count; ++i) {
+            const kc_batt_sample_t *a = &samples[i - 1U];
+            const kc_batt_sample_t *b = &samples[i];
+            if (a->charging || b->charging || b->unix_sec <= a->unix_sec) {
+                continue;
+            }
+            uint64_t dt = b->unix_sec - a->unix_sec;
+            if (dt > 5400ULL) {
+                continue;
+            }
+            double dsec = (double)dt;
+            double drop = (b->pct <= a->pct) ? (double)(a->pct - b->pct) : 0.0;
+            size_t bi = kc_endurance_bucket_for_sample(a->polling_hz, a->fps20k);
+            b_drop[bi] += drop;
+            b_sec[bi] += dsec;
+            tot_drop += drop;
+            tot_sec += dsec;
+        }
+    }
+
+    out->total_active_mins = (uint32_t)(tot_sec / 60.0 + 0.5);
+    if (tot_sec >= 900.0 && tot_drop >= 1.0) {
+        out->has_overall_rate = true;
+        out->overall_pct_per_hr = tot_drop / (tot_sec / 3600.0);
+        if (out->overall_pct_per_hr > 0.01) {
+            out->overall_rem_hours = (double)out->latest_pct / out->overall_pct_per_hr;
+        }
+    }
+
+    double base_1k = 1.15; /* Typical PAW3950 1000 Hz reference rate (%/h) when unmeasured */
+    size_t lbi = kc_endurance_bucket_for_sample(out->latest_hz, out->latest_fps20k);
+    if (out->has_overall_rate) {
+        double w_sum = 0.0;
+        for (size_t i = 0U; i < KC_ENDURANCE_BUCKETS; ++i) {
+            w_sum += b_sec[i] * k_scale[i];
+        }
+        if (w_sum > 0.0) {
+            double cand = (tot_drop * 3600.0) / w_sum;
+            if (cand >= 0.15 && cand <= 25.0) {
+                base_1k = cand;
+            } else {
+                base_1k = out->overall_pct_per_hr / k_scale[lbi];
+            }
+        }
+    }
+
+    for (size_t i = 0U; i < KC_ENDURANCE_BUCKETS; ++i) {
+        out->buckets[i].label = k_labels[i];
+        out->buckets[i].ref_hz = k_hzs[i];
+        out->buckets[i].ref_fps20k = k_f20[i];
+        out->buckets[i].active_mins = (uint32_t)(b_sec[i] / 60.0 + 0.5);
+        if (b_sec[i] >= 900.0 && b_drop[i] >= 1.0) {
+            out->buckets[i].measured = true;
+            out->buckets[i].drain_pct_per_hr = b_drop[i] / (b_sec[i] / 3600.0);
+        } else {
+            out->buckets[i].measured = false;
+            out->buckets[i].drain_pct_per_hr = base_1k * k_scale[i];
+        }
+        if (out->buckets[i].drain_pct_per_hr > 0.01) {
+            out->buckets[i].full_hours = 100.0 / out->buckets[i].drain_pct_per_hr;
+            out->buckets[i].rem_hours = (double)out->latest_pct / out->buckets[i].drain_pct_per_hr;
+        }
+    }
+}
+
+static bool kc_ipc_ieq_n(const char *a, const char *b, size_t n) {
+    for (size_t i = 0U; i < n; ++i) {
+        char ca = a[i];
+        char cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + ('a' - 'A'));
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+static bool kc_ipc_parse_i32_exact(const char *s, int32_t min_v, int32_t max_v, int32_t *out) {
+    if (!s || !s[0] || !out) {
+        return false;
+    }
+    char *ep = NULL;
+    errno = 0;
+    long v = strtol(s, &ep, 10);
+    if (errno == ERANGE || !ep || *ep != '\0' || v < (long)min_v || v > (long)max_v) {
+        return false;
+    }
+    *out = (int32_t)v;
+    return true;
+}
+
+bool kc_ipc_parse_command(const char *line, kc_ipc_cmd_t *out) {
+    if (!line || !out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    const char *s = line;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    size_t slen = strlen(s);
+    while (slen > 0U && (s[slen - 1U] == ' ' || s[slen - 1U] == '\t' ||
+                         s[slen - 1U] == '\r' || s[slen - 1U] == '\n')) {
+        slen--;
+    }
+    if (slen == 0U || slen >= 256U) {
+        return false;
+    }
+    char buf[256];
+    memcpy(buf, s, slen);
+    buf[slen] = '\0';
+
+    char *sp = buf;
+    while (*sp != '\0' && *sp != ' ' && *sp != '\t') sp++;
+    size_t vlen = (size_t)(sp - buf);
+    const char *arg = sp;
+    while (*arg == ' ' || *arg == '\t') arg++;
+
+    if (vlen == 6U && kc_ipc_ieq_n(buf, "status", 6U) && arg[0] == '\0') {
+        out->kind = KC_IPC_STATUS;
+        return true;
+    }
+    if (vlen == 7U && kc_ipc_ieq_n(buf, "refresh", 7U) && arg[0] == '\0') {
+        out->kind = KC_IPC_REFRESH;
+        return true;
+    }
+    if (vlen == 7U && kc_ipc_ieq_n(buf, "profile", 7U)) {
+        if (!kc_ipc_parse_i32_exact(arg, 1, 5, &out->int_arg)) return false;
+        out->kind = KC_IPC_PROFILE;
+        return true;
+    }
+    if (vlen == 3U && kc_ipc_ieq_n(buf, "dpi", 3U)) {
+        if (!kc_ipc_parse_i32_exact(arg, 50, 30000, &out->int_arg)) return false;
+        out->kind = KC_IPC_DPI;
+        return true;
+    }
+    if (vlen == 9U && kc_ipc_ieq_n(buf, "dpi_stage", 9U)) {
+        if (!kc_ipc_parse_i32_exact(arg, 1, 5, &out->int_arg)) return false;
+        out->kind = KC_IPC_DPI_STAGE;
+        return true;
+    }
+    if (vlen == 4U && kc_ipc_ieq_n(buf, "rate", 4U)) {
+        int32_t hz = 0;
+        if (!kc_ipc_parse_i32_exact(arg, 125, 8000, &hz)) return false;
+        if (hz != 125 && hz != 250 && hz != 500 && hz != 1000 &&
+            hz != 2000 && hz != 4000 && hz != 8000) {
+            return false;
+        }
+        out->kind = KC_IPC_RATE;
+        out->int_arg = hz;
+        return true;
+    }
+    if (vlen == 6U && kc_ipc_ieq_n(buf, "assist", 6U)) {
+        if (strlen(arg) == 2U && kc_ipc_ieq_n(arg, "on", 2U)) out->int_arg = 1;
+        else if (strlen(arg) == 3U && kc_ipc_ieq_n(arg, "off", 3U)) out->int_arg = 0;
+        else if (strlen(arg) == 6U && kc_ipc_ieq_n(arg, "toggle", 6U)) out->int_arg = 2;
+        else return false;
+        out->kind = KC_IPC_ASSIST;
+        return true;
+    }
+    if (vlen == 3U && kc_ipc_ieq_n(buf, "osd", 3U)) {
+        if (arg[0] == '\0' || (strlen(arg) == 4U && kc_ipc_ieq_n(arg, "test", 4U))) {
+            snprintf(out->text1, sizeof(out->text1), "Keychron Mouse Suite");
+            snprintf(out->text2, sizeof(out->text2), "OSD Ready");
+            out->kind = KC_IPC_OSD;
+            return true;
+        }
+        const char *bar = strchr(arg, '|');
+        if (bar) {
+            size_t t1len = (size_t)(bar - arg);
+            if (t1len == 0U) return false;
+            if (t1len >= sizeof(out->text1)) t1len = sizeof(out->text1) - 1U;
+            memcpy(out->text1, arg, t1len);
+            out->text1[t1len] = '\0';
+            size_t t2len = strlen(bar + 1);
+            if (t2len >= sizeof(out->text2)) t2len = sizeof(out->text2) - 1U;
+            memcpy(out->text2, bar + 1, t2len);
+            out->text2[t2len] = '\0';
+        } else {
+            size_t t1len = strlen(arg);
+            if (t1len >= sizeof(out->text1)) t1len = sizeof(out->text1) - 1U;
+            memcpy(out->text1, arg, t1len);
+            out->text1[t1len] = '\0';
+            out->text2[0] = '\0';
+        }
+        out->kind = KC_IPC_OSD;
         return true;
     }
     return false;

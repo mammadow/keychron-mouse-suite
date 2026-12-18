@@ -355,17 +355,19 @@ int main(void) {
         RegDeleteKeyW(HKEY_CURRENT_USER, s_new);
         RegDeleteKeyW(HKEY_CURRENT_USER, s_old);
 
-        kc_tray_settings_t ts_in = {15U, 10U, false, 0xD028U, 4};
+        kc_tray_settings_t ts_in = {15U, 10U, false, false, 0xD028U, 4};
         kc_settings_save_at(s_old, &ts_in);
         kc_tray_settings_t ts_mig;
         kc_settings_load_migrating(s_new, s_old, &ts_mig);
         KC_CHECK(ts_mig.poll_minutes == 15U && ts_mig.low_alert_pct == 10U &&
-                 !ts_mig.notify_full && ts_mig.target_pid == 0xD028U && ts_mig.target_interface == 4);
+                 !ts_mig.notify_full && !ts_mig.osd_enabled &&
+                 ts_mig.target_pid == 0xD028U && ts_mig.target_interface == 4);
 
         kc_tray_settings_t ts_reloaded;
         kc_settings_load_at(s_new, &ts_reloaded);
         KC_CHECK(ts_reloaded.poll_minutes == 15U && ts_reloaded.low_alert_pct == 10U &&
-                 !ts_reloaded.notify_full && ts_reloaded.target_pid == 0xD028U && ts_reloaded.target_interface == 4);
+                 !ts_reloaded.notify_full && !ts_reloaded.osd_enabled &&
+                 ts_reloaded.target_pid == 0xD028U && ts_reloaded.target_interface == 4);
 
         RegDeleteKeyW(HKEY_CURRENT_USER, s_old);
         RegDeleteKeyW(HKEY_CURRENT_USER, s_new);
@@ -433,11 +435,24 @@ int main(void) {
         free(wlib);
         free(rlib);
 
-        wchar_t suite_dir[MAX_PATH], cfg_file[MAX_PATH];
+        kc_batt_sample_t s1 = {1700000000ULL, 88U, false, 2000U, false, 1U};
+        kc_batt_sample_t s2 = {1700003600ULL, 85U, false, 2000U, false, 1U};
+        KC_CHECK(kc_batt_history_record_win(&s1));
+        KC_CHECK(kc_batt_history_record_win(&s2));
+        kc_batt_sample_t hloaded[8];
+        KC_CHECK(kc_batt_history_load_win(hloaded, 8U) == 2U);
+        KC_CHECK(hloaded[0].pct == 88U && hloaded[1].pct == 85U && hloaded[1].polling_hz == 2000U);
+        KC_CHECK(kc_batt_history_clear_win());
+        KC_CHECK(kc_batt_history_load_win(hloaded, 8U) == 0U);
+
+        wchar_t suite_dir[MAX_PATH], cfg_file[MAX_PATH], hist_file[MAX_PATH];
         _snwprintf(suite_dir, MAX_PATH, L"%ls\\KeychronMouseSuite", fake_appdata);
         suite_dir[MAX_PATH - 1U] = L'\0';
         _snwprintf(cfg_file, MAX_PATH, L"%ls\\m7_config.json", suite_dir);
         cfg_file[MAX_PATH - 1U] = L'\0';
+        _snwprintf(hist_file, MAX_PATH, L"%ls\\battery_history.csv", suite_dir);
+        hist_file[MAX_PATH - 1U] = L'\0';
+        DeleteFileW(hist_file);
         DeleteFileW(cfg_file);
         RemoveDirectoryW(suite_dir);
         RemoveDirectoryW(fake_appdata);
@@ -455,17 +470,21 @@ int main(void) {
             const wchar_t *args;
             DWORD expect_zero;
             const char *expect_substr;
-        } k_cli_cases[7] = {
+        } k_cli_cases[11] = {
             {L"--version", 1U, KC_APP_VERSION},
-            {L"--help", 1U, "Usage:"},
+            {L"--help", 1U, "--pipe-cmd"},
+            {L"--help", 1U, "--set-dpi"},
             {L"--watch -5", 0U, NULL},
             {L"--vid 0", 0U, NULL},
             {L"--raw --json", 0U, NULL},
             {L"--profile 9", 0U, NULL},
-            {L"--profile 1 --list", 0U, NULL}
+            {L"--profile 1 --list", 0U, NULL},
+            {L"--set-dpi 99999", 0U, NULL},
+            {L"--set-rate 777", 0U, NULL},
+            {L"--pipe-cmd bad_cmd_xyz", 0U, NULL}
         };
 
-        for (size_t ci = 0U; ci < 7U; ++ci) {
+        for (size_t ci = 0U; ci < 11U; ++ci) {
             SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
             HANDLE h_rd = NULL, h_wr = NULL;
             KC_CHECK(CreatePipe(&h_rd, &h_wr, &sa, 0U) != FALSE);

@@ -172,6 +172,155 @@ bool kc_gui_import_profile_dialog(HWND owner, kc_m7_profile_snapshot_t *out_snap
     if (!ok) {
         MessageBoxW(owner, L"Selected file is not a valid Keychron M7 8K profile JSON.",
                     L"Import Failed", MB_OK | MB_ICONWARNING);
+        return false;
+    }
+    if (out_snap->meta_name[0] != '\0' || out_snap->meta_author[0] != '\0' ||
+        out_snap->meta_desc[0] != '\0' || out_snap->meta_tags[0] != '\0') {
+        wchar_t nm[64] = L"", au[48] = L"", ds[160] = L"", tg[64] = L"";
+        kc_gui_utf8_to_wide(out_snap->meta_name, nm, 64);
+        kc_gui_utf8_to_wide(out_snap->meta_author, au, 48);
+        kc_gui_utf8_to_wide(out_snap->meta_desc, ds, 160);
+        kc_gui_utf8_to_wide(out_snap->meta_tags, tg, 64);
+        wchar_t msg[512];
+        _snwprintf(msg, 512,
+                   L"Profile: %ls\nAuthor: %ls\nTags: %ls\nNotes: %ls\n\nDPI Stage %u (%u stages) · Sleep %u min\n\nApply this community profile to your active onboard slot?",
+                   nm[0] ? nm : L"(unnamed)",
+                   au[0] ? au : L"(unspecified)",
+                   tg[0] ? tg : L"-",
+                   ds[0] ? ds : L"-",
+                   (unsigned)out_snap->base.dpi.active_stage[0] + 1U,
+                   (unsigned)out_snap->base.dpi.stage_count,
+                   (unsigned)out_snap->base.sleep_minutes);
+        msg[511] = L'\0';
+        if (MessageBoxW(owner, msg, L"Import Community Profile", MB_YESNO | MB_ICONINFORMATION) != IDYES) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool kc_gui_export_macro_pack_dialog(HWND owner, const kc_m7_macro_library_t *lib) {
+    if (!lib || lib->count == 0U) {
+        MessageBoxW(owner, L"Create or import at least one macro before exporting a pack.",
+                    L"No Macros to Export", MB_OK | MB_ICONINFORMATION);
+        return false;
+    }
+    wchar_t file[MAX_PATH] = L"keychron-macro-pack.json";
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = L"Keychron Macro Pack (*.json)\0*.json\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = L"json";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&ofn)) {
+        return false;
+    }
+
+    kc_m7_macro_pack_t *pack = (kc_m7_macro_pack_t *)calloc(1U, sizeof(kc_m7_macro_pack_t));
+    char *buf = (char *)malloc(KC_GUI_MAX_JSON_BYTES);
+    if (!pack || !buf) {
+        free(pack);
+        free(buf);
+        return false;
+    }
+    kc_m7_macro_pack_init(pack);
+    snprintf(pack->name, sizeof(pack->name), "Keychron Mouse Suite Macro Pack");
+    snprintf(pack->description, sizeof(pack->description), "Exported local macro collection (%u macros)",
+             (unsigned)lib->count);
+    pack->count = (lib->count <= KC_M7_MAX_MACROS) ? lib->count : KC_M7_MAX_MACROS;
+    for (uint8_t i = 0U; i < pack->count; ++i) {
+        pack->macros[i] = lib->macros[i];
+    }
+    size_t len = 0U;
+    bool ok = kc_m7_macro_pack_to_json(pack, buf, KC_GUI_MAX_JSON_BYTES, &len) &&
+              kc_write_file_atomic_w(file, buf, len);
+    free(pack);
+    free(buf);
+    if (!ok) {
+        MessageBoxW(owner, L"Could not write macro pack JSON file.", L"Export Failed", MB_OK | MB_ICONERROR);
+    }
+    return ok;
+}
+
+bool kc_gui_import_macro_pack_dialog(HWND owner, kc_m7_macro_pack_t *out_pack) {
+    if (!out_pack) {
+        return false;
+    }
+    wchar_t file[MAX_PATH] = L"";
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = L"Keychron Macro Pack (*.json)\0*.json\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) {
+        return false;
+    }
+
+    char *buf = NULL;
+    size_t len = 0U;
+    if (!kc_gui_read_file_utf8(file, &buf, &len)) {
+        MessageBoxW(owner, L"Could not read selected macro pack file.", L"Import Failed", MB_OK | MB_ICONERROR);
+        return false;
+    }
+    bool ok = kc_m7_macro_pack_from_json(buf, len, out_pack);
+    free(buf);
+    if (!ok || out_pack->count == 0U) {
+        MessageBoxW(owner, L"Selected file is not a valid Keychron Macro Pack JSON.",
+                    L"Import Failed", MB_OK | MB_ICONWARNING);
+        return false;
+    }
+    wchar_t nm[64] = L"", au[48] = L"", ds[160] = L"";
+    kc_gui_utf8_to_wide(out_pack->name, nm, 64);
+    kc_gui_utf8_to_wide(out_pack->author, au, 48);
+    kc_gui_utf8_to_wide(out_pack->description, ds, 160);
+    wchar_t msg[384];
+    _snwprintf(msg, 384,
+               L"Pack: %ls\nAuthor: %ls\nMacros: %u\nNotes: %ls\n\nMerge these macros into your local library?",
+               nm[0] ? nm : L"Macro Pack",
+               au[0] ? au : L"(unspecified)",
+               (unsigned)out_pack->count,
+               ds[0] ? ds : L"-");
+    msg[383] = L'\0';
+    return MessageBoxW(owner, msg, L"Import Macro Pack", MB_YESNO | MB_ICONINFORMATION) == IDYES;
+}
+
+bool kc_gui_export_batt_csv_dialog(HWND owner, const kc_batt_sample_t *samples, size_t count) {
+    if (!samples || count == 0U) {
+        MessageBoxW(owner, L"No battery history samples recorded yet.", L"Export Battery History",
+                    MB_OK | MB_ICONINFORMATION);
+        return false;
+    }
+    wchar_t file[MAX_PATH] = L"keychron-battery-history.csv";
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = L"CSV Files (*.csv)\0*.csv\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = L"csv";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&ofn)) {
+        return false;
+    }
+
+    size_t cap = 65536U;
+    char *csv = (char *)malloc(cap);
+    if (!csv) {
+        return false;
+    }
+    size_t out_len = 0U;
+    bool ok = kc_batt_history_format_csv(samples, count, csv, cap, &out_len) &&
+              kc_write_file_atomic_w(file, csv, out_len);
+    free(csv);
+    if (!ok) {
+        MessageBoxW(owner, L"Could not write battery history CSV file.", L"Export Failed", MB_OK | MB_ICONERROR);
     }
     return ok;
 }
@@ -196,12 +345,13 @@ bool kc_gui_format_dump_json(const kc_m7_full_state_t *st, char *out, size_t cap
 
     int n = snprintf(
         out, cap,
-        "{\"online\":%s,\"link\":\"%s\",\"paired_pid\":\"0x%04X\",\"fw_protocol_ver\":%u,"
+        "{\"online\":%s,\"link\":\"%s\",\"protocol\":\"%s\",\"paired_pid\":\"0x%04X\",\"fw_protocol_ver\":%u,"
         "\"mouse_fw\":\"%s\",\"dongle_fw\":\"%s\",\"battery_pct\":%u,\"charging\":%s,"
         "\"features\":{\"debounce\":%s,\"fps20k\":%s,\"pair_key\":%s,\"dpi_sep\":%s,\"rate_sep\":%s},"
         "\"profile\":%s}",
         st->online ? "true" : "false",
         kc_hid_link_label_a(st->link),
+        kc_proto_name(st->proto),
         (unsigned)st->paired_pid,
         (unsigned)st->dev_info.version,
         mfw, dfw,

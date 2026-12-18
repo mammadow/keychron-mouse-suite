@@ -79,6 +79,7 @@ void kc_settings_load_migrating(const wchar_t *primary_subkey,
     out->poll_minutes = 30U;
     out->low_alert_pct = (uint8_t)KEYCHRON_LOW_BATTERY_PCT;
     out->notify_full = true;
+    out->osd_enabled = true;
     out->target_pid = 0U;
     out->target_interface = -1;
 
@@ -92,6 +93,9 @@ void kc_settings_load_migrating(const wchar_t *primary_subkey,
     }
     if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"NotifyFull", &val, &migrated)) {
         out->notify_full = (val != 0UL);
+    }
+    if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"OsdEnabled", &val, &migrated)) {
+        out->osd_enabled = (val != 0UL);
     }
     if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"TargetPid", &val, &migrated) && val <= 0xFFFFUL) {
         out->target_pid = (uint16_t)val;
@@ -125,6 +129,7 @@ void kc_settings_save_at(const wchar_t *subkey, const kc_tray_settings_t *s) {
     DWORD poll_m = kc_clamp_poll_minutes(s->poll_minutes);
     DWORD low_p = kc_clamp_low_alert(s->low_alert_pct);
     DWORD nfull = s->notify_full ? 1UL : 0UL;
+    DWORD osd_en = s->osd_enabled ? 1UL : 0UL;
     DWORD tpid = (DWORD)s->target_pid;
     DWORD tiface = (s->target_interface >= 0 && s->target_interface <= 255)
         ? (DWORD)s->target_interface
@@ -132,6 +137,7 @@ void kc_settings_save_at(const wchar_t *subkey, const kc_tray_settings_t *s) {
     RegSetValueExW(key, L"PollMinutes", 0, REG_DWORD, (const BYTE *)&poll_m, sizeof(poll_m));
     RegSetValueExW(key, L"LowAlertPct", 0, REG_DWORD, (const BYTE *)&low_p, sizeof(low_p));
     RegSetValueExW(key, L"NotifyFull", 0, REG_DWORD, (const BYTE *)&nfull, sizeof(nfull));
+    RegSetValueExW(key, L"OsdEnabled", 0, REG_DWORD, (const BYTE *)&osd_en, sizeof(osd_en));
     RegSetValueExW(key, L"TargetPid", 0, REG_DWORD, (const BYTE *)&tpid, sizeof(tpid));
     RegSetValueExW(key, L"TargetInterface", 0, REG_DWORD, (const BYTE *)&tiface, sizeof(tiface));
     RegCloseKey(key);
@@ -433,4 +439,116 @@ bool kc_m7_config_save_win(const kc_m7_macro_library_t *lib) {
               kc_write_file_atomic_w(path, buf, len);
     free(buf);
     return ok;
+}
+
+static HANDLE kc_batt_history_lock(void) {
+    HANDLE mtx = CreateMutexW(NULL, FALSE, L"Local\\KeychronBatteryHistoryMutex");
+    if (mtx) {
+        DWORD w = WaitForSingleObject(mtx, 2000U);
+        if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) {
+            CloseHandle(mtx);
+            return NULL;
+        }
+    }
+    return mtx;
+}
+
+static void kc_batt_history_unlock(HANDLE mtx) {
+    if (mtx) {
+        ReleaseMutex(mtx);
+        CloseHandle(mtx);
+    }
+}
+
+bool kc_batt_history_get_path_win(wchar_t *out_path, size_t cap, bool create_dir) {
+    if (!out_path || cap < 32U) {
+        return false;
+    }
+    wchar_t dir[MAX_PATH];
+    if (!kc_cfg_get_named_dir(L"KeychronMouseSuite", dir, create_dir)) {
+        return false;
+    }
+    int n = _snwprintf(out_path, cap, L"%ls\\battery_history.csv", dir);
+    if (n <= 0 || (size_t)n >= cap) {
+        out_path[0] = L'\0';
+        return false;
+    }
+    out_path[cap - 1U] = L'\0';
+    return true;
+}
+
+size_t kc_batt_history_load_win(kc_batt_sample_t *out_samples, size_t cap) {
+    if (!out_samples || cap == 0U) {
+        return 0U;
+    }
+    wchar_t path[MAX_PATH];
+    if (!kc_batt_history_get_path_win(path, MAX_PATH, false)) {
+        return 0U;
+    }
+    HANDLE mtx = kc_batt_history_lock();
+    char *csv = NULL;
+    size_t len = 0U;
+    bool got = kc_cfg_read_file_utf8(path, &csv, &len);
+    kc_batt_history_unlock(mtx);
+    if (!got || !csv) {
+        return 0U;
+    }
+    size_t n = kc_batt_history_parse_csv(csv, len, out_samples, cap);
+    free(csv);
+    return n;
+}
+
+bool kc_batt_history_record_win(const kc_batt_sample_t *sample) {
+    if (!sample) {
+        return false;
+    }
+    wchar_t path[MAX_PATH];
+    if (!kc_batt_history_get_path_win(path, MAX_PATH, true)) {
+        return false;
+    }
+    HANDLE mtx = kc_batt_history_lock();
+    kc_batt_sample_t *ring = (kc_batt_sample_t *)calloc(KC_BATT_HIST_MAX, sizeof(kc_batt_sample_t));
+    size_t csv_cap = 65536U;
+    char *csv_out = (char *)malloc(csv_cap);
+    if (!ring || !csv_out) {
+        free(ring);
+        free(csv_out);
+        kc_batt_history_unlock(mtx);
+        return false;
+    }
+
+    size_t count = 0U;
+    char *existing = NULL;
+    size_t existing_len = 0U;
+    if (kc_cfg_read_file_utf8(path, &existing, &existing_len) && existing) {
+        count = kc_batt_history_parse_csv(existing, existing_len, ring, KC_BATT_HIST_MAX);
+        free(existing);
+    }
+
+    bool wrote = false;
+    const kc_batt_sample_t *last = (count > 0U) ? &ring[count - 1U] : NULL;
+    if (kc_batt_history_should_record(last, sample)) {
+        count = kc_batt_history_append(ring, count, KC_BATT_HIST_MAX, sample);
+        size_t out_len = 0U;
+        if (kc_batt_history_format_csv(ring, count, csv_out, csv_cap, &out_len)) {
+            wrote = kc_write_file_atomic_w(path, csv_out, out_len);
+        }
+    }
+
+    free(ring);
+    free(csv_out);
+    kc_batt_history_unlock(mtx);
+    return wrote;
+}
+
+bool kc_batt_history_clear_win(void) {
+    wchar_t path[MAX_PATH];
+    if (!kc_batt_history_get_path_win(path, MAX_PATH, false)) {
+        return true;
+    }
+    HANDLE mtx = kc_batt_history_lock();
+    BOOL ok = DeleteFileW(path);
+    DWORD err = GetLastError();
+    kc_batt_history_unlock(mtx);
+    return ok || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
 }

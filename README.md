@@ -12,19 +12,20 @@ Built directly against Win32, ComCtl32 v6, Windows HID, Raw Input, and CfgMgr32 
 
 | Binary | Size (Release x64) | Role |
 |---|---|---|
-| `keychron-battery-tray.exe` | `151.5 KB` | System tray battery monitor, Battery Protector, Auto-Switch, and launcher |
-| `keychron-mouse-gui.exe` | `451.5 KB` | Native 6-tab Keychron M7 8K configurator, 8000 Hz Live Tester, and Aim Lab |
-| `keychron-battery.exe` | `92.0 KB` | Console/scripting utility (`--raw`, `--json`, `--profile`, `--watch`, `--list`) |
+| `keychron-battery-tray.exe` | `180.5 KB` | System tray battery monitor, OSD toast, hardware push monitor, Named Pipe IPC, Battery Protector, Assist |
+| `keychron-mouse-gui.exe` | `485.5 KB` | Native 6-tab Keychron configurator, Battery History analyzer, Macro Packs, 8000 Hz Tester, and Aim Lab |
+| `keychron-battery.exe` | `110.5 KB` | Console/scripting CLI (`--raw`, `--json`, `--profile`, `--set-dpi`, `--set-rate`, `--pipe-cmd`, `--watch`, `--list`) |
 
 ## Mouse Configurator & Aim Lab (`keychron-mouse-gui.exe`)
 
 Launch `keychron-mouse-gui.exe` directly or right-click the tray icon and choose **Configure Mouse...**. All vendor HID reads and writes share the named bus mutex `Local\KeychronVendorHidIoMutex` so the tray and GUI never collide on the receiver pipe.
 
-- **Profiles (`P1`–`P5`)**: switch active onboard profiles (`0x0E`), rename profiles locally (synced with the tray), import/export JSON snapshots (`keychron-m7-8k-profile.json`) with Left-Click safety validation and `sensor_angle`, or inspect CLI flags (`--tab <name|1-6>`, `--dump-json`, `--version`, `--help`) with single-instance window forwarding.
+- **Profiles (`P1`–`P5`)**: switch active onboard profiles (`0x0E`), rename profiles locally (synced with the tray), import/export community profile JSON snapshots (`keychron-m7-8k-profile.json`) with optional `"name"`, `"author"`, `"description"`, and `"tags"` preview + Left-Click safety validation, or launch with `--tab <name|1-6>`, `--history`, `--dump-json`, `--version`, `--help`.
+- **Multi-Protocol Auto-Detection**: supports `8k` (`0xB3`/`0xB5` M7 8K / M6 8K / M5), `kc_lite` (`0xB3`-only), `8k_nordic` (`0x00` report framing), and `4k` (`M2 / M3 / M3 Mini / M4 / M6 4K`).
 - **DPI & Polling**: configure 1–5 active DPI stages (split X/Y or locked, per-stage color indicator, sensor preset reset), independent wired/wireless polling rates (`125 Hz`–`8000 Hz`), and launch the **Live 8,000 Hz Polling Rate & Switch Bounce Tester** (`WM_INPUT` + QPC real-time sparkline, interval jitter, All Mice / Keychron-only filter, and 5-button `< 30 ms` chatter detection).
-- **Performance & Power**: Lift-Off Distance (`0.7` / `1.0` / `2.0 mm`), Motion Sync, Angle Snap, Ripple Control, conditional Sensor Angle calibration (`-30..+30 deg` when supported by firmware), `20k` FPS sensor mode, debounce time (`0–20 ms` plus per-key debounce), wireless sleep timer (`1–240 min`), Ultra-Link pair-key hold timing, and factory reset matching Keychron Launcher sequencing.
+- **Performance & Power**: Lift-Off Distance (`0.7` / `1.0` / `2.0 mm`), Motion Sync, Angle Snap, Ripple Control, conditional Sensor Angle calibration (`-30..+30 deg`), `20k` FPS sensor mode, debounce time (`0–20 ms` plus per-key debounce), wireless sleep timer (`1–240 min`), Ultra-Link pair-key hold timing, Factory Reset, and the **Battery History...** discharge curve & per-rate endurance modal.
 - **Buttons**: full remap matrix with mouse (including sustain horizontal scroll), keyboard (`HidUsage` + 8-bit Left/Right modifier flags), DPI, profile cycle, macro slot, and disabled bindings, plus **Left-Click lock** confirmation before overwriting Button 1 and arrow-key navigation across the schematic.
-- **Macros**: live keyboard/mouse recorder, step editor, Fixed Interval vs Recorded Delay transmission handling, short (`0x54`) and multi-chunk long (`0x71`/`0x72`) macro upload/readback (`0x64`), and local macro library persistence.
+- **Macros & Packs**: live keyboard/mouse recorder, step editor, Fixed Interval vs Recorded Delay transmission handling, short (`0x54`) and multi-chunk long (`0x71`/`0x72`) macro upload/readback (`0x64`), local macro library persistence, and shareable `keychron-macro-pack` JSON **Export Pack...** / **Import Pack...** workflows.
 - **Aim Lab**: 8,000 Hz `WM_INPUT` 360-degree horizontal & directional sweep trainer that measures wrist-tilt angle, polar bias/skew, speed curve fit, blind A/B testing, and asynchronous signed RawAccel v1.7.0 `settings.json` generation and `writer.exe` deployment scoped strictly to Keychron M7 8K / Ultra-Link 8K hardware IDs (`HID\VID_3434&PID_D028&MI_00`, `HID\VID_3434&PID_D056&MI_00`).
 - **Auto-Switch (Keychron Assist)**: bind up to 32 `.exe` applications (picked from live open windows or browsed) to specific onboard mouse profiles with optional fallback profile restoration; rules run in `keychron-battery-tray.exe` via `EVENT_SYSTEM_FOREGROUND` at `0%` idle CPU even after the GUI is closed.
 - **Keyboard Shortcuts & Accessibility**: `Ctrl+1`–`Ctrl+6` and `Ctrl+Tab`/`Ctrl+Shift+Tab` switch tabs; `Tab`/`Shift+Tab` and arrow keys navigate all controls cleanly in Dark or Light mode.
@@ -63,7 +64,8 @@ Measured live on Windows x64 (`keychron-battery-tray.exe`, Ultra-Link 8K `2.4GHz
   - **Recommended charge bands**: `Longevity (25%–80%)` (default), `Balanced (20%–90%)`, or `Off`. Turns the tray number yellow/amber at the plug-in floor (`25%`) and cyan/blue with an unplug notification at the ceiling (`80%`). *(Neither Keychron mouse firmware nor standard Windows USB ports expose a software VBUS cutoff without disconnecting data, so capping uses visual/toast alerts.)*
   - **Laptop battery guard**: uses `GetSystemPowerStatus` and `PBT_APMPOWERSTATUSCHANGE` to warn earlier when charging the mouse drains a low laptop battery (`<= 25%` while mouse `>= 50%`) and reminds you at `80%`.
   - **Calibration cycle manager**: tracks cumulative `%` charged (with trickle-wobble deadband) and calendar days in Registry; recommends a `100%` fuel-gauge calibration every `10` equivalent cycles or `90` days quarterly (`>= 1` cycle used; `180`-day max idle fallback), lifting the `80%` alert until `100%` is reached and resetting counters automatically.
-- **Active drain estimator**: tracks discharging usage across connected intervals (excluding idle sleep and offline gaps) to estimate `%/h` drain rate and remaining active hours in the tray menu.
+- **Active drain estimator & persistent discharge log**: tracks discharging usage across connected intervals and records a bounded `512`-sample CSV ring log under `%APPDATA%\KeychronMouseSuite\battery_history.csv` for **Battery History & Endurance** curve analysis.
+- **Translucent OSD toast & Named Pipe IPC**: optional non-activating bottom-center OSD pill (`Show OSD banner on switches`) triggered on Assist switches, hardware button presses (via an overlapped `MI_04` monitor thread at `0%` idle CPU), or local-only Named Pipe commands on `\\.\pipe\KeychronMouseSuiteIPC`.
 - **Event-driven wakeups & instant exit**: uses `WM_POWERBROADCAST` resume, `GUID_CONSOLE_DISPLAY_STATE` Modern Standby wake (60s cooldown), VID-filtered `WM_DEVICECHANGE` hotplug (`1.5s` settle on USB unplug), on-demand Raw Input mouse wake (`VID_3434` only — ignores touchpads and other mice, and scales prolonged sleep backoff up to your `Poll interval` while armed), `TaskbarCreated` recovery, and `CancelIoEx` cancellation on quit.
 - **Per-Monitor V2 DPI & theme aware**: adapts live to `WM_DPICHANGED`, `WM_DISPLAYCHANGE`, and `ImmersiveColorSet` (`SystemUsesLightTheme`).
 - **Persisted state & native self-update**: stores tray settings and Battery Protector counters under `HKCU\Software\KeychronMouseSuite`, GUI/Aim Lab configs (`m7_config.json`, `m7_aim_calib.json`, `rawaccel_m7_settings.json`) under `%APPDATA%\KeychronMouseSuite`, and auto-start under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\KeychronMouseSuite` (with automatic one-time migration from `KeychronBatteryTray`). Clicking **Check for updates...** lazy-loads `winhttp.dll` + `bcrypt.dll`, validates the release URL and SHA-256 digest, and runs a native `--apply-update` atomic binary swap inside the install directory without spawning `cmd.exe`.
@@ -92,8 +94,11 @@ Run `.\build\keychron-battery-tray.exe` (CLI target overrides `--vid`, `--pid`, 
 ```powershell
 .\build\keychron-battery.exe             # auto-detect -> "Battery: 43% (2.4GHz)"
 .\build\keychron-battery.exe --watch 2   # poll every 2s until Ctrl+C
-.\build\keychron-battery.exe --profile 2 # switch to onboard Profile 2 and print status
-.\build\keychron-battery.exe --raw       # bare integer percentage (e.g. 43)
+.\build\keychron-battery.exe --profile 2        # switch to onboard Profile 2 and print status
+.\build\keychron-battery.exe --set-dpi 1600     # update active DPI stage value
+.\build\keychron-battery.exe --set-rate 4000    # switch active link polling rate
+.\build\keychron-battery.exe --pipe-cmd status  # query running tray via local Named Pipe IPC
+.\build\keychron-battery.exe --raw              # bare integer percentage (e.g. 43)
 .\build\keychron-battery.exe --json      # structured JSON for scripts
 .\build\keychron-battery.exe --list      # list detected Keychron HID interfaces
 .\build\keychron-battery.exe --list --json
@@ -111,6 +116,10 @@ Sample `--json` output:
 | `--list` | List Keychron HID interfaces and exit |
 | `--watch [seconds]` | Poll continuously (`1–3600s`, default `5s`) until `Ctrl+C` |
 | `--profile <1-5>` | Switch active onboard profile (`1–5`) before reporting status |
+| `--set-dpi <50-30000>` | Update active DPI stage value (`step 50`) |
+| `--set-dpi-stage <1-5>` | Switch active DPI stage index (`1–5`) |
+| `--set-rate <hz>` | Set active polling rate (`125`, `250`, `500`, `1000`, `2000`, `4000`, `8000`) |
+| `--pipe-cmd <command>` | Send `status`, `refresh`, `profile`, `dpi`, `dpi_stage`, `rate`, `assist`, or `osd` over `\\.\pipe\KeychronMouseSuiteIPC` |
 | `--vid <hex\|dec>` | Vendor ID (default: `0x3434`) |
 | `--pid <hex\|dec>` | Product ID (auto-detects if omitted) |
 | `--interface <n>` | USB interface number `0–255` (auto-detects if omitted) |
@@ -159,7 +168,7 @@ ctest --preset msvc-release --verbose
 | `src/` | Pure C17 protocol/math (`protocol`, `m7_protocol`, `glyph_blit`, `aim_calib`) + Win32 implementation (`hid_win`, `m7_hid_win`, `aim_rawaccel_win`, `icon_render`, `settings_win`, `updater_win`, `gui_storage_win`, `gui_theme`, `gui_main`, `gui_hz_tester`, `gui_tab_*`, `tray_main`, `cli_main`) |
 | `assets/` | PerMonitorV2 DPI & `longPathAware` manifests (`app.manifest`, `gui.manifest`), icons (`app.ico`, `gui.ico`), version template (`version.h.in`, `version_info.rc`), and binary `.rc` files |
 | `tests/` | CTest suites (`test_core.c`, `test_win.c`) |
-| `packaging/scoop/` | Scoop package manifest template (`keychron-mouse-suite.json`) |
+| `packaging/scoop/`, `packaging/winget/` | Scoop (`keychron-mouse-suite.json`) and WinGet v1.6.0 (`mammadow.KeychronMouseSuite.*.yaml`) manifest templates |
 | `.github/` | MinGW (Release/Debug) + MSVC CI, release automation, Dependabot, and issue/PR templates |
 | `CONTRIBUTING.md`, `SECURITY.md` | Contributor architecture/build guide and security/update policy |
 | `legacy/` | Original Python scripts (`keychron_battery.py`, `keychron_battery_tray_native.pyw`, `requirements.txt`) |

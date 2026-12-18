@@ -2,6 +2,15 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.3.0] - 2026-12-18
+
+### Added
+- **Translucent On-Screen Display (OSD) & Hardware Push Monitor (`src/osd_win.c`, `src/tray_main.c`)**: added a click-through, non-activating layered Win32 OSD toast (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`) with lazy-loaded Win11 rounded corners (`dwmapi.dll` via `LOAD_LIBRARY_SEARCH_SYSTEM32` + `CreateRoundRectRgn` Win10 fallback) and smooth fade animation. Shows brief status pills on Assist auto-switches, tray/IPC profile switches, and hardware button changes detected via a zero-idle-CPU overlapped `MI_04` push monitor thread (`kc_parse_monitor_packet`), toggleable via **Profile -> Show OSD banner on switches** (`OsdEnabled`).
+- **Battery Discharge History & Endurance Curve (`src/gui_batt_history.c`, `src/protocol.c`, `src/settings_win.c`)**: added an atomic bounded `512`-sample CSV ring log (`%APPDATA%\KeychronMouseSuite\battery_history.csv`), per-polling-rate drain analytics across `1000 Hz`, `2000 Hz`, `4000 Hz`, `8000 Hz`, and `8000 Hz + 20K`, and a dark/light themed modal chart displaying current metrics, 0–100% discharge polyline, rate-by-rate endurance bars, CSV export, and history reset (via Tab 2 **Battery History...**, Tray **Battery Protector -> Battery history & endurance...**, or `keychron-mouse-gui.exe --history`).
+- **Multi-Protocol Support (`8k`, `kc_lite`, `8k_nordic`, `4k`)**: extended `protocol`, `m7_protocol`, `hid_win`, and `m7_hid_win` to auto-detect and read/write `kc_lite` (`0xB3`-only 63B), `8k_nordic` (`0x00` Report ID, `0xA1-sum`, `cmd=4` sensor/system + `cmd=10` save), and `4k` (`M2/M3/M3 Mini/M4/M6 4K`, unified `cmd=4` + `cmd=1` power + `cmd=64` receiver ID mapping + `cmd=10` save) alongside M7 8K (`0xB3`/`0xB5`), surfacing `"protocol"` in CLI/GUI/IPC JSON and non-8K badges in the GUI header.
+- **External Trigger CLI Flags & Local-Only Named Pipe IPC (`src/cli_main.c`, `src/tray_main.c`)**: added `--set-dpi <50-30000>`, `--set-dpi-stage <1-5>`, `--set-rate <hz>`, and `--pipe-cmd <command>` to `keychron-battery.exe`, backed by an overlapped byte-mode Named Pipe server (`\\.\pipe\KeychronMouseSuiteIPC`, `PIPE_REJECT_REMOTE_CLIENTS | FILE_FLAG_FIRST_PIPE_INSTANCE`, `TokenUser`-only DACL) supporting `status`, `refresh`, `profile`, `dpi`, `dpi_stage`, `rate`, `assist`, and `osd`.
+- **Community Profile Metadata, Standalone Macro Packs & WinGet Manifests**: added optional `"name"`, `"author"`, `"description"`, and `"tags"` metadata to profile JSON export/import with import confirmation preview, added standalone `keychron-macro-pack` export/import (**Export Pack...** / **Import Pack...**) on Tab 4, and added WinGet schema v1.6.0 portable YAML templates under `packaging/winget/` plus automated release packaging in `.github/workflows/release.yml`.
+
 ## [2.2.0] - 2026-12-17
 
 ### Added

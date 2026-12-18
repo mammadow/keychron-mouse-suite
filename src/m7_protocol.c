@@ -1689,6 +1689,22 @@ bool kc_m7_profile_to_json(const kc_m7_profile_snapshot_t *snap, char *out, size
     uint8_t wm = (snap->base.active_work_mode < 3U) ? snap->base.active_work_mode : 0U;
 
     kc_jb_raw(&jb, "{\"format\":\"keychron-m7-8k-profile\",\"version\":1");
+    if (snap->meta_name[0] != '\0') {
+        kc_jb_raw(&jb, ",\"name\":");
+        kc_jb_str(&jb, snap->meta_name);
+    }
+    if (snap->meta_author[0] != '\0') {
+        kc_jb_raw(&jb, ",\"author\":");
+        kc_jb_str(&jb, snap->meta_author);
+    }
+    if (snap->meta_desc[0] != '\0') {
+        kc_jb_raw(&jb, ",\"description\":");
+        kc_jb_str(&jb, snap->meta_desc);
+    }
+    if (snap->meta_tags[0] != '\0') {
+        kc_jb_raw(&jb, ",\"tags\":");
+        kc_jb_str(&jb, snap->meta_tags);
+    }
     kc_jb_fmt(&jb, ",\"profile_current\":%u", snap->base.profile_current);
     kc_jb_fmt(&jb, ",\"dpi_active\":%u", snap->base.dpi.active_stage[wm]);
     kc_jb_fmt(&jb, ",\"dpi_stage_count\":%u", snap->base.dpi.stage_count);
@@ -2218,6 +2234,14 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
             if (!kc_js_string(&js, fmt, sizeof(fmt))) return false;
             if (strcmp(fmt, "keychron-m7-8k-profile") != 0) return false;
             has_format = true;
+        } else if (strcmp(key, "name") == 0) {
+            if (!kc_js_string(&js, out->meta_name, sizeof(out->meta_name))) return false;
+        } else if (strcmp(key, "author") == 0) {
+            if (!kc_js_string(&js, out->meta_author, sizeof(out->meta_author))) return false;
+        } else if (strcmp(key, "description") == 0) {
+            if (!kc_js_string(&js, out->meta_desc, sizeof(out->meta_desc))) return false;
+        } else if (strcmp(key, "tags") == 0) {
+            if (!kc_js_string(&js, out->meta_tags, sizeof(out->meta_tags))) return false;
         } else if (strcmp(key, "dpi_values") == 0 || strcmp(key, "dpi_values_y") == 0 ||
                    strcmp(key, "dpi_xy") == 0 || strcmp(key, "poll_codes") == 0 ||
                    strcmp(key, "poll_wired_codes") == 0 || strcmp(key, "poll_wireless_codes") == 0 ||
@@ -2382,6 +2406,613 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
                     out->base.polling.wireless_active = 0U;
                 }
             }
+            return has_format;
+        }
+        if (!kc_js_consume(&js, ',')) {
+            return false;
+        }
+    }
+}
+
+/* ---- Multi-protocol adapters (kc_lite, 8k_nordic, 4k) ---- */
+
+void kc_m7_adapt_req_for_proto(uint8_t *buf, size_t len, kc_mouse_proto_t proto) {
+    if (!buf || len == 0U) {
+        return;
+    }
+    if (proto == KC_PROTO_KC_LITE && buf[0] == KEYCHRON_REPORT_ID_INFO) {
+        buf[0] = KEYCHRON_REPORT_ID_CMD;
+    }
+}
+
+void kc_n4k_finalize_pkt(uint8_t pkt[64], uint8_t work_mode) {
+    if (!pkt) {
+        return;
+    }
+    if (work_mode == 1U) {
+        pkt[0] |= 0x40U;
+    } else {
+        pkt[0] &= 0xBFU;
+    }
+    uint32_t sum = 0U;
+    for (size_t i = 0U; i < 63U; ++i) {
+        sum += pkt[i];
+    }
+    pkt[63] = (uint8_t)((0xA1U - (sum & 0xFFU)) & 0xFFU);
+}
+
+bool kc_n4k_verify_checksum(const uint8_t pkt[64]) {
+    if (!pkt) {
+        return false;
+    }
+    uint32_t sum = 0U;
+    for (size_t i = 0U; i < 63U; ++i) {
+        sum += pkt[i];
+    }
+    return pkt[63] == (uint8_t)((0xA1U - (sum & 0xFFU)) & 0xFFU);
+}
+
+size_t kc_n4k_build_fw_req(uint8_t pkt[64], uint8_t work_mode) {
+    if (!pkt) {
+        return 0U;
+    }
+    memset(pkt, 0, 64U);
+    pkt[0] = 0U;
+    pkt[2] = 0x81U;
+    pkt[3] = 0U;
+    kc_n4k_finalize_pkt(pkt, work_mode);
+    return 64U;
+}
+
+bool kc_n4k_parse_fw_resp(const uint8_t pkt[64], char *out_ver, size_t cap) {
+    if (!pkt || !out_ver || cap == 0U) {
+        return false;
+    }
+    if (!kc_n4k_verify_checksum(pkt) || (pkt[0] & 0x3FU) != 0U || pkt[3] != 0U) {
+        return false;
+    }
+    snprintf(out_ver, cap, "%u.%u.%u",
+             (unsigned)pkt[9], (unsigned)((pkt[8] >> 4U) & 0x0FU), (unsigned)(pkt[8] & 0x0FU));
+    return true;
+}
+
+size_t kc_n4k_build_save_req(uint8_t pkt[64], uint8_t work_mode) {
+    if (!pkt) {
+        return 0U;
+    }
+    memset(pkt, 0, 64U);
+    pkt[0] = 10U;
+    pkt[2] = 0x81U;
+    pkt[3] = 1U;
+    kc_n4k_finalize_pkt(pkt, work_mode);
+    return 64U;
+}
+
+size_t kc_n4k_build_power_req(uint8_t pkt[64], uint8_t work_mode) {
+    if (!pkt) {
+        return 0U;
+    }
+    memset(pkt, 0, 64U);
+    pkt[0] = 1U;
+    pkt[2] = 0x81U;
+    pkt[3] = 1U;
+    kc_n4k_finalize_pkt(pkt, work_mode);
+    return 64U;
+}
+
+bool kc_4k_parse_power_resp(const uint8_t pkt[64],
+                            uint8_t *out_pct,
+                            bool *out_chg,
+                            uint8_t *out_prof,
+                            uint8_t *out_rate_max) {
+    if (!pkt || !kc_n4k_verify_checksum(pkt)) {
+        return false;
+    }
+    if ((pkt[0] & 0x3FU) != 1U || pkt[3] != 1U) {
+        return false;
+    }
+    uint8_t pct = pkt[6];
+    if (pct > 100U) {
+        pct = 100U;
+    }
+    if (out_chg) *out_chg = (pkt[5] == 1U || pkt[5] == 2U);
+    if (out_pct) *out_pct = pct;
+    if (out_prof) *out_prof = (pkt[7] < KC_M7_MAX_PROFILES) ? pkt[7] : 0U;
+    if (out_rate_max) *out_rate_max = pkt[10];
+    return true;
+}
+
+size_t kc_4k_build_recv_req(uint8_t pkt[64]) {
+    if (!pkt) {
+        return 0U;
+    }
+    memset(pkt, 0, 64U);
+    pkt[0] = 64U;
+    pkt[2] = 0x81U;
+    pkt[3] = 0U;
+    kc_n4k_finalize_pkt(pkt, 0U);
+    return 64U;
+}
+
+bool kc_4k_parse_recv_resp(const uint8_t pkt[64], uint16_t *out_pid, bool *out_conn) {
+    if (!pkt || !kc_n4k_verify_checksum(pkt)) {
+        return false;
+    }
+    if (pkt[0] != 64U || pkt[3] != 0U) {
+        return false;
+    }
+    uint16_t raw_id = (uint16_t)(((uint16_t)pkt[5] << 8U) | pkt[4]);
+    uint16_t mapped = raw_id;
+    switch (raw_id) {
+        case 0x0624U: mapped = 0xD046U; break; /* M6 4K */
+        case 0x0622U: mapped = 0xD041U; break; /* M3 mini 4K Metal */
+        case 0x0623U: mapped = 0xD045U; break; /* M3 / M2 4K */
+        case 0x0620U: mapped = 0xD037U; break; /* M3 mini 4K */
+        case 0x0621U: mapped = 0xD040U; break; /* M4 4K */
+        case 0x07A0U: mapped = 0xD03CU; break; /* M3 4K */
+        default: break;
+    }
+    if (out_pid) *out_pid = mapped;
+    if (out_conn) *out_conn = (pkt[6] == 1U);
+    return true;
+}
+
+size_t kc_4k_build_base_get_req(uint8_t pkt[64], uint8_t work_mode) {
+    if (!pkt) {
+        return 0U;
+    }
+    memset(pkt, 0, 64U);
+    pkt[0] = 4U;
+    pkt[2] = 0x81U;
+    pkt[3] = 1U;
+    kc_n4k_finalize_pkt(pkt, work_mode);
+    return 64U;
+}
+
+bool kc_4k_parse_base_resp(const uint8_t pkt[64], kc_m7_base_config_t *out) {
+    if (!pkt || !out || !kc_n4k_verify_checksum(pkt)) {
+        return false;
+    }
+    if ((pkt[0] & 0x3FU) != 4U || pkt[3] != 1U) {
+        return false;
+    }
+    out->profile_count = KC_M7_MAX_PROFILES;
+    out->sensor.angle_snap = (pkt[4] & 0x01U) != 0U;
+    out->sensor.ripple = ((pkt[4] >> 4U) & 0x01U) != 0U;
+    out->sensor.motion_sync = ((pkt[4] >> 5U) & 0x01U) != 0U;
+    out->sensor.scroll_reverse = ((pkt[4] >> 7U) & 0x01U) != 0U;
+    out->sensor.lod = (pkt[43] >= 1U && pkt[43] <= 3U) ? pkt[43] : KC_M7_LOD_1_0_MM;
+    out->sensor.fps20k = false;
+    out->sensor.angle = 0;
+
+    uint8_t rate_lvl = (pkt[5] > 1U) ? (uint8_t)(pkt[5] - 1U) : 0U;
+    if (rate_lvl >= 6U) {
+        rate_lvl = 5U;
+    }
+    out->polling.stage_count = 5U;
+    for (uint8_t i = 0U; i < 6U; ++i) {
+        out->polling.stage_codes[i] = i;
+        out->polling.wired_codes[i] = i;
+        out->polling.wireless_codes[i] = i;
+    }
+    for (size_t w = 0U; w < 3U; ++w) {
+        out->polling.active_stage[w] = rate_lvl;
+    }
+    out->polling.has_separate = false;
+    out->polling.wired_count = out->polling.stage_count;
+    out->polling.wireless_count = out->polling.stage_count;
+    out->polling.wired_active = rate_lvl;
+    out->polling.wireless_active = rate_lvl;
+
+    size_t dpi_cnt = kc_m7_popcount_u8(pkt[6]);
+    if (dpi_cnt < 1U) dpi_cnt = 1U;
+    if (dpi_cnt > KC_M7_MAX_DPI_STAGES) dpi_cnt = KC_M7_MAX_DPI_STAGES;
+    out->dpi.stage_count = (uint8_t)dpi_cnt;
+    uint8_t dpi_act = (pkt[7] < out->dpi.stage_count) ? pkt[7] : 0U;
+    for (size_t w = 0U; w < 3U; ++w) {
+        out->dpi.active_stage[w] = dpi_act;
+        out->dpi.stage_y[w] = dpi_act;
+    }
+    for (size_t i = 0U; i < KC_M7_MAX_DPI_STAGES; ++i) {
+        size_t off = 8U + 4U * i;
+        uint16_t vx = (uint16_t)(((uint16_t)pkt[off + 1U] << 8U) | pkt[off]);
+        uint16_t vy = (uint16_t)(((uint16_t)pkt[off + 3U] << 8U) | pkt[off + 2U]);
+        if (vx == 0U) vx = 800U;
+        if (vy == 0U) vy = vx;
+        out->dpi.values[i] = vx;
+        out->dpi.values_y[i] = vy;
+        out->dpi.xy_independent[i] = (vx != vy);
+    }
+    out->dpi.max_dpi = 26000U;
+    out->dpi.step_dpi = 50U;
+
+    uint16_t sleep_sec = (uint16_t)(((uint16_t)pkt[53] << 8U) | pkt[52]);
+    uint32_t sleep_min = (sleep_sec > 0U) ? ((uint32_t)(sleep_sec + 59U) / 60U) : 10U;
+    if (sleep_min > 255U) sleep_min = 255U;
+    out->sleep_minutes = (uint8_t)sleep_min;
+    out->debounce_ms = pkt[54];
+    return true;
+}
+
+size_t kc_4k_build_base_set_req(uint8_t pkt[64], uint8_t work_mode, const kc_m7_base_config_t *cfg) {
+    if (!pkt || !cfg) {
+        return 0U;
+    }
+    memset(pkt, 0, 64U);
+    uint8_t wm = (work_mode < 3U) ? work_mode : 0U;
+    uint8_t feat = 0U;
+    if (cfg->sensor.angle_snap) feat |= (uint8_t)(1U << 0U);
+    if (cfg->sensor.ripple) feat |= (uint8_t)(1U << 4U);
+    if (cfg->sensor.motion_sync) feat |= (uint8_t)(1U << 5U);
+    if (cfg->sensor.scroll_reverse) feat |= (uint8_t)(1U << 7U);
+
+    pkt[0] = 4U;
+    pkt[2] = 0xB5U;
+    pkt[3] = 2U;
+    pkt[4] = feat;
+    uint8_t r = cfg->polling.active_stage[0];
+    pkt[5] = (r > 0U) ? (uint8_t)(r + 1U) : 0U;
+    uint8_t dc = (cfg->dpi.stage_count >= 1U && cfg->dpi.stage_count <= 5U) ? cfg->dpi.stage_count : 5U;
+    pkt[6] = (uint8_t)((1U << dc) - 1U);
+    pkt[7] = (cfg->dpi.active_stage[wm] < dc) ? cfg->dpi.active_stage[wm] : 0U;
+
+    for (size_t i = 0U; i < KC_M7_MAX_DPI_STAGES; ++i) {
+        uint16_t vx = cfg->dpi.values[i] ? cfg->dpi.values[i] : 800U;
+        uint16_t vy = cfg->dpi.xy_independent[i] && cfg->dpi.values_y[i] ? cfg->dpi.values_y[i] : vx;
+        size_t off = 8U + 4U * i;
+        pkt[off] = (uint8_t)(vx & 0xFFU);
+        pkt[off + 1U] = (uint8_t)(vx >> 8U);
+        pkt[off + 2U] = (uint8_t)(vy & 0xFFU);
+        pkt[off + 3U] = (uint8_t)(vy >> 8U);
+    }
+
+    pkt[43] = cfg->sensor.lod ? cfg->sensor.lod : KC_M7_LOD_1_0_MM;
+    uint16_t sleep_sec = (uint16_t)((cfg->sleep_minutes ? (uint32_t)cfg->sleep_minutes : 10U) * 60U);
+    pkt[50] = (uint8_t)(sleep_sec & 0xFFU);
+    pkt[51] = (uint8_t)(sleep_sec >> 8U);
+    pkt[52] = (uint8_t)(sleep_sec & 0xFFU);
+    pkt[53] = (uint8_t)(sleep_sec >> 8U);
+    pkt[54] = cfg->debounce_ms;
+
+    kc_n4k_finalize_pkt(pkt, work_mode);
+    return 64U;
+}
+
+bool kc_nordic_parse_power_resp(const uint8_t pkt[64],
+                                uint16_t *out_vid,
+                                uint16_t *out_pid,
+                                bool *out_conn,
+                                uint8_t *out_pct,
+                                bool *out_chg,
+                                uint8_t *out_prof,
+                                uint8_t *out_dpi_idx,
+                                uint16_t *out_dpi_x,
+                                uint8_t *out_rate_max) {
+    if (!pkt || !kc_n4k_verify_checksum(pkt)) {
+        return false;
+    }
+    if ((pkt[0] & 0x3FU) != 1U || pkt[3] != 1U) {
+        return false;
+    }
+    uint8_t pct = pkt[11];
+    if (pct > 100U) {
+        pct = 100U;
+    }
+    if (out_conn) *out_conn = (pkt[4] != 0U);
+    if (out_rate_max) *out_rate_max = pkt[5];
+    if (out_vid) *out_vid = (uint16_t)(((uint16_t)pkt[7] << 8U) | pkt[6]);
+    if (out_pid) *out_pid = (uint16_t)(((uint16_t)pkt[9] << 8U) | pkt[8]);
+    if (out_chg) *out_chg = (pkt[10] == 1U || pkt[10] == 2U);
+    if (out_pct) *out_pct = pct;
+    if (out_prof) *out_prof = (pkt[12] < KC_M7_MAX_PROFILES) ? pkt[12] : 0U;
+    if (out_dpi_idx) *out_dpi_idx = pkt[13];
+    if (out_dpi_x) *out_dpi_x = (uint16_t)(((uint16_t)pkt[15] << 8U) | pkt[14]);
+    return true;
+}
+
+size_t kc_nordic_build_sensor_get_req(uint8_t pkt[64], uint8_t work_mode) {
+    if (!pkt) {
+        return 0U;
+    }
+    memset(pkt, 0, 64U);
+    pkt[0] = 4U;
+    pkt[2] = 0x81U;
+    pkt[3] = 1U;
+    kc_n4k_finalize_pkt(pkt, work_mode);
+    return 64U;
+}
+
+bool kc_nordic_parse_sensor_resp(const uint8_t pkt[64], kc_m7_base_config_t *io_cfg) {
+    if (!pkt || !io_cfg || !kc_n4k_verify_checksum(pkt)) {
+        return false;
+    }
+    if ((pkt[0] & 0x3FU) != 4U || pkt[3] != 1U) {
+        return false;
+    }
+    const uint8_t *ut = pkt + 4;
+    io_cfg->sensor.angle_snap = ut[0] != 0U;
+    io_cfg->sensor.ripple = ut[1] != 0U;
+    io_cfg->sensor.motion_sync = ut[2] != 0U;
+    io_cfg->sensor.fps20k = ut[4] != 0U;
+    io_cfg->sensor.lod = (ut[7] == 0U) ? (uint8_t)KC_M7_LOD_0_7_MM : ut[7];
+    io_cfg->sensor.angle = (ut[8] > 90U) ? (int8_t)((int)ut[8] - 256) : (int8_t)ut[8];
+
+    size_t cnt = kc_m7_popcount_u8(ut[10]);
+    if (cnt < 1U) cnt = 1U;
+    if (cnt > KC_M7_MAX_DPI_STAGES) cnt = KC_M7_MAX_DPI_STAGES;
+    io_cfg->dpi.stage_count = (uint8_t)cnt;
+    uint8_t act = (ut[9] < io_cfg->dpi.stage_count) ? ut[9] : 0U;
+    for (size_t w = 0U; w < 3U; ++w) {
+        io_cfg->dpi.active_stage[w] = act;
+        io_cfg->dpi.stage_y[w] = act;
+    }
+    for (size_t i = 0U; i < KC_M7_MAX_DPI_STAGES; ++i) {
+        size_t off = 11U + 4U * i;
+        uint16_t vx = (uint16_t)(((uint16_t)ut[off + 1U] << 8U) | ut[off]);
+        uint16_t vy = (uint16_t)(((uint16_t)ut[off + 3U] << 8U) | ut[off + 2U]);
+        if (vx == 0U) vx = 800U;
+        if (vy == 0U) vy = vx;
+        io_cfg->dpi.values[i] = vx;
+        io_cfg->dpi.values_y[i] = vy;
+        io_cfg->dpi.xy_independent[i] = (vx != vy);
+    }
+    io_cfg->dpi.max_dpi = 30000U;
+    io_cfg->dpi.step_dpi = 50U;
+    return true;
+}
+
+size_t kc_nordic_build_sensor_set_req(uint8_t pkt[64], uint8_t work_mode, const kc_m7_base_config_t *cfg) {
+    if (!pkt || !cfg) {
+        return 0U;
+    }
+    memset(pkt, 0, 64U);
+    uint8_t wm = (work_mode < 3U) ? work_mode : 0U;
+    uint8_t dc = (cfg->dpi.stage_count >= 1U && cfg->dpi.stage_count <= 5U) ? cfg->dpi.stage_count : 5U;
+    pkt[0] = 4U;
+    pkt[2] = 0xBCU;
+    pkt[3] = 2U;
+    pkt[4] = cfg->sensor.angle_snap ? 1U : 0U;
+    pkt[5] = cfg->sensor.ripple ? 1U : 0U;
+    pkt[6] = cfg->sensor.motion_sync ? 1U : 0U;
+    pkt[7] = 0U;
+    pkt[8] = cfg->sensor.fps20k ? 1U : 0U;
+    pkt[9] = 0U;
+    pkt[10] = 0U;
+    pkt[11] = (cfg->sensor.lod == KC_M7_LOD_0_7_MM) ? 0U : cfg->sensor.lod;
+    pkt[12] = (uint8_t)((int)cfg->sensor.angle & 0xFF);
+    pkt[13] = (cfg->dpi.active_stage[wm] < dc) ? cfg->dpi.active_stage[wm] : 0U;
+    pkt[14] = (uint8_t)((1U << dc) - 1U);
+    for (size_t i = 0U; i < KC_M7_MAX_DPI_STAGES; ++i) {
+        uint16_t vx = cfg->dpi.values[i] ? cfg->dpi.values[i] : 800U;
+        uint16_t vy = cfg->dpi.xy_independent[i] && cfg->dpi.values_y[i] ? cfg->dpi.values_y[i] : vx;
+        size_t off = 15U + 4U * i;
+        pkt[off] = (uint8_t)(vx & 0xFFU);
+        pkt[off + 1U] = (uint8_t)(vx >> 8U);
+        pkt[off + 2U] = (uint8_t)(vy & 0xFFU);
+        pkt[off + 3U] = (uint8_t)(vy >> 8U);
+    }
+    kc_n4k_finalize_pkt(pkt, work_mode);
+    return 64U;
+}
+
+size_t kc_nordic_build_system_get_req(uint8_t pkt[64], uint8_t work_mode) {
+    if (!pkt) {
+        return 0U;
+    }
+    memset(pkt, 0, 64U);
+    pkt[0] = 4U;
+    pkt[2] = 0x83U;
+    pkt[3] = 3U;
+    kc_n4k_finalize_pkt(pkt, work_mode);
+    return 64U;
+}
+
+bool kc_nordic_parse_system_resp(const uint8_t pkt[64], bool sep_rates, kc_m7_base_config_t *io_cfg) {
+    if (!pkt || !io_cfg || !kc_n4k_verify_checksum(pkt)) {
+        return false;
+    }
+    if ((pkt[0] & 0x3FU) != 4U || pkt[3] != 3U) {
+        return false;
+    }
+    const uint8_t *ut = pkt + 4;
+    uint16_t sleep_sec = (uint16_t)(((uint16_t)ut[1] << 8U) | ut[0]);
+    uint32_t sleep_min = (sleep_sec > 0U) ? ((uint32_t)(sleep_sec + 59U) / 60U) : 10U;
+    if (sleep_min > 255U) sleep_min = 255U;
+    io_cfg->sleep_minutes = (uint8_t)sleep_min;
+    io_cfg->debounce_ms = ut[5];
+    io_cfg->sensor.scroll_reverse = (ut[10] != 0U);
+
+    io_cfg->polling.has_separate = sep_rates;
+    uint8_t w_cnt = (uint8_t)kc_m7_popcount_u8(ut[16]);
+    if (w_cnt < 1U) w_cnt = 1U;
+    if (w_cnt > KC_M7_MAX_POLL_STAGES) w_cnt = KC_M7_MAX_POLL_STAGES;
+    io_cfg->polling.wired_count = w_cnt;
+    io_cfg->polling.wired_active = (ut[4] < w_cnt) ? ut[4] : 0U;
+    for (size_t i = 0U; i < 6U; ++i) {
+        uint8_t v = ut[17U + i];
+        io_cfg->polling.wired_codes[i] = (v > 0U) ? (uint8_t)(v - 1U) : 0U;
+    }
+
+    uint8_t wl_cnt = (uint8_t)kc_m7_popcount_u8(ut[25]);
+    if (wl_cnt < 1U) wl_cnt = w_cnt;
+    if (wl_cnt > KC_M7_MAX_POLL_STAGES) wl_cnt = KC_M7_MAX_POLL_STAGES;
+    uint8_t wl_act = sep_rates ? ut[24] : ut[4];
+    if (wl_act >= wl_cnt) wl_act = 0U;
+    io_cfg->polling.wireless_count = wl_cnt;
+    io_cfg->polling.wireless_active = wl_act;
+    for (size_t i = 0U; i < 6U; ++i) {
+        uint8_t v = sep_rates ? ut[26U + i] : ut[17U + i];
+        io_cfg->polling.wireless_codes[i] = (v > 0U) ? (uint8_t)(v - 1U) : 0U;
+    }
+
+    bool use_wl = (io_cfg->active_work_mode == 1U && sep_rates);
+    io_cfg->polling.stage_count = use_wl ? io_cfg->polling.wireless_count : io_cfg->polling.wired_count;
+    io_cfg->polling.active_stage[0] = io_cfg->polling.wired_active;
+    io_cfg->polling.active_stage[1] = io_cfg->polling.wireless_active;
+    io_cfg->polling.active_stage[2] = io_cfg->polling.wired_active;
+    for (size_t i = 0U; i < 6U; ++i) {
+        io_cfg->polling.stage_codes[i] = use_wl ? io_cfg->polling.wireless_codes[i]
+                                                : io_cfg->polling.wired_codes[i];
+    }
+    return true;
+}
+
+size_t kc_nordic_build_system_set_req(uint8_t pkt[64], uint8_t work_mode, bool sep_rates, const kc_m7_base_config_t *cfg) {
+    if (!pkt || !cfg) {
+        return 0U;
+    }
+    memset(pkt, 0, 64U);
+    uint16_t sleep_sec = (uint16_t)((cfg->sleep_minutes ? (uint32_t)cfg->sleep_minutes : 10U) * 60U);
+    uint8_t w_cnt = (cfg->polling.wired_count >= 1U && cfg->polling.wired_count <= 6U)
+        ? cfg->polling.wired_count : cfg->polling.stage_count;
+    if (w_cnt < 1U || w_cnt > 6U) w_cnt = 6U;
+    uint8_t wl_cnt = (cfg->polling.wireless_count >= 1U && cfg->polling.wireless_count <= 6U)
+        ? cfg->polling.wireless_count : w_cnt;
+
+    pkt[0] = 4U;
+    pkt[2] = (uint8_t)(0x80U | (sep_rates ? 32U : 24U));
+    pkt[3] = 4U;
+    pkt[4] = (uint8_t)(sleep_sec & 0xFFU);
+    pkt[5] = (uint8_t)(sleep_sec >> 8U);
+    pkt[6] = (uint8_t)(sleep_sec & 0xFFU);
+    pkt[7] = (uint8_t)(sleep_sec >> 8U);
+    pkt[8] = sep_rates ? cfg->polling.wired_active : cfg->polling.active_stage[0];
+    pkt[9] = cfg->debounce_ms;
+    pkt[14] = cfg->sensor.scroll_reverse ? 1U : 0U;
+    pkt[20] = (uint8_t)((1U << w_cnt) - 1U);
+    for (size_t i = 0U; i < 6U; ++i) {
+        uint8_t c = sep_rates ? cfg->polling.wired_codes[i] : cfg->polling.stage_codes[i];
+        pkt[21U + i] = (c == 0U) ? 0U : (uint8_t)(c + 1U);
+    }
+    if (sep_rates) {
+        pkt[28] = cfg->polling.wireless_active;
+        pkt[29] = (uint8_t)((1U << wl_cnt) - 1U);
+        for (size_t i = 0U; i < 6U; ++i) {
+            uint8_t c = cfg->polling.wireless_codes[i];
+            pkt[30U + i] = (c == 0U) ? 0U : (uint8_t)(c + 1U);
+        }
+    }
+    kc_n4k_finalize_pkt(pkt, work_mode);
+    return 64U;
+}
+
+size_t kc_n4k_build_profile_set_req(uint8_t pkt[64], uint8_t work_mode, bool is_nordic, uint8_t prof_idx) {
+    if (!pkt) {
+        return 0U;
+    }
+    memset(pkt, 0, 64U);
+    pkt[0] = 2U;
+    pkt[2] = 0x82U;
+    pkt[3] = is_nordic ? 2U : 1U;
+    pkt[4] = (prof_idx < KC_M7_MAX_PROFILES) ? prof_idx : 0U;
+    kc_n4k_finalize_pkt(pkt, work_mode);
+    return 64U;
+}
+
+size_t kc_n4k_build_reset_req(uint8_t pkt[64], uint8_t work_mode, bool factory_all, uint8_t section_mask, uint8_t sub) {
+    if (!pkt) {
+        return 0U;
+    }
+    memset(pkt, 0, 64U);
+    pkt[0] = 9U;
+    pkt[2] = factory_all ? 0x81U : 0x82U;
+    pkt[3] = factory_all ? 0xFFU : section_mask;
+    pkt[4] = sub;
+    kc_n4k_finalize_pkt(pkt, work_mode);
+    return 64U;
+}
+
+void kc_m7_macro_pack_init(kc_m7_macro_pack_t *pack) {
+    if (!pack) {
+        return;
+    }
+    memset(pack, 0, sizeof(*pack));
+}
+
+bool kc_m7_macro_pack_to_json(const kc_m7_macro_pack_t *pack, char *out, size_t cap, size_t *out_len) {
+    if (!pack || !out || cap < 64U) {
+        return false;
+    }
+    kc_jbuf_t jb = {out, cap, 0U, false};
+    out[0] = '\0';
+
+    kc_jb_raw(&jb, "{\"format\":\"keychron-macro-pack\",\"version\":1");
+    if (pack->name[0] != '\0') {
+        kc_jb_raw(&jb, ",\"name\":");
+        kc_jb_str(&jb, pack->name);
+    }
+    if (pack->author[0] != '\0') {
+        kc_jb_raw(&jb, ",\"author\":");
+        kc_jb_str(&jb, pack->author);
+    }
+    if (pack->description[0] != '\0') {
+        kc_jb_raw(&jb, ",\"description\":");
+        kc_jb_str(&jb, pack->description);
+    }
+    kc_jb_raw(&jb, ",\"macros\":[");
+    uint8_t cnt = (pack->count <= KC_M7_MAX_MACROS) ? pack->count : KC_M7_MAX_MACROS;
+    for (uint8_t i = 0U; i < cnt; ++i) {
+        if (i > 0U) kc_jb_raw(&jb, ",");
+        kc_jb_write_macro_obj(&jb, &pack->macros[i]);
+    }
+    kc_jb_raw(&jb, "]}");
+    if (jb.overflow) {
+        return false;
+    }
+    if (out_len) {
+        *out_len = jb.len;
+    }
+    return true;
+}
+
+bool kc_m7_macro_pack_from_json(const char *json, size_t len, kc_m7_macro_pack_t *out) {
+    if (!json || !out || len < 2U) {
+        return false;
+    }
+    kc_m7_macro_pack_init(out);
+    kc_jscan_t js = {json, json + len};
+    if (!kc_js_consume(&js, '{')) {
+        return false;
+    }
+    if (kc_js_consume(&js, '}')) {
+        return false;
+    }
+    bool has_format = false;
+    for (;;) {
+        char key[32];
+        if (!kc_js_string(&js, key, sizeof(key)) || !kc_js_consume(&js, ':')) {
+            return false;
+        }
+        if (strcmp(key, "format") == 0) {
+            char fmt[64];
+            if (!kc_js_string(&js, fmt, sizeof(fmt))) return false;
+            if (strcmp(fmt, "keychron-macro-pack") != 0) return false;
+            has_format = true;
+        } else if (strcmp(key, "name") == 0) {
+            if (!kc_js_string(&js, out->name, sizeof(out->name))) return false;
+        } else if (strcmp(key, "author") == 0) {
+            if (!kc_js_string(&js, out->author, sizeof(out->author))) return false;
+        } else if (strcmp(key, "description") == 0) {
+            if (!kc_js_string(&js, out->description, sizeof(out->description))) return false;
+        } else if (strcmp(key, "macros") == 0) {
+            if (!kc_js_consume(&js, '[')) return false;
+            if (!kc_js_consume(&js, ']')) {
+                for (;;) {
+                    kc_m7_macro_t tmp;
+                    if (!kc_js_parse_macro_obj(&js, &tmp)) return false;
+                    if (out->count < KC_M7_MAX_MACROS) {
+                        out->macros[out->count++] = tmp;
+                    }
+                    if (kc_js_consume(&js, ']')) break;
+                    if (!kc_js_consume(&js, ',')) return false;
+                }
+            }
+        } else {
+            if (!kc_js_skip_value(&js, 1)) return false;
+        }
+        if (kc_js_consume(&js, '}')) {
+            kc_js_ws(&js);
+            if (js.p != js.end) return false;
             return has_format;
         }
         if (!kc_js_consume(&js, ',')) {
