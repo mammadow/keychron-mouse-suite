@@ -459,6 +459,8 @@ typedef struct kc_ipc_cmd {
     int32_t int_arg;
     char text1[64];
     char text2[96];
+    uint8_t led_count;
+    uint32_t led_rgb[3];
 } kc_ipc_cmd_t;
 
 bool kc_ipc_parse_command(const char *line, kc_ipc_cmd_t *out);

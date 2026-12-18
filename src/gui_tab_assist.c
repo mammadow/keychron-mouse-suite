@@ -250,6 +250,34 @@ bool kc_gui_assist_create_page(kc_gui_app_t *app) {
     kc_theme_attach_button(kc_mk6(p5, hi, fui, L"BUTTON", L"Remove Rule", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_REMOVE),
                            app, KC_BTN_DANGER);
 
+    /* Card 3: Quick Launch Shortcuts */
+    HWND lv_ql = kc_mk6(p5, hi, fui, WC_LISTVIEWW, L"",
+                        LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
+                        0, IDC_AST_QL_LIST);
+    kc_theme_style_listview(lv_ql, app);
+    col.pszText = L"Shortcut Name";     col.cx = kc_scale(app, 210); ListView_InsertColumn(lv_ql, 0, &col);
+    col.pszText = L"App Path or URL";   col.cx = kc_scale(app, 420); ListView_InsertColumn(lv_ql, 1, &col);
+    col.pszText = L"Type";              col.cx = kc_scale(app, 90);  ListView_InsertColumn(lv_ql, 2, &col);
+
+    kc_mk6(p5, hi, fui, L"STATIC", L"Name:", 0, 0, IDC_AST_QL_NLBL);
+    HWND ed_qn = kc_mk6(p5, hi, fui, L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 0, IDC_AST_QL_NAME);
+    SendMessageW(ed_qn, EM_SETLIMITTEXT, 39, 0);
+    kc_theme_attach_edit(ed_qn, app);
+
+    kc_mk6(p5, hi, fui, L"STATIC", L"App / URL:", 0, 0, IDC_AST_QL_TLBL);
+    HWND ed_qt = kc_mk6(p5, hi, fui, L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 0, IDC_AST_QL_TARGET);
+    SendMessageW(ed_qt, EM_SETLIMITTEXT, 255, 0);
+    kc_theme_attach_edit(ed_qt, app);
+
+    kc_theme_attach_button(kc_mk6(p5, hi, fui, L"BUTTON", L"Browse...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_QL_BROWSE),
+                           app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk6(p5, hi, fb, L"BUTTON", L"Add Shortcut", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_QL_ADD),
+                           app, KC_BTN_PRIMARY);
+    kc_theme_attach_button(kc_mk6(p5, hi, fui, L"BUTTON", L"Launch Now", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_QL_LAUNCH),
+                           app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk6(p5, hi, fui, L"BUTTON", L"Remove", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_QL_REMOVE),
+                           app, KC_BTN_DANGER);
+
     kc_gui_assist_refresh_running_apps(app);
     return true;
 }
@@ -261,15 +289,19 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
     int cgap = kc_scale(app, 12);
     int inner_w = w - 2 * m;
     if (inner_w < 300) inner_w = 300;
-    int avail_h = h - 2 * m - cgap;
-    if (avail_h < 340) avail_h = 340;
+    int avail_h = h - 2 * m - 2 * cgap;
+    if (avail_h < 420) avail_h = 420;
 
-    int c1_h = kc_scale(app, 150);
-    int c2_h = avail_h - c1_h;
-    if (c2_h < kc_scale(app, 220)) c2_h = kc_scale(app, 220);
+    int c1_h = kc_scale(app, 134);
+    int rem_h = avail_h - c1_h;
+    int c2_h = (rem_h * 56) / 100;
+    if (c2_h < kc_scale(app, 184)) c2_h = kc_scale(app, 184);
+    int c3_h = rem_h - c2_h;
+    if (c3_h < kc_scale(app, 150)) c3_h = kc_scale(app, 150);
     int c2_y = m + c1_h + cgap;
+    int c3_y = c2_y + c2_h + cgap;
 
-    app->page_card_count[5] = 2;
+    app->page_card_count[5] = 3;
     app->page_cards[5][0].rc = (RECT){m, m, m + inner_w, m + c1_h};
     wcsncpy(app->page_cards[5][0].title, L"App-Specific Profile Auto-Switching (Keychron Assist)", 95);
     wcsncpy(app->page_cards[5][0].subtitle, L"0% Idle CPU via Tray", 63);
@@ -279,6 +311,12 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
     _snwprintf(app->page_cards[5][1].subtitle, 64, L"%u / %u Rules",
                (unsigned)app->library.assist.rule_count, (unsigned)KC_M7_MAX_APP_RULES);
     app->page_cards[5][1].subtitle[63] = L'\0';
+
+    app->page_cards[5][2].rc = (RECT){m, c3_y, m + inner_w, c3_y + c3_h};
+    wcsncpy(app->page_cards[5][2].title, L"Quick Launch Shortcuts", 95);
+    _snwprintf(app->page_cards[5][2].subtitle, 64, L"%u / %u Shortcuts",
+               (unsigned)app->library.quick_launch_count, (unsigned)KC_M7_MAX_QUICK_LAUNCH);
+    app->page_cards[5][2].subtitle[63] = L'\0';
 
     /* Card 1 interior */
     int x = m + kc_scale(app, 18);
@@ -306,9 +344,12 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
 
     HWND lv = kc_t6(app, IDC_AST_LIST);
     MoveWindow(lv, x, lv_y, cw, lv_h, TRUE);
-    int col_w0 = (cw * 44) / 100;
-    int col_w1 = (cw * 36) / 100;
-    int col_w2 = cw - col_w0 - col_w1 - kc_scale(app, 22);
+    RECT lcrc;
+    GetClientRect(lv, &lcrc);
+    int lv_cw = lcrc.right - lcrc.left;
+    int col_w0 = (lv_cw * 44) / 100;
+    int col_w1 = (lv_cw * 38) / 100;
+    int col_w2 = lv_cw - col_w0 - col_w1;
     if (col_w2 < kc_scale(app, 70)) col_w2 = kc_scale(app, 70);
     ListView_SetColumnWidth(lv, 0, col_w0);
     ListView_SetColumnWidth(lv, 1, col_w1);
@@ -342,6 +383,35 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
     MoveWindow(kc_t6(app, IDC_AST_ADD), bx, ay, add_w, kc_scale(app, 30), TRUE);
     MoveWindow(kc_t6(app, IDC_AST_TOGGLE), bx + add_w + kc_scale(app, 8), ay, tog_w, kc_scale(app, 30), TRUE);
     MoveWindow(kc_t6(app, IDC_AST_REMOVE), bx + add_w + tog_w + kc_scale(app, 16), ay, rem_w, kc_scale(app, 30), TRUE);
+
+    /* Card 3 interior: Quick Launch */
+    int qly = c3_y + kc_scale(app, 48);
+    int qey = c3_y + c3_h - kc_scale(app, 42);
+    int ql_h = qey - qly - kc_scale(app, 8);
+    if (ql_h < kc_scale(app, 58)) ql_h = kc_scale(app, 58);
+    HWND qlv = kc_t6(app, IDC_AST_QL_LIST);
+    MoveWindow(qlv, x, qly, cw, ql_h, TRUE);
+    RECT qrc;
+    GetClientRect(qlv, &qrc);
+    int ql_cw = qrc.right - qrc.left;
+    int qc0 = (ql_cw * 26) / 100;
+    int qc1 = (ql_cw * 58) / 100;
+    ListView_SetColumnWidth(qlv, 0, qc0);
+    ListView_SetColumnWidth(qlv, 1, qc1);
+    ListView_SetColumnWidth(qlv, 2, ql_cw - qc0 - qc1);
+
+    MoveWindow(kc_t6(app, IDC_AST_QL_NLBL), x, qey + kc_scale(app, 4), kc_scale(app, 46), kc_scale(app, 20), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_QL_NAME), x + kc_scale(app, 48), qey, kc_scale(app, 126), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_QL_TLBL), x + kc_scale(app, 182), qey + kc_scale(app, 4), kc_scale(app, 68), kc_scale(app, 20), TRUE);
+    int qbtn_total = kc_scale(app, 80 + 120 + 98 + 80 + 24);
+    int qtw = cw - kc_scale(app, 254) - qbtn_total;
+    if (qtw < 100) qtw = 100;
+    MoveWindow(kc_t6(app, IDC_AST_QL_TARGET), x + kc_scale(app, 252), qey, qtw, kc_scale(app, 26), TRUE);
+    int qbx = x + kc_scale(app, 258) + qtw;
+    MoveWindow(kc_t6(app, IDC_AST_QL_BROWSE), qbx, qey, kc_scale(app, 80), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_QL_ADD), qbx + kc_scale(app, 86), qey, kc_scale(app, 120), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_QL_LAUNCH), qbx + kc_scale(app, 212), qey, kc_scale(app, 98), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_QL_REMOVE), qbx + kc_scale(app, 316), qey, kc_scale(app, 80), kc_scale(app, 26), TRUE);
 }
 
 void kc_gui_assist_sync(kc_gui_app_t *app) {
@@ -383,6 +453,29 @@ void kc_gui_assist_sync(kc_gui_app_t *app) {
     _snwprintf(app->page_cards[5][1].subtitle, 64, L"%u / %u Rules",
                (unsigned)ast->rule_count, (unsigned)KC_M7_MAX_APP_RULES);
     app->page_cards[5][1].subtitle[63] = L'\0';
+
+    HWND qlv = kc_t6(app, IDC_AST_QL_LIST);
+    int qsel = ListView_GetNextItem(qlv, -1, LVNI_SELECTED);
+    ListView_DeleteAllItems(qlv);
+    for (uint8_t i = 0U; i < app->library.quick_launch_count && i < KC_M7_MAX_QUICK_LAUNCH; ++i) {
+        wchar_t qn[40], qt[256];
+        MultiByteToWideChar(CP_UTF8, 0U, app->library.quick_launch[i].name, -1, qn, 40);
+        MultiByteToWideChar(CP_UTF8, 0U, app->library.quick_launch[i].target, -1, qt, 256);
+        LVITEMW it;
+        memset(&it, 0, sizeof(it));
+        it.mask = LVIF_TEXT;
+        it.iItem = (int)i;
+        it.pszText = qn;
+        int row = ListView_InsertItem(qlv, &it);
+        ListView_SetItemText(qlv, row, 1, qt);
+        ListView_SetItemText(qlv, row, 2, app->library.quick_launch[i].is_url ? L"URL" : L"App");
+    }
+    if (qsel >= 0 && qsel < (int)app->library.quick_launch_count) {
+        ListView_SetItemState(qlv, qsel, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    }
+    _snwprintf(app->page_cards[5][2].subtitle, 64, L"%u / %u Shortcuts",
+               (unsigned)app->library.quick_launch_count, (unsigned)KC_M7_MAX_QUICK_LAUNCH);
+    app->page_cards[5][2].subtitle[63] = L'\0';
     if (app->tab_pages[5]) InvalidateRect(app->tab_pages[5], NULL, FALSE);
 
     app->suppressing_sync = prev;
@@ -564,6 +657,71 @@ bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
             ast->rule_count--;
             memset(&ast->rules[ast->rule_count], 0, sizeof(ast->rules[0]));
             kc_t6_commit(app, L"Removed Auto-Switch rule.");
+        }
+        return true;
+    }
+    if (id == IDC_AST_QL_BROWSE && code == BN_CLICKED) {
+        wchar_t path[MAX_PATH] = L"";
+        OPENFILENAMEW ofn;
+        memset(&ofn, 0, sizeof(ofn));
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = app->hwnd;
+        ofn.lpstrFilter = L"Executables & Scripts (*.exe;*.lnk;*.bat;*.cmd)\0*.exe;*.lnk;*.bat;*.cmd\0All Files (*.*)\0*.*\0";
+        ofn.lpstrFile = path;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (GetOpenFileNameW(&ofn)) {
+            SetWindowTextW(kc_t6(app, IDC_AST_QL_TARGET), path);
+        }
+        return true;
+    }
+    if (id == IDC_AST_QL_ADD && code == BN_CLICKED) {
+        wchar_t wn[40] = L"", wt[256] = L"";
+        GetWindowTextW(kc_t6(app, IDC_AST_QL_NAME), wn, 40);
+        GetWindowTextW(kc_t6(app, IDC_AST_QL_TARGET), wt, 256);
+        if (!wt[0]) {
+            kc_gui_set_status(app, L"Enter an application path or URL for the shortcut.");
+            return true;
+        }
+        if (app->library.quick_launch_count >= KC_M7_MAX_QUICK_LAUNCH) {
+            kc_gui_set_status(app, L"Maximum of 12 Quick Launch shortcuts reached.");
+            return true;
+        }
+        kc_m7_quick_launch_t *ql = &app->library.quick_launch[app->library.quick_launch_count];
+        memset(ql, 0, sizeof(*ql));
+        WideCharToMultiByte(CP_UTF8, 0U, wn[0] ? wn : wt, -1, ql->name, sizeof(ql->name), NULL, NULL);
+        WideCharToMultiByte(CP_UTF8, 0U, wt, -1, ql->target, sizeof(ql->target), NULL, NULL);
+        ql->is_url = (_strnicmp(ql->target, "http://", 7) == 0 ||
+                      _strnicmp(ql->target, "https://", 8) == 0);
+        app->library.quick_launch_count++;
+        kc_gui_save_library(&app->library);
+        SetWindowTextW(kc_t6(app, IDC_AST_QL_NAME), L"");
+        SetWindowTextW(kc_t6(app, IDC_AST_QL_TARGET), L"");
+        kc_gui_assist_sync(app);
+        kc_gui_set_status(app, L"Added Quick Launch shortcut.");
+        return true;
+    }
+    if (id == IDC_AST_QL_LAUNCH && code == BN_CLICKED) {
+        int sel = ListView_GetNextItem(kc_t6(app, IDC_AST_QL_LIST), -1, LVNI_SELECTED);
+        if (sel >= 0 && sel < (int)app->library.quick_launch_count) {
+            wchar_t wt[256];
+            MultiByteToWideChar(CP_UTF8, 0U, app->library.quick_launch[sel].target, -1, wt, 256);
+            ShellExecuteW(app->hwnd, L"open", wt, NULL, NULL, SW_SHOWNORMAL);
+        }
+        return true;
+    }
+    if (id == IDC_AST_QL_REMOVE && code == BN_CLICKED) {
+        int sel = ListView_GetNextItem(kc_t6(app, IDC_AST_QL_LIST), -1, LVNI_SELECTED);
+        if (sel >= 0 && sel < (int)app->library.quick_launch_count) {
+            for (int i = sel; i + 1 < (int)app->library.quick_launch_count; ++i) {
+                app->library.quick_launch[i] = app->library.quick_launch[i + 1];
+            }
+            app->library.quick_launch_count--;
+            memset(&app->library.quick_launch[app->library.quick_launch_count], 0,
+                   sizeof(app->library.quick_launch[0]));
+            kc_gui_save_library(&app->library);
+            kc_gui_assist_sync(app);
+            kc_gui_set_status(app, L"Removed Quick Launch shortcut.");
         }
         return true;
     }

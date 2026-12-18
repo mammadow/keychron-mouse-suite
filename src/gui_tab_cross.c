@@ -1,0 +1,693 @@
+#include "gui_state.h"
+
+#include <commdlg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static HWND kc_t7(kc_gui_app_t *app, int id) {
+    return GetDlgItem(app->tab_pages[6], id);
+}
+
+static HWND kc_mk7(HWND parent, HINSTANCE hi, HFONT font,
+                   const wchar_t *cls, const wchar_t *txt, DWORD style, int id) {
+    HWND w = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | style,
+                             0, 0, 10, 10, parent, (HMENU)(INT_PTR)id, hi, NULL);
+    if (w && font) {
+        SendMessageW(w, WM_SETFONT, (WPARAM)font, TRUE);
+    }
+    return w;
+}
+
+static void kc_t7_utf8_to_wide(const char *s, wchar_t *out, size_t cap) {
+    if (!out || cap == 0U) return;
+    out[0] = L'\0';
+    if (!s || !s[0]) return;
+    MultiByteToWideChar(CP_UTF8, 0U, s, -1, out, (int)cap);
+    out[cap - 1U] = L'\0';
+}
+
+static void kc_t7_wide_to_utf8(const wchar_t *ws, char *out, size_t cap) {
+    if (!out || cap == 0U) return;
+    out[0] = '\0';
+    if (!ws || !ws[0]) return;
+    WideCharToMultiByte(CP_UTF8, 0U, ws, -1, out, (int)cap, NULL, NULL);
+    out[cap - 1U] = '\0';
+}
+
+bool kc_gui_cross_create_page(kc_gui_app_t *app) {
+    HWND p6 = app->tab_pages[6];
+    HINSTANCE hi = app->hinst;
+    HFONT fui = app->font_ui;
+    HFONT fb = app->font_bold;
+    DragAcceptFiles(p6, TRUE);
+
+    app->page_card_count[6] = 3;
+    wcsncpy(app->page_cards[6][0].title, L"Cross-Screen Link Map & PIN Pairing", 95);
+    app->page_cards[6][0].title[95] = L'\0';
+    wcsncpy(app->page_cards[6][0].subtitle, L"UDP 47470 Discovery \x00B7 TCP 47471 HMAC-SHA256", 63);
+    app->page_cards[6][0].subtitle[63] = L'\0';
+
+    wcsncpy(app->page_cards[6][1].title, L"Nearby LAN Hosts & Edge Routing", 95);
+    app->page_cards[6][1].title[95] = L'\0';
+    wcsncpy(app->page_cards[6][1].subtitle, L"Seamless Cursor & Keyboard Sharing", 63);
+    app->page_cards[6][1].subtitle[63] = L'\0';
+
+    wcsncpy(app->page_cards[6][2].title, L"Clipboard Sync, File Drop & Trusted Hosts", 95);
+    app->page_cards[6][2].title[95] = L'\0';
+    wcsncpy(app->page_cards[6][2].subtitle, L"Zero-Cloud LAN Transfer", 63);
+    app->page_cards[6][2].subtitle[63] = L'\0';
+
+    kc_mk7(p6, hi, fui, L"STATIC", L"", SS_OWNERDRAW, IDC_XSCR_DIAGRAM);
+    kc_mk7(p6, hi, fui, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDC_XSCR_STATUS_LBL);
+    kc_mk7(p6, hi, fui, L"STATIC", L"Pairing PIN (6 digits):", SS_LEFT | SS_NOPREFIX, IDC_XSCR_PAIR_LBL);
+
+    HWND pin_ed = kc_mk7(p6, hi, fb, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_CENTER, IDC_XSCR_PIN_ED);
+    SendMessageW(pin_ed, EM_SETLIMITTEXT, 6, 0);
+    kc_theme_attach_edit(pin_ed, app);
+
+    kc_theme_attach_button(kc_mk7(p6, hi, fb, L"BUTTON", L"Verify PIN", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_PAIR_OK),
+                           app, KC_BTN_PRIMARY);
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Cancel Pair", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_PAIR_NO),
+                           app, KC_BTN_DANGER);
+    kc_theme_attach_button(kc_mk7(p6, hi, fb, L"BUTTON", L"Jump to Remote", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_TOGGLE_REM),
+                           app, KC_BTN_SECONDARY);
+
+    /* Left card: Nearby peers + manual IP + crossing config */
+    HWND lv_peers = kc_mk7(p6, hi, fui, WC_LISTVIEWW, L"",
+                           LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
+                           IDC_XSCR_PEERS_LV);
+    kc_theme_style_listview(lv_peers, app);
+    LVCOLUMNW col;
+    memset(&col, 0, sizeof(col));
+    col.mask = LVCF_TEXT | LVCF_WIDTH;
+    col.pszText = L"Host";       col.cx = kc_scale(app, 130); ListView_InsertColumn(lv_peers, 0, &col);
+    col.pszText = L"IP Address"; col.cx = kc_scale(app, 120); ListView_InsertColumn(lv_peers, 1, &col);
+    col.pszText = L"Port";       col.cx = kc_scale(app, 60);  ListView_InsertColumn(lv_peers, 2, &col);
+    col.pszText = L"State";      col.cx = kc_scale(app, 100); ListView_InsertColumn(lv_peers, 3, &col);
+
+    kc_mk7(p6, hi, fui, L"STATIC", L"Target IP / Port:", SS_LEFT, IDC_XSCR_IP_LBL);
+    HWND ip_ed = kc_mk7(p6, hi, fui, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, IDC_XSCR_IP_ED);
+    kc_theme_attach_edit(ip_ed, app);
+    HWND pt_ed = kc_mk7(p6, hi, fui, L"EDIT", L"47471", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_CENTER, IDC_XSCR_PORT_ED);
+    kc_theme_attach_edit(pt_ed, app);
+
+    kc_theme_attach_button(kc_mk7(p6, hi, fb, L"BUTTON", L"Connect", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_CONNECT_BTN),
+                           app, KC_BTN_PRIMARY);
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Disconnect", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_DISCONN_BTN),
+                           app, KC_BTN_SECONDARY);
+
+    kc_theme_attach_toggle(kc_mk7(p6, hi, fui, L"BUTTON", L"Enable Mouse && Keyboard Crossing",
+                                  BS_AUTOCHECKBOX | WS_TABSTOP, IDC_XSCR_KBM_CHK), app);
+    kc_mk7(p6, hi, fui, L"STATIC", L"Remote Edge:", SS_LEFT, IDC_XSCR_DIR_LBL);
+    HWND edge_cb = kc_mk7(p6, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_XSCR_EDGE_CB);
+    SendMessageW(edge_cb, CB_ADDSTRING, 0, (LPARAM)L"Off (Hotkey Only)");
+    SendMessageW(edge_cb, CB_ADDSTRING, 0, (LPARAM)L"Left Edge");
+    SendMessageW(edge_cb, CB_ADDSTRING, 0, (LPARAM)L"Right Edge");
+    SendMessageW(edge_cb, CB_ADDSTRING, 0, (LPARAM)L"Top Edge");
+    SendMessageW(edge_cb, CB_ADDSTRING, 0, (LPARAM)L"Bottom Edge");
+    kc_theme_attach_combo(edge_cb, app);
+
+    kc_theme_attach_toggle(kc_mk7(p6, hi, fui, L"BUTTON", L"Hold Ctrl to Cross",
+                                  BS_AUTOCHECKBOX | WS_TABSTOP, IDC_XSCR_CTRL_CHK), app);
+    kc_mk7(p6, hi, app->font_small, L"STATIC",
+           L"Hotkeys: Ctrl+Alt+S (Jump), Ctrl+Alt+Esc (Return), Ctrl+Alt+C (Clip)",
+           SS_LEFT | SS_NOPREFIX, IDC_XSCR_HOTKEY_LBL);
+
+    /* Right card: Clipboard + File Transfer + Trusted Peers */
+    kc_theme_attach_toggle(kc_mk7(p6, hi, fui, L"BUTTON", L"Clipboard Sync",
+                                  BS_AUTOCHECKBOX | WS_TABSTOP, IDC_XSCR_CLIP_CHK), app);
+    kc_theme_attach_toggle(kc_mk7(p6, hi, fui, L"BUTTON", L"Auto-Sync",
+                                  BS_AUTOCHECKBOX | WS_TABSTOP, IDC_XSCR_ACLIP_CHK), app);
+    kc_theme_attach_toggle(kc_mk7(p6, hi, fui, L"BUTTON", L"Allow Files",
+                                  BS_AUTOCHECKBOX | WS_TABSTOP, IDC_XSCR_FILE_CHK), app);
+
+    kc_theme_attach_button(kc_mk7(p6, hi, fb, L"BUTTON", L"Save Settings", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_APPLY_CFG),
+                           app, KC_BTN_PRIMARY);
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Sync Clipboard", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_SEND_CLIP),
+                           app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Send File...", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_SEND_FILE),
+                           app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Downloads", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_OPEN_RX),
+                           app, KC_BTN_SUBTLE);
+    kc_mk7(p6, hi, app->font_small, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDC_XSCR_DROP_LBL);
+
+    HWND lv_trust = kc_mk7(p6, hi, fui, WC_LISTVIEWW, L"",
+                           LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
+                           IDC_XSCR_TRUST_LV);
+    kc_theme_style_listview(lv_trust, app);
+    col.pszText = L"Trusted Host"; col.cx = kc_scale(app, 160); ListView_InsertColumn(lv_trust, 0, &col);
+    col.pszText = L"IP Address";   col.cx = kc_scale(app, 130); ListView_InsertColumn(lv_trust, 1, &col);
+    col.pszText = L"Key Hash";     col.cx = kc_scale(app, 110); ListView_InsertColumn(lv_trust, 2, &col);
+
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Remove Trusted", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_TRUST_DEL),
+                           app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Clear Trusted", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_TRUST_CLR),
+                           app, KC_BTN_DANGER);
+
+    return true;
+}
+
+void kc_gui_cross_layout(kc_gui_app_t *app, const RECT *page_rc) {
+    int pad = kc_scale(app, 14);
+    int gap = kc_scale(app, 12);
+    int w = (page_rc->right - page_rc->left) - 2 * pad;
+    int h = (page_rc->bottom - page_rc->top) - 2 * pad;
+    if (w < 400) w = 400;
+
+    int top_h = kc_scale(app, 192);
+    int bot_y = pad + top_h + gap;
+    int bot_h = h - top_h - gap;
+    if (bot_h < kc_scale(app, 280)) bot_h = kc_scale(app, 280);
+    int lw = (w - gap) / 2;
+    int rw = w - gap - lw;
+    int rx = pad + lw + gap;
+
+    SetRect(&app->page_cards[6][0].rc, pad, pad, pad + w, pad + top_h);
+    SetRect(&app->page_cards[6][1].rc, pad, bot_y, pad + lw, bot_y + bot_h);
+    SetRect(&app->page_cards[6][2].rc, rx, bot_y, rx + rw, bot_y + bot_h);
+
+    int m = kc_scale(app, 16);
+    int cx = pad + m;
+    int cw = w - 2 * m;
+    int cy = pad + kc_scale(app, 48);
+
+    MoveWindow(kc_t7(app, IDC_XSCR_DIAGRAM), cx, cy, cw, kc_scale(app, 78), TRUE);
+    cy += kc_scale(app, 84);
+    MoveWindow(kc_t7(app, IDC_XSCR_STATUS_LBL), cx, cy, cw, kc_scale(app, 18), TRUE);
+    cy += kc_scale(app, 22);
+
+    MoveWindow(kc_t7(app, IDC_XSCR_PAIR_LBL), cx, cy + kc_scale(app, 4), kc_scale(app, 286), kc_scale(app, 20), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_PIN_ED), cx + kc_scale(app, 290), cy, kc_scale(app, 86), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_PAIR_OK), cx + kc_scale(app, 384), cy, kc_scale(app, 108), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_PAIR_NO), cx + kc_scale(app, 500), cy, kc_scale(app, 104), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_TOGGLE_REM), pad + w - m - kc_scale(app, 148), cy, kc_scale(app, 148), kc_scale(app, 26), TRUE);
+
+    /* Left Card Layout */
+    int lx = pad + m;
+    int lwin = lw - 2 * m;
+    int ly = bot_y + kc_scale(app, 48);
+    int lv_h = bot_h - kc_scale(app, 198);
+    if (lv_h < kc_scale(app, 90)) lv_h = kc_scale(app, 90);
+    HWND lv_p = kc_t7(app, IDC_XSCR_PEERS_LV);
+    MoveWindow(lv_p, lx, ly, lwin, lv_h, TRUE);
+    RECT prc_lv;
+    GetClientRect(lv_p, &prc_lv);
+    int pcw = prc_lv.right - prc_lv.left;
+    int pc0 = (pcw * 32) / 100;
+    int pc1 = (pcw * 30) / 100;
+    int pc2 = (pcw * 14) / 100;
+    ListView_SetColumnWidth(lv_p, 0, pc0);
+    ListView_SetColumnWidth(lv_p, 1, pc1);
+    ListView_SetColumnWidth(lv_p, 2, pc2);
+    ListView_SetColumnWidth(lv_p, 3, pcw - pc0 - pc1 - pc2);
+    ly += lv_h + kc_scale(app, 10);
+
+    MoveWindow(kc_t7(app, IDC_XSCR_IP_LBL), lx, ly + kc_scale(app, 4), kc_scale(app, 96), kc_scale(app, 18), TRUE);
+    int btn_c_w = kc_scale(app, 94);
+    int btn_d_w = kc_scale(app, 98);
+    int port_w = kc_scale(app, 54);
+    int ip_w = lwin - kc_scale(app, 100) - port_w - btn_c_w - btn_d_w - kc_scale(app, 18);
+    if (ip_w < 84) ip_w = 84;
+    MoveWindow(kc_t7(app, IDC_XSCR_IP_ED), lx + kc_scale(app, 98), ly, ip_w, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_PORT_ED), lx + kc_scale(app, 104) + ip_w, ly, port_w, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_CONNECT_BTN), lx + lwin - btn_d_w - btn_c_w - kc_scale(app, 6), ly, btn_c_w, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_DISCONN_BTN), lx + lwin - btn_d_w, ly, btn_d_w, kc_scale(app, 26), TRUE);
+    ly += kc_scale(app, 32);
+
+    MoveWindow(kc_t7(app, IDC_XSCR_KBM_CHK), lx, ly, lwin, kc_scale(app, 22), TRUE);
+    ly += kc_scale(app, 26);
+
+    MoveWindow(kc_t7(app, IDC_XSCR_DIR_LBL), lx, ly + kc_scale(app, 4), kc_scale(app, 86), kc_scale(app, 18), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_EDGE_CB), lx + kc_scale(app, 90), ly, kc_scale(app, 146), kc_scale(app, 180), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_CTRL_CHK), lx + kc_scale(app, 246), ly + kc_scale(app, 2), lwin - kc_scale(app, 246), kc_scale(app, 22), TRUE);
+    ly += kc_scale(app, 30);
+
+    MoveWindow(kc_t7(app, IDC_XSCR_HOTKEY_LBL), lx, ly, lwin, kc_scale(app, 20), TRUE);
+
+    /* Right Card Layout */
+    int rix = rx + m;
+    int rwin = rw - 2 * m;
+    int ry = bot_y + kc_scale(app, 48);
+
+    int chk_w = rwin / 3;
+    MoveWindow(kc_t7(app, IDC_XSCR_CLIP_CHK), rix, ry, chk_w, kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_ACLIP_CHK), rix + chk_w, ry, chk_w, kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_FILE_CHK), rix + chk_w * 2, ry, rwin - chk_w * 2, kc_scale(app, 22), TRUE);
+    ry += kc_scale(app, 28);
+
+    int b4 = (rwin - kc_scale(app, 18)) / 4;
+    MoveWindow(kc_t7(app, IDC_XSCR_APPLY_CFG), rix, ry, b4, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_SEND_CLIP), rix + b4 + kc_scale(app, 6), ry, b4, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_SEND_FILE), rix + (b4 + kc_scale(app, 6)) * 2, ry, b4, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_OPEN_RX), rix + (b4 + kc_scale(app, 6)) * 3, ry,
+               rwin - (b4 + kc_scale(app, 6)) * 3, kc_scale(app, 26), TRUE);
+    ry += kc_scale(app, 32);
+
+    MoveWindow(kc_t7(app, IDC_XSCR_DROP_LBL), rix, ry, rwin, kc_scale(app, 34), TRUE);
+    ry += kc_scale(app, 40);
+
+    int tlv_h = (bot_y + bot_h - kc_scale(app, 42)) - ry;
+    if (tlv_h < kc_scale(app, 76)) tlv_h = kc_scale(app, 76);
+    HWND lv_t = kc_t7(app, IDC_XSCR_TRUST_LV);
+    MoveWindow(lv_t, rix, ry, rwin, tlv_h, TRUE);
+    RECT trc_lv;
+    GetClientRect(lv_t, &trc_lv);
+    int tcw = trc_lv.right - trc_lv.left;
+    int tc0 = (tcw * 38) / 100;
+    int tc1 = (tcw * 34) / 100;
+    ListView_SetColumnWidth(lv_t, 0, tc0);
+    ListView_SetColumnWidth(lv_t, 1, tc1);
+    ListView_SetColumnWidth(lv_t, 2, tcw - tc0 - tc1);
+
+    int bty = ry + tlv_h + kc_scale(app, 8);
+    MoveWindow(kc_t7(app, IDC_XSCR_TRUST_DEL), rix, bty, kc_scale(app, 134), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_TRUST_CLR), rix + kc_scale(app, 142), bty, kc_scale(app, 120), kc_scale(app, 26), TRUE);
+}
+
+void kc_gui_cross_sync(kc_gui_app_t *app) {
+    if (!app->tab_pages[6]) return;
+    kc_cross_ui_snapshot_t st;
+    kc_cross_engine_get_snapshot(app->cross, &st);
+
+    bool prev = app->suppressing_sync;
+    app->suppressing_sync = true;
+
+    const wchar_t *state_w = L"Scanning LAN";
+    if (st.state == KC_CROSS_PAIR_PENDING) state_w = L"Pairing (PIN Verify)";
+    else if (st.state == KC_CROSS_CONNECTED) state_w = L"Connected";
+    else if (st.state == KC_CROSS_REMOTE_ACTIVE) state_w = L"Controlling Remote PC";
+
+    wchar_t whost[64], wip[48], wev[192], stat[384];
+    kc_t7_utf8_to_wide(st.local_host, whost, 64U);
+    kc_t7_utf8_to_wide(st.local_ip, wip, 48U);
+    kc_t7_utf8_to_wide(st.last_event, wev, 192U);
+    _snwprintf(stat, 384, L"This PC: %ls (%ls:%u)  |  Status: %ls  |  %ls",
+               whost, wip, (unsigned)st.local_tcp_port, state_w, wev);
+    stat[383] = L'\0';
+    SetWindowTextW(kc_t7(app, IDC_XSCR_STATUS_LBL), stat);
+
+    wchar_t pair_msg[160];
+    if (st.incoming_pair) {
+        wchar_t pw[64], pinw[16];
+        kc_t7_utf8_to_wide(st.pairing_peer_name, pw, 64U);
+        kc_t7_utf8_to_wide(st.pairing_pin, pinw, 16U);
+        _snwprintf(pair_msg, 160, L"%ls wants to pair \x2014 PIN: %ls (%us)", pw, pinw, (unsigned)st.pairing_secs_left);
+    } else if (st.outgoing_pair) {
+        wchar_t pw[64];
+        kc_t7_utf8_to_wide(st.pairing_peer_name, pw, 64U);
+        _snwprintf(pair_msg, 160, L"Enter PIN from %ls (%us):", pw, (unsigned)st.pairing_secs_left);
+    } else {
+        _snwprintf(pair_msg, 160, L"6-Digit PIN (optional or when prompted):");
+    }
+    pair_msg[159] = L'\0';
+    SetWindowTextW(kc_t7(app, IDC_XSCR_PAIR_LBL), pair_msg);
+    EnableWindow(kc_t7(app, IDC_XSCR_PAIR_OK), st.outgoing_pair);
+    EnableWindow(kc_t7(app, IDC_XSCR_PAIR_NO), st.incoming_pair || st.outgoing_pair);
+    SetWindowTextW(kc_t7(app, IDC_XSCR_TOGGLE_REM), st.active_remote ? L"Return Local" : L"Jump to Remote");
+    EnableWindow(kc_t7(app, IDC_XSCR_TOGGLE_REM), st.state >= KC_CROSS_CONNECTED && st.cfg.kb_mouse_enabled);
+
+    HWND lv = kc_t7(app, IDC_XSCR_PEERS_LV);
+    ListView_DeleteAllItems(lv);
+    for (size_t i = 0U; i < st.peer_count; ++i) {
+        wchar_t ph[64], pip[48], pport[16], pst[32];
+        kc_t7_utf8_to_wide(st.peers[i].host, ph, 64U);
+        kc_t7_utf8_to_wide(st.peers[i].ip, pip, 48U);
+        _snwprintf(pport, 16, L"%u", (unsigned)st.peers[i].tcp_port);
+        if (st.peers[i].connected) wcscpy(pst, L"Connected");
+        else if (st.peers[i].trusted) wcscpy(pst, L"Trusted");
+        else wcscpy(pst, L"Discovered");
+        LVITEMW it;
+        memset(&it, 0, sizeof(it));
+        it.mask = LVIF_TEXT;
+        it.iItem = (int)i;
+        it.pszText = ph;
+        int row = ListView_InsertItem(lv, &it);
+        ListView_SetItemText(lv, row, 1, pip);
+        ListView_SetItemText(lv, row, 2, pport);
+        ListView_SetItemText(lv, row, 3, pst);
+    }
+
+    SendMessageW(kc_t7(app, IDC_XSCR_KBM_CHK), BM_SETCHECK, st.cfg.kb_mouse_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(kc_t7(app, IDC_XSCR_EDGE_CB), CB_SETCURSEL, (WPARAM)(st.cfg.direction <= 4U ? st.cfg.direction : 0U), 0);
+    SendMessageW(kc_t7(app, IDC_XSCR_CTRL_CHK), BM_SETCHECK, st.cfg.hold_ctrl_to_cross ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(kc_t7(app, IDC_XSCR_CLIP_CHK), BM_SETCHECK, st.cfg.clipboard_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(kc_t7(app, IDC_XSCR_ACLIP_CHK), BM_SETCHECK, st.cfg.clipboard_auto_sync ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(kc_t7(app, IDC_XSCR_FILE_CHK), BM_SETCHECK, st.cfg.file_transfer_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    bool conn = (st.state >= KC_CROSS_CONNECTED);
+    EnableWindow(kc_t7(app, IDC_XSCR_DISCONN_BTN), st.state != KC_CROSS_IDLE);
+    EnableWindow(kc_t7(app, IDC_XSCR_SEND_CLIP), conn && st.cfg.clipboard_enabled);
+    EnableWindow(kc_t7(app, IDC_XSCR_SEND_FILE), conn && st.cfg.file_transfer_enabled);
+
+    wchar_t xstat[160], rdir[260], drop_w[440];
+    kc_t7_utf8_to_wide(st.last_xfer_status[0] ? st.last_xfer_status : "Drop any file here when connected to send.", xstat, 160U);
+    kc_t7_utf8_to_wide(st.cfg.receive_dir, rdir, 260U);
+    _snwprintf(drop_w, 440, L"Sent: %llu  |  Recv: %llu  |  Clips: %llu  |  Dir: %ls\n%ls",
+               (unsigned long long)st.files_sent, (unsigned long long)st.files_recv,
+               (unsigned long long)st.clip_sync_count, rdir, xstat);
+    drop_w[439] = L'\0';
+    SetWindowTextW(kc_t7(app, IDC_XSCR_DROP_LBL), drop_w);
+
+    HWND tlv = kc_t7(app, IDC_XSCR_TRUST_LV);
+    ListView_DeleteAllItems(tlv);
+    for (size_t i = 0U; i < st.cfg.trusted_count && i < KC_CROSS_MAX_TRUSTED; ++i) {
+        wchar_t tn[64], ta[64], th[24];
+        char short_tok[16];
+        snprintf(short_tok, sizeof(short_tok), "%.10s...", st.cfg.trusted[i].token_hex);
+        kc_t7_utf8_to_wide(st.cfg.trusted[i].name, tn, 64U);
+        kc_t7_utf8_to_wide(st.cfg.trusted[i].addr, ta, 64U);
+        kc_t7_utf8_to_wide(short_tok, th, 24U);
+        LVITEMW it;
+        memset(&it, 0, sizeof(it));
+        it.mask = LVIF_TEXT;
+        it.iItem = (int)i;
+        it.pszText = tn;
+        int row = ListView_InsertItem(tlv, &it);
+        ListView_SetItemText(tlv, row, 1, ta);
+        ListView_SetItemText(tlv, row, 2, th);
+    }
+
+    InvalidateRect(kc_t7(app, IDC_XSCR_DIAGRAM), NULL, FALSE);
+    app->suppressing_sync = prev;
+}
+
+static void kc_t7_save_cfg_from_ui(kc_gui_app_t *app) {
+    kc_cross_ui_snapshot_t st;
+    kc_cross_engine_get_snapshot(app->cross, &st);
+    kc_cross_config_t cfg = st.cfg;
+    cfg.kb_mouse_enabled = SendMessageW(kc_t7(app, IDC_XSCR_KBM_CHK), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    int edge_sel = (int)SendMessageW(kc_t7(app, IDC_XSCR_EDGE_CB), CB_GETCURSEL, 0, 0);
+    cfg.direction = (uint8_t)((edge_sel >= 0 && edge_sel <= 4) ? edge_sel : 0);
+    cfg.hold_ctrl_to_cross = SendMessageW(kc_t7(app, IDC_XSCR_CTRL_CHK), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    cfg.clipboard_enabled = SendMessageW(kc_t7(app, IDC_XSCR_CLIP_CHK), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    cfg.clipboard_auto_sync = SendMessageW(kc_t7(app, IDC_XSCR_ACLIP_CHK), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    cfg.file_transfer_enabled = SendMessageW(kc_t7(app, IDC_XSCR_FILE_CHK), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    kc_cross_engine_apply_config(app->cross, &cfg);
+    kc_gui_set_status(app, L"Cross-Screen settings saved.");
+}
+
+bool kc_gui_cross_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl) {
+    (void)ctrl;
+    if (app->suppressing_sync) return false;
+    if (code != BN_CLICKED && code != CBN_SELCHANGE) return false;
+
+    if (id == IDC_XSCR_CONNECT_BTN && code == BN_CLICKED) {
+        wchar_t wip[64] = L"", wport[16] = L"", wpin[16] = L"";
+        GetWindowTextW(kc_t7(app, IDC_XSCR_IP_ED), wip, 64);
+        GetWindowTextW(kc_t7(app, IDC_XSCR_PORT_ED), wport, 16);
+        GetWindowTextW(kc_t7(app, IDC_XSCR_PIN_ED), wpin, 16);
+        char ip[64], pin[16];
+        kc_t7_wide_to_utf8(wip, ip, sizeof(ip));
+        kc_t7_wide_to_utf8(wpin, pin, sizeof(pin));
+        uint16_t port = (uint16_t)_wtoi(wport);
+        if (!port) port = (uint16_t)KC_CROSS_TCP_PORT;
+        if (!kc_cross_engine_connect_peer(app->cross, ip, port, pin[0] ? pin : NULL)) {
+            kc_gui_set_status(app, L"Enter a valid LAN IPv4 address (e.g. 192.168.1.50).");
+        }
+        return true;
+    }
+    if (id == IDC_XSCR_DISCONN_BTN && code == BN_CLICKED) {
+        kc_cross_engine_disconnect(app->cross);
+        return true;
+    }
+    if (id == IDC_XSCR_PAIR_OK && code == BN_CLICKED) {
+        wchar_t wpin[16] = L"";
+        char pin[16];
+        GetWindowTextW(kc_t7(app, IDC_XSCR_PIN_ED), wpin, 16);
+        kc_t7_wide_to_utf8(wpin, pin, sizeof(pin));
+        if (!kc_cross_engine_respond_pair(app->cross, true, pin)) {
+            kc_gui_set_status(app, L"Enter all 6 digits of the remote host PIN.");
+        }
+        return true;
+    }
+    if (id == IDC_XSCR_PAIR_NO && code == BN_CLICKED) {
+        kc_cross_engine_respond_pair(app->cross, false, NULL);
+        return true;
+    }
+    if (id == IDC_XSCR_TOGGLE_REM && code == BN_CLICKED) {
+        kc_cross_engine_toggle_remote(app->cross, -1);
+        return true;
+    }
+    if (id == IDC_XSCR_APPLY_CFG && code == BN_CLICKED) {
+        kc_t7_save_cfg_from_ui(app);
+        return true;
+    }
+    if (id == IDC_XSCR_SEND_CLIP && code == BN_CLICKED) {
+        kc_cross_engine_send_clipboard_now(app->cross);
+        return true;
+    }
+    if (id == IDC_XSCR_SEND_FILE && code == BN_CLICKED) {
+        wchar_t path[MAX_PATH] = L"";
+        OPENFILENAMEW ofn;
+        memset(&ofn, 0, sizeof(ofn));
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = app->hwnd;
+        ofn.lpstrFilter = L"All Files (*.*)\0*.*\0";
+        ofn.lpstrFile = path;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (GetOpenFileNameW(&ofn)) {
+            kc_cross_engine_send_file(app->cross, path);
+        }
+        return true;
+    }
+    if (id == IDC_XSCR_OPEN_RX && code == BN_CLICKED) {
+        kc_cross_ui_snapshot_t st;
+        kc_cross_engine_get_snapshot(app->cross, &st);
+        wchar_t wdir[MAX_PATH];
+        kc_t7_utf8_to_wide(st.cfg.receive_dir, wdir, MAX_PATH);
+        CreateDirectoryW(wdir, NULL);
+        ShellExecuteW(app->hwnd, L"open", wdir, NULL, NULL, SW_SHOWNORMAL);
+        return true;
+    }
+    if (id == IDC_XSCR_TRUST_DEL && code == BN_CLICKED) {
+        HWND tlv = kc_t7(app, IDC_XSCR_TRUST_LV);
+        int sel = ListView_GetNextItem(tlv, -1, LVNI_SELECTED);
+        if (sel >= 0) {
+            wchar_t wn[64] = L"";
+            char name[64];
+            ListView_GetItemText(tlv, sel, 0, wn, 64);
+            kc_t7_wide_to_utf8(wn, name, sizeof(name));
+            kc_cross_engine_remove_trusted(app->cross, name);
+        }
+        return true;
+    }
+    if (id == IDC_XSCR_TRUST_CLR && code == BN_CLICKED) {
+        kc_cross_engine_clear_trusted(app->cross);
+        return true;
+    }
+    return false;
+}
+
+bool kc_gui_cross_handle_notify(kc_gui_app_t *app, const NMHDR *nm) {
+    if (!nm) return false;
+    if (nm->idFrom == IDC_XSCR_PEERS_LV && (nm->code == NM_CLICK || nm->code == NM_DBLCLK)) {
+        const NMITEMACTIVATE *ia = (const NMITEMACTIVATE *)nm;
+        if (ia->iItem >= 0) {
+            wchar_t wip[48] = L"", wport[16] = L"";
+            HWND lv = kc_t7(app, IDC_XSCR_PEERS_LV);
+            ListView_GetItemText(lv, ia->iItem, 1, wip, 48);
+            ListView_GetItemText(lv, ia->iItem, 2, wport, 16);
+            SetWindowTextW(kc_t7(app, IDC_XSCR_IP_ED), wip);
+            SetWindowTextW(kc_t7(app, IDC_XSCR_PORT_ED), wport);
+            if (nm->code == NM_DBLCLK) {
+                char ip[48];
+                kc_t7_wide_to_utf8(wip, ip, sizeof(ip));
+                kc_cross_engine_connect_peer(app->cross, ip, (uint16_t)_wtoi(wport), NULL);
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+static void kc_t7_draw_screen_text(HDC hdc, const kc_gui_theme_t *th, const RECT *rc,
+                                   const wchar_t *title, const wchar_t *sub,
+                                   HFONT fbold, HFONT fsmall) {
+    SetBkMode(hdc, TRANSPARENT);
+    HGDIOBJ of = SelectObject(hdc, fbold);
+    SetTextColor(hdc, th->text_primary);
+    RECT r1 = {rc->left + 12, rc->top + 10, rc->right - 12, rc->top + 32};
+    DrawTextW(hdc, title, -1, &r1, DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    SelectObject(hdc, fsmall);
+    SetTextColor(hdc, th->text_muted);
+    RECT r2 = {rc->left + 12, rc->top + 34, rc->right - 12, rc->bottom - 6};
+    DrawTextW(hdc, sub, -1, &r2, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(hdc, of);
+}
+
+bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
+    if (!dis || dis->CtlID != IDC_XSCR_DIAGRAM) return false;
+
+    const kc_gui_theme_t *th = &app->theme;
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return true;
+
+    HDC mem = CreateCompatibleDC(hdc);
+    HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+    if (!mem || !bmp) {
+        if (bmp) DeleteObject(bmp);
+        if (mem) DeleteDC(mem);
+        return true;
+    }
+    HGDIOBJ obmp = SelectObject(mem, bmp);
+
+    RECT local_rc = {0, 0, w, h};
+    FillRect(mem, &local_rc, th->br_card);
+
+    kc_cross_ui_snapshot_t st;
+    kc_cross_engine_get_snapshot(app->cross, &st);
+
+    int box_w = (w * 34) / 100;
+    if (box_w < 180) box_w = 180;
+    int pad_x = kc_scale(app, 18);
+    RECT r_left = {pad_x, 4, pad_x + box_w, h - 4};
+    RECT r_right = {w - pad_x - box_w, 4, w - pad_x, h - 4};
+
+    wchar_t lh[64], lip[48], lsub[128];
+    kc_t7_utf8_to_wide(st.local_host, lh, 64U);
+    kc_t7_utf8_to_wide(st.local_ip, lip, 48U);
+    _snwprintf(lsub, 128, L"LOCAL THIS PC\n%ls:%u", lip, (unsigned)st.local_tcp_port);
+    lsub[127] = L'\0';
+
+    bool conn = (st.state >= KC_CROSS_CONNECTED);
+    COLORREF c_local = st.active_remote ? th->border_card : (st.receiving_remote ? th->success : th->accent);
+    COLORREF c_rem = st.active_remote ? th->success : (conn ? th->accent : th->border_card);
+    COLORREF line_col = conn ? (st.active_remote ? th->success : th->accent) : th->border_ctrl;
+    int mid_y = h / 2;
+
+    const char *dir_txt = kc_cross_dir_label((kc_cross_dir_t)st.cfg.direction);
+    wchar_t dir_w[32], mid_lbl[64];
+    kc_t7_utf8_to_wide(dir_txt, dir_w, 32U);
+    _snwprintf(mid_lbl, 64, L"Edge: %ls", dir_w);
+    mid_lbl[63] = L'\0';
+
+    HGDIOBJ of_calc = SelectObject(mem, app->font_small);
+    SIZE msz = {0, 0};
+    GetTextExtentPoint32W(mem, mid_lbl, (int)wcslen(mid_lbl), &msz);
+    SelectObject(mem, of_calc);
+    int pill_w = msz.cx + kc_scale(app, 18);
+    int pill_h = kc_scale(app, 20);
+    int mid_cx = (r_left.right + r_right.left) / 2;
+    RECT pill_rc = {mid_cx - pill_w / 2, mid_y - pill_h - kc_scale(app, 4),
+                    mid_cx + pill_w / 2, mid_y - kc_scale(app, 4)};
+
+    kc_aa2x_t aa;
+    if (kc_theme_aa2x_begin(&aa, hdc, w, h, th->bg_card)) {
+        int s = 2;
+        int rad = kc_scale(app, 10) * s;
+        RECT boxes[2] = {r_left, r_right};
+        COLORREF bcols[2] = {c_local, c_rem};
+        COLORREF dots[2] = {th->success, conn ? th->success : th->warning};
+        for (int i = 0; i < 2; ++i) {
+            HBRUSH bg = CreateSolidBrush(th->bg_card_alt);
+            HPEN pen = CreatePen(PS_SOLID, 4, bcols[i]);
+            HGDIOBJ ob = SelectObject(aa.dc, bg);
+            HGDIOBJ op = SelectObject(aa.dc, pen);
+            RoundRect(aa.dc, boxes[i].left * s, boxes[i].top * s,
+                      boxes[i].right * s, boxes[i].bottom * s, rad, rad);
+            SelectObject(aa.dc, ob);
+            SelectObject(aa.dc, op);
+            DeleteObject(bg);
+            DeleteObject(pen);
+
+            /* Live status dot inside top-left of screen box */
+            int dx = (boxes[i].left + kc_scale(app, 14)) * s;
+            int dy = (boxes[i].top + kc_scale(app, 19)) * s;
+            int dr = kc_scale(app, 3) * s;
+            HBRUSH dbr = CreateSolidBrush(dots[i]);
+            HPEN dpen = CreatePen(PS_SOLID, 1, dots[i]);
+            ob = SelectObject(aa.dc, dbr);
+            op = SelectObject(aa.dc, dpen);
+            Ellipse(aa.dc, dx - dr, dy - dr, dx + dr, dy + dr);
+            SelectObject(aa.dc, ob);
+            SelectObject(aa.dc, op);
+            DeleteObject(dbr);
+            DeleteObject(dpen);
+        }
+
+        /* Connecting line + directional arrowhead */
+        int lx0 = (r_left.right + 10) * s;
+        int rx1 = (r_right.left - 10) * s;
+        int ys = mid_y * s;
+        HPEN lpen = CreatePen(conn ? PS_SOLID : PS_DOT, conn ? 4 : 2, line_col);
+        HGDIOBJ op = SelectObject(aa.dc, lpen);
+        MoveToEx(aa.dc, lx0, ys, NULL);
+        LineTo(aa.dc, rx1, ys);
+        SelectObject(aa.dc, op);
+        DeleteObject(lpen);
+
+        if (st.cfg.direction == KC_CROSS_DIR_LEFT) {
+            HPEN apen = CreatePen(PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, 4, line_col);
+            op = SelectObject(aa.dc, apen);
+            POINT arr[3] = {{lx0 + 12, ys - 10}, {lx0, ys}, {lx0 + 12, ys + 10}};
+            Polyline(aa.dc, arr, 3);
+            SelectObject(aa.dc, op);
+            DeleteObject(apen);
+        } else {
+            HPEN apen = CreatePen(PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, 4, line_col);
+            op = SelectObject(aa.dc, apen);
+            POINT arr[3] = {{rx1 - 12, ys - 10}, {rx1, ys}, {rx1 - 12, ys + 10}};
+            Polyline(aa.dc, arr, 3);
+            SelectObject(aa.dc, op);
+            DeleteObject(apen);
+        }
+
+        /* Rounded edge label badge */
+        HBRUSH pbr = CreateSolidBrush(th->bg_card_alt);
+        HPEN ppen = CreatePen(PS_SOLID, 2, conn ? line_col : th->border_ctrl);
+        HGDIOBJ ob = SelectObject(aa.dc, pbr);
+        op = SelectObject(aa.dc, ppen);
+        RoundRect(aa.dc, pill_rc.left * s, pill_rc.top * s, pill_rc.right * s, pill_rc.bottom * s,
+                  pill_h * s, pill_h * s);
+        SelectObject(aa.dc, ob);
+        SelectObject(aa.dc, op);
+        DeleteObject(pbr);
+        DeleteObject(ppen);
+        kc_theme_aa2x_end(&aa, mem, 0, 0);
+    }
+
+    kc_t7_draw_screen_text(mem, th, &r_left, lh, lsub, app->font_bold, app->font_small);
+
+    wchar_t rh[64] = L"Waiting for Peer", rsub[128] = L"Select a discovered host below\nor enter LAN IP";
+    if (conn || st.state == KC_CROSS_PAIR_PENDING) {
+        kc_t7_utf8_to_wide(st.connected_peer_name[0] ? st.connected_peer_name : st.pairing_peer_name, rh, 64U);
+        wchar_t rip[48];
+        kc_t7_utf8_to_wide(st.connected_peer_ip[0] ? st.connected_peer_ip : st.pairing_peer_ip, rip, 48U);
+        _snwprintf(rsub, 128, L"%ls\n%ls (%ux%u)",
+                   st.active_remote ? L"ACTIVE TARGET" : L"REMOTE PEER",
+                   rip, (unsigned)st.connected_peer_w, (unsigned)st.connected_peer_h);
+    }
+    rsub[127] = L'\0';
+    kc_t7_draw_screen_text(mem, th, &r_right, rh, rsub, app->font_bold, app->font_small);
+
+    SetBkMode(mem, TRANSPARENT);
+    SetTextColor(mem, conn ? th->text_primary : th->text_secondary);
+    HGDIOBJ of = SelectObject(mem, app->font_small);
+    DrawTextW(mem, mid_lbl, -1, &pill_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(mem, of);
+
+    BitBlt(hdc, rc.left, rc.top, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, obmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    return true;
+}
+
+void kc_gui_cross_handle_drop(kc_gui_app_t *app, HDROP hdrop) {
+    if (!app || !hdrop) return;
+    UINT cnt = DragQueryFileW(hdrop, 0xFFFFFFFFU, NULL, 0U);
+    if (cnt > 0U) {
+        wchar_t path[MAX_PATH] = L"";
+        if (DragQueryFileW(hdrop, 0U, path, MAX_PATH) > 0U) {
+            if (!kc_cross_engine_send_file(app->cross, path)) {
+                kc_gui_set_status(app, L"Connect to a peer with File Transfer enabled before dropping files.");
+            }
+        }
+    }
+    DragFinish(hdrop);
+}

@@ -134,7 +134,15 @@ const char *kc_model_name_for_pid(uint16_t pid) {
         case 0xD046U: return "Keychron M6 4K";
         case 0xD048U: return "Keychron M5";
         case 0xD049U: return "Keychron M6 8K";
+        case 0xD050U: return "Keychron M3 8K";
+        case 0xD053U: return "Keychron M4 8K";
+        case 0xD054U: return "Keychron M1 8K";
         case 0xD056U: return "Keychron M7 8K";
+        case 0xD064U: return "Keychron M6";
+        case 0xD067U: return "Keychron M6 SE";
+        case 0xD068U: return "Keychron M5";
+        case 0xD069U: return "Keychron M7";
+        case 0xD06AU: return "Keychron Nape";
         default:      return NULL;
     }
 }
@@ -1809,6 +1817,54 @@ static bool kc_ipc_parse_i32_exact(const char *s, int32_t min_v, int32_t max_v, 
     return true;
 }
 
+static int kc_ipc_hex_digit(char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+    if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+    return -1;
+}
+
+static bool kc_ipc_parse_led_list(const char *s, uint32_t out_rgb[3], uint8_t *out_count) {
+    if (!s || !s[0] || !out_rgb || !out_count) {
+        return false;
+    }
+    uint32_t cols[3] = {0U, 0U, 0U};
+    uint8_t cnt = 0U;
+    const char *p = s;
+    while (*p != '\0') {
+        if (cnt >= 3U || *p != '#') {
+            return false;
+        }
+        p++;
+        uint32_t val = 0U;
+        for (int i = 0; i < 6; ++i) {
+            int d = kc_ipc_hex_digit(p[i]);
+            if (d < 0) {
+                return false;
+            }
+            val = (val << 4) | (uint32_t)d;
+        }
+        p += 6;
+        cols[cnt++] = val;
+        if (*p == ',') {
+            p++;
+            if (*p == '\0') {
+                return false;
+            }
+        } else if (*p != '\0') {
+            return false;
+        }
+    }
+    if (cnt == 0U) {
+        return false;
+    }
+    for (uint8_t i = 0U; i < cnt; ++i) {
+        out_rgb[i] = cols[i];
+    }
+    *out_count = cnt;
+    return true;
+}
+
 bool kc_ipc_parse_command(const char *line, kc_ipc_cmd_t *out) {
     if (!line || !out) {
         return false;
@@ -1890,9 +1946,16 @@ bool kc_ipc_parse_command(const char *line, kc_ipc_cmd_t *out) {
             if (t1len >= sizeof(out->text1)) t1len = sizeof(out->text1) - 1U;
             memcpy(out->text1, arg, t1len);
             out->text1[t1len] = '\0';
-            size_t t2len = strlen(bar + 1);
+            const char *sub_start = bar + 1;
+            const char *bar2 = strchr(sub_start, '|');
+            size_t t2len = 0U;
+            if (bar2 && kc_ipc_parse_led_list(bar2 + 1, out->led_rgb, &out->led_count)) {
+                t2len = (size_t)(bar2 - sub_start);
+            } else {
+                t2len = strlen(sub_start);
+            }
             if (t2len >= sizeof(out->text2)) t2len = sizeof(out->text2) - 1U;
-            memcpy(out->text2, bar + 1, t2len);
+            memcpy(out->text2, sub_start, t2len);
             out->text2[t2len] = '\0';
         } else {
             size_t t1len = strlen(arg);

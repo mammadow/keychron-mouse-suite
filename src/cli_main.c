@@ -547,6 +547,10 @@ int wmain(int argc, wchar_t **argv) {
         int rc = kc_cli_run_once(
             &session, vid, pid, interface_num, timeout_ms, NULL,
             debug, raw_mode, json_mode, false);
+        if (rc == 0 && set_dpi >= 30000 && !json_mode && !raw_mode &&
+            session.telemetry.valid && session.telemetry.dpi_value == 29950U) {
+            fwprintf(stderr, L"Note: M7 8K firmware caps DPI at 29950 (rejects 30000); applied 29950 DPI.\n");
+        }
         return (rc == 0) ? 0 : 1;
     }
 

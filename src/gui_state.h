@@ -2,12 +2,14 @@
 #define KEYCHRON_GUI_STATE_H
 
 #include "aim_rawaccel_win.h"
+#include "cross_win.h"
 #include "gui_storage_win.h"
 #include "gui_theme.h"
 #include "m7_hid_win.h"
 
 #include <windows.h>
 #include <commctrl.h>
+#include <shellapi.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -15,10 +17,11 @@
 #define WM_APP_TRAY_SYNC         (WM_APP + 21)
 #define WM_APP_SELECT_TAB        (WM_APP + 22)
 #define WM_APP_OPEN_HISTORY      (WM_APP + 23)
+#define WM_APP_CROSS_UPDATE      (WM_APP + 24)
 #define WM_APP_TRAY_RELOAD_CONFIG (WM_APP + 5)
 #define KC_TRAY_WND_CLASS        L"KeychronBatteryTrayWindow"
 #define TIMER_HOTPLUG            10U
-#define KC_GUI_TAB_COUNT         6
+#define KC_GUI_TAB_COUNT         8
 
 #define IDC_HDR_PROF_BASE 110 /* 110..114 */
 #define IDC_HDR_RENAME    115
@@ -26,7 +29,7 @@
 #define IDC_HDR_IMPORT    117
 #define IDC_HDR_EXPORT    118
 #define IDC_HDR_THEME     119
-#define IDC_NAV_TAB_0     120 /* 120..124 */
+#define IDC_NAV_TAB_0     120 /* 120..127 */
 
 /* Tab 1: DPI & Polling */
 #define IDC_DPI_COUNT     200
@@ -41,6 +44,7 @@
 #define IDC_DPI_APPLY     213
 #define IDC_DPI_RESET     214
 #define IDC_DPI_PRESET_0  215 /* 215..218 */
+#define IDC_DPI_PRESETS   219
 
 #define IDC_POLL_COUNT    220
 #define IDC_POLL_STAGE_0  221 /* 221..226 */
@@ -51,6 +55,7 @@
 #define IDC_POLL_APPLY    231
 #define IDC_POLL_RESET    232
 #define IDC_POLL_TEST     233
+#define IDC_DPI_DYNCURVE  234
 
 /* Tab 2: Performance & Power */
 #define IDC_LOD_07        300
@@ -80,6 +85,15 @@
 #define IDC_ANGLE_EDIT    331
 #define IDC_ANGLE_APPLY   332
 #define IDC_BATT_HIST_BTN 333
+#define IDC_SCR_ENH_CHK   334
+#define IDC_SCR_SPD_CB    335
+#define IDC_SCR_SHIFT_H   336
+#define IDC_SCR_SW_GUARD  337
+#define IDC_SCR_HW_GUARD  338
+#define IDC_SCR_WL_ENH    339
+#define IDC_SCR_BATT_LED  340
+#define IDC_SCR_APPLY     341
+#define IDC_SCR_GUARD_LBL 342
 #define IDC_PERF_FACTORY_DESC 943
 
 /* Tab 3: Buttons */
@@ -173,6 +187,64 @@
 #define IDC_AST_EXE_LBL     715
 #define IDC_AST_RUN_LBL     716
 #define IDC_AST_PROF_LBL    717
+#define IDC_AST_QL_LIST     718
+#define IDC_AST_QL_NAME     719
+#define IDC_AST_QL_TARGET   720
+#define IDC_AST_QL_BROWSE   721
+#define IDC_AST_QL_ADD      722
+#define IDC_AST_QL_LAUNCH   723
+#define IDC_AST_QL_REMOVE   724
+#define IDC_AST_QL_NLBL     725
+#define IDC_AST_QL_TLBL     726
+
+/* Tab 7: Cross-Screen LAN KVM & Transfer */
+#define IDC_XSCR_DIAGRAM    750
+#define IDC_XSCR_STATUS_LBL 751
+#define IDC_XSCR_PAIR_LBL   752
+#define IDC_XSCR_PIN_ED     753
+#define IDC_XSCR_PAIR_OK    754
+#define IDC_XSCR_PAIR_NO    755
+#define IDC_XSCR_PEERS_LV   756
+#define IDC_XSCR_IP_ED      757
+#define IDC_XSCR_PORT_ED    758
+#define IDC_XSCR_CONNECT_BTN 759
+#define IDC_XSCR_DISCONN_BTN 760
+#define IDC_XSCR_KBM_CHK    761
+#define IDC_XSCR_EDGE_CB    762
+#define IDC_XSCR_CTRL_CHK   763
+#define IDC_XSCR_CLIP_CHK   764
+#define IDC_XSCR_ACLIP_CHK  765
+#define IDC_XSCR_FILE_CHK   766
+#define IDC_XSCR_APPLY_CFG  767
+#define IDC_XSCR_SEND_CLIP  768
+#define IDC_XSCR_SEND_FILE  769
+#define IDC_XSCR_OPEN_RX    770
+#define IDC_XSCR_TRUST_LV   771
+#define IDC_XSCR_TRUST_DEL  772
+#define IDC_XSCR_TRUST_CLR  773
+#define IDC_XSCR_TOGGLE_REM 774
+#define IDC_XSCR_DROP_LBL   775
+#define IDC_XSCR_HOTKEY_LBL 776
+#define IDC_XSCR_DIR_LBL    777
+#define IDC_XSCR_IP_LBL     778
+
+/* Tab 8: Tools Hub (Sound Lab, Typing Test, Device Doctor) */
+#define IDC_TLS_SND_ENABLE  800
+#define IDC_TLS_SND_SCHEME  801
+#define IDC_TLS_SND_TEST    802
+#define IDC_TLS_SND_CUSTOM  803
+#define IDC_TLS_SND_INFO    804
+#define IDC_TLS_SND_SCHEME_LBL 805
+#define IDC_TLS_TYP_PROMPT  810
+#define IDC_TLS_TYP_INPUT   811
+#define IDC_TLS_TYP_RESTART 812
+#define IDC_TLS_TYP_MODE    813
+#define IDC_TLS_TYP_STATS   814
+#define IDC_TLS_DOC_SUMMARY 820
+#define IDC_TLS_DOC_HZ      821
+#define IDC_TLS_DOC_BATT    822
+#define IDC_TLS_DOC_DYNDPI  823
+#define IDC_TLS_DOC_PRESETS 824
 
 typedef enum kc_job_kind {
     KC_JOB_READ_ALL = 0,
@@ -191,7 +263,11 @@ typedef enum kc_job_kind {
     KC_JOB_RESET,
     KC_JOB_APPLY_SNAPSHOT,
     KC_JOB_RA_APPLY,
-    KC_JOB_RA_RESET
+    KC_JOB_RA_RESET,
+    KC_JOB_SET_DYN_DPI,
+    KC_JOB_SET_SCROLL_GUARD,
+    KC_JOB_SET_WIRELESS_ENH,
+    KC_JOB_SET_INDICATION
 } kc_job_kind_t;
 
 typedef struct kc_gui_job {
@@ -203,6 +279,8 @@ typedef struct kc_gui_job {
     kc_m7_dpi_config_t dpi;
     kc_m7_polling_config_t poll;
     kc_m7_sensor_config_t sensor;
+    kc_m7_dyn_dpi_t dyn_dpi;
+    kc_m7_scroll_guard_t scroll_guard;
     uint8_t key_debounce[KC_M7_MAX_DEBOUNCE_KEYS];
     kc_m7_key_binding_t binding;
     kc_m7_macro_t macro;
@@ -290,6 +368,13 @@ typedef struct kc_gui_app {
     /* Tab 5 (Aim Lab) state */
     kc_aim_persist_t aim;
     kc_ra_status_t ra_status;
+
+    /* Tab 7 (Cross-Screen) & Tab 8 (Tools) state */
+    kc_cross_engine_t *cross;
+    bool cross_hotkeys_on;
+    bool tools_sound_enabled;
+    int tools_sound_scheme;
+    wchar_t tools_custom_wav[MAX_PATH];
 } kc_gui_app_t;
 
 static inline int kc_scale(const kc_gui_app_t *app, int px) {
@@ -365,5 +450,25 @@ void kc_gui_assist_sync(kc_gui_app_t *app);
 bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
 bool kc_gui_assist_handle_notify(kc_gui_app_t *app, const NMHDR *nm);
 void kc_gui_assist_refresh_running_apps(kc_gui_app_t *app);
+
+/* Tab 1 Dynamic DPI Modal */
+bool kc_gui_open_dyn_dpi_dialog(kc_gui_app_t *app);
+
+/* Tab 7 (index 6): Cross-Screen */
+bool kc_gui_cross_create_page(kc_gui_app_t *app);
+void kc_gui_cross_layout(kc_gui_app_t *app, const RECT *page_rc);
+void kc_gui_cross_sync(kc_gui_app_t *app);
+bool kc_gui_cross_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
+bool kc_gui_cross_handle_notify(kc_gui_app_t *app, const NMHDR *nm);
+bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
+void kc_gui_cross_handle_drop(kc_gui_app_t *app, HDROP hdrop);
+
+/* Tab 8 (index 7): Tools Hub */
+bool kc_gui_tools_create_page(kc_gui_app_t *app);
+void kc_gui_tools_layout(kc_gui_app_t *app, const RECT *page_rc);
+void kc_gui_tools_sync(kc_gui_app_t *app);
+bool kc_gui_tools_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
+bool kc_gui_tools_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
+void kc_gui_tools_on_global_key(kc_gui_app_t *app, WPARAM vk);
 
 #endif /* KEYCHRON_GUI_STATE_H */

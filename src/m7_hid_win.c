@@ -1032,6 +1032,78 @@ kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out) {
         }
     }
 
+    /* 8b. Optional Launcher/Firmware features: Dynamic DPI, Scroll Guard, RF Enhance, Battery LED */
+    kc_m7_dyn_dpi_preset(0U, &out->dyn_dpi);
+    memset(&out->scroll_guard, 0, sizeof(out->scroll_guard));
+    out->wireless_enhance = false;
+    out->has_indication = false;
+    out->batt_indication = true;
+
+    if (out->features.dynamic_dpi_support) {
+        kc_m7_build_dyn_dpi_get_req(tx, sizeof(tx), out->snap.base.profile_current);
+        kc_cmd_match_ctx_t m4f = {KC_M7_CMD_DYN_DPI_GET, 0U, false, true, true, -1};
+        opt_st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m4f,
+                                       rx, sizeof(rx), &rx_len, &ack_st, 2U);
+        if (opt_st == KC_HID_CANCELLED) {
+            CloseHandle(h);
+            dev->connected = false;
+            out->online = false;
+            kc_m7_set_err(out->last_error, kc_hid_status_text_w(opt_st));
+            return opt_st;
+        }
+        if (opt_st == KC_HID_OK) {
+            kc_m7_parse_dyn_dpi_resp(rx, rx_len, &out->dyn_dpi);
+        }
+    }
+    if (out->features.scroll_guard_support) {
+        kc_m7_build_scroll_guard_get_req(tx, sizeof(tx), out->snap.base.profile_current);
+        kc_cmd_match_ctx_t m6a = {KC_M7_CMD_SCROLL_GUARD_GET, 0U, false, true, true, -1};
+        opt_st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m6a,
+                                       rx, sizeof(rx), &rx_len, &ack_st, 2U);
+        if (opt_st == KC_HID_CANCELLED) {
+            CloseHandle(h);
+            dev->connected = false;
+            out->online = false;
+            kc_m7_set_err(out->last_error, kc_hid_status_text_w(opt_st));
+            return opt_st;
+        }
+        if (opt_st == KC_HID_OK) {
+            kc_m7_parse_scroll_guard_resp(rx, rx_len, &out->scroll_guard);
+        }
+    }
+    if (out->features.wireless_enhancement_support) {
+        kc_m7_build_ext_get_req(tx, sizeof(tx), KC_M7_EXT_WIRELESS_ENHANCE);
+        kc_cmd_match_ctx_t m47 = {KC_M7_CMD_EXT_SINGLE, 0U, false, true, true, -1};
+        opt_st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m47,
+                                       rx, sizeof(rx), &rx_len, &ack_st, 2U);
+        if (opt_st == KC_HID_CANCELLED) {
+            CloseHandle(h);
+            dev->connected = false;
+            out->online = false;
+            kc_m7_set_err(out->last_error, kc_hid_status_text_w(opt_st));
+            return opt_st;
+        }
+        if (opt_st == KC_HID_OK) {
+            kc_m7_parse_ext_resp(rx, rx_len, KC_M7_EXT_WIRELESS_ENHANCE, &out->wireless_enhance);
+        }
+    }
+    if (out->dev_info.version >= 6U) {
+        kc_m7_build_indication_get_req(tx, sizeof(tx));
+        kc_cmd_match_ctx_t m26 = {KC_M7_CMD_INDICATION, 0U, false, true, true, -1};
+        opt_st = kc_m7_transact_handle(dev, h, tx, sizeof(tx), kc_match_standard, NULL, &m26,
+                                       rx, sizeof(rx), &rx_len, &ack_st, 2U);
+        if (opt_st == KC_HID_CANCELLED) {
+            CloseHandle(h);
+            dev->connected = false;
+            out->online = false;
+            kc_m7_set_err(out->last_error, kc_hid_status_text_w(opt_st));
+            return opt_st;
+        }
+        if (opt_st == KC_HID_OK && kc_m7_parse_indication_resp(rx, rx_len, &out->batt_indication)) {
+            out->has_indication = true;
+        }
+    }
+
     CloseHandle(h);
     dev->proto = (kc_guess_proto_for_pid(out->paired_pid, dev->dev_info.usage_page) == KC_PROTO_KC_LITE)
         ? KC_PROTO_KC_LITE : KC_PROTO_8K;
@@ -1156,8 +1228,69 @@ kc_hid_status_t kc_m7_hid_set_dpi(kc_m7_hid_t *dev,
     if (kc_m7_build_dpi_set_req(tx, sizeof(tx), &sorted, dev->work_mode) == 0U) {
         return KC_HID_IO_ERROR;
     }
-    return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_DPI_SIMPLE, true, true, -1,
-                               NULL, 0U, err, L"Save DPI");
+    kc_hid_status_t st = kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_DPI_SIMPLE, true, true, -1,
+                                             NULL, 0U, err, L"Save DPI");
+    if (st != KC_HID_OK) {
+        return st;
+    }
+    uint8_t cnt = (sorted.stage_count <= KC_M7_MAX_DPI_STAGES) ? sorted.stage_count : KC_M7_MAX_DPI_STAGES;
+    unsigned req_30k_cnt = 0U;
+    for (uint8_t i = 0U; i < cnt; ++i) {
+        if (sorted.values[i] >= 30000U) {
+            req_30k_cnt++;
+        }
+    }
+    if (req_30k_cnt > 0U) {
+        /* M7 8K firmware v1.0.1 has an off-by-one check (dpi < 30000) that acks 0x00
+         * while silently dropping stages >= 30000. Verify via base config readback and
+         * fall back to 29950 only if the mouse failed to latch 30000. */
+        kc_hid_status_t ost = KC_HID_OK;
+        HANDLE h = kc_m7_open_device(dev, &ost);
+        if (h != INVALID_HANDLE_VALUE) {
+            uint8_t btx[KEYCHRON_REPORT_SIZE];
+            uint8_t brx[KC_HID_MAX_REPORT];
+            size_t brx_len = 0U;
+            memset(brx, 0, sizeof(brx));
+            kc_cmd_match_ctx_t bctx = {KC_M7_CMD_BASE_CONFIG, 0U, false, true, true, -1};
+            kc_m7_base_config_t base;
+            memset(&base, 0, sizeof(base));
+            bool read_ok = (kc_m7_build_base_config_req(btx, sizeof(btx)) > 0U &&
+                            kc_m7_transact_handle(dev, h, btx, sizeof(btx), kc_match_standard, NULL, &bctx,
+                                                  brx, sizeof(brx), &brx_len, NULL, 2U) == KC_HID_OK &&
+                            kc_m7_parse_base_config_resp(brx, brx_len, &base));
+            CloseHandle(h);
+            if (read_ok) {
+                uint8_t rcnt = (base.dpi.stage_count <= KC_M7_MAX_DPI_STAGES)
+                    ? base.dpi.stage_count : KC_M7_MAX_DPI_STAGES;
+                unsigned got_30k_cnt = 0U;
+                for (uint8_t i = 0U; i < rcnt; ++i) {
+                    if (base.dpi.values[i] >= 30000U) {
+                        got_30k_cnt++;
+                    }
+                }
+                if (got_30k_cnt < req_30k_cnt) {
+                    for (uint8_t i = 0U; i < KC_M7_MAX_DPI_STAGES; ++i) {
+                        if (sorted.values[i] >= 30000U) {
+                            sorted.values[i] = 29950U;
+                        }
+                        if (sorted.values_y[i] >= 30000U) {
+                            sorted.values_y[i] = 29950U;
+                        }
+                    }
+                    kc_m7_sort_dpi_stages(&sorted, dev->work_mode);
+                    if (kc_m7_build_dpi_set_req(tx, sizeof(tx), &sorted, dev->work_mode) == 0U) {
+                        return KC_HID_IO_ERROR;
+                    }
+                    st = kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_DPI_SIMPLE, true, true, -1,
+                                             NULL, 0U, err, L"Save DPI");
+                    if (st == KC_HID_OK && err) {
+                        kc_m7_set_err(err, L"M7 8K firmware caps DPI at 29950 (rejects 30000); applied 29950 DPI.");
+                    }
+                }
+            }
+        }
+    }
+    return st;
 }
 
 kc_hid_status_t kc_m7_hid_set_polling(kc_m7_hid_t *dev,
@@ -1530,4 +1663,99 @@ kc_hid_status_t kc_m7_hid_apply_snapshot(kc_m7_hid_t *dev,
         }
     }
     return KC_HID_OK;
+}
+
+kc_hid_status_t kc_m7_hid_set_dyn_dpi(kc_m7_hid_t *dev, const kc_m7_dyn_dpi_t *cfg, wchar_t err[192]) {
+    if (!dev || !cfg) {
+        kc_m7_set_err(err, L"Invalid Dynamic DPI configuration.");
+        return KC_HID_IO_ERROR;
+    }
+    if (dev->proto == KC_PROTO_4K || dev->proto == KC_PROTO_8K_NORDIC) {
+        kc_m7_set_err(err, L"Dynamic DPI is not supported on this protocol.");
+        return KC_HID_IO_ERROR;
+    }
+    uint8_t tx[KEYCHRON_REPORT_SIZE];
+    if (kc_m7_build_dyn_dpi_set_req(tx, sizeof(tx), cfg) == 0U) {
+        kc_m7_set_err(err, L"Invalid Dynamic DPI parameters.");
+        return KC_HID_IO_ERROR;
+    }
+    return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_DYN_DPI_SET, true, true, -1,
+                               NULL, 0U, err, L"Save Dynamic DPI");
+}
+
+kc_hid_status_t kc_m7_hid_get_live_speed(kc_m7_hid_t *dev, uint16_t *out_speed_x10, wchar_t err[192]) {
+    if (!dev || !out_speed_x10) {
+        return KC_HID_IO_ERROR;
+    }
+    *out_speed_x10 = 0U;
+    if (dev->proto == KC_PROTO_4K || dev->proto == KC_PROTO_8K_NORDIC) {
+        kc_m7_set_err(err, L"Live speed telemetry is not supported on this protocol.");
+        return KC_HID_IO_ERROR;
+    }
+    uint8_t tx[KEYCHRON_REPORT_SIZE];
+    uint8_t rx[KEYCHRON_REPORT_SIZE];
+    if (kc_m7_build_dyn_speed_get_req(tx, sizeof(tx)) == 0U) {
+        return KC_HID_IO_ERROR;
+    }
+    kc_hid_status_t st = kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_DYN_SPEED_GET, false, true, -1,
+                                             rx, sizeof(rx), err, L"Read Live Speed");
+    if (st != KC_HID_OK) {
+        return st;
+    }
+    if (!kc_m7_parse_dyn_speed_resp(rx, sizeof(rx), out_speed_x10)) {
+        kc_m7_set_err(err, L"Unexpected Dynamic DPI speed response.");
+        return KC_HID_IO_ERROR;
+    }
+    return KC_HID_OK;
+}
+
+kc_hid_status_t kc_m7_hid_set_scroll_guard(kc_m7_hid_t *dev, uint8_t profile,
+                                           const kc_m7_scroll_guard_t *cfg, wchar_t err[192]) {
+    if (!dev || !cfg) {
+        kc_m7_set_err(err, L"Invalid Scroll Guard configuration.");
+        return KC_HID_IO_ERROR;
+    }
+    if (dev->proto == KC_PROTO_4K || dev->proto == KC_PROTO_8K_NORDIC) {
+        kc_m7_set_err(err, L"Hardware Scroll Guard is not supported on this protocol.");
+        return KC_HID_IO_ERROR;
+    }
+    uint8_t tx[KEYCHRON_REPORT_SIZE];
+    if (kc_m7_build_scroll_guard_set_req(tx, sizeof(tx), profile, cfg) == 0U) {
+        kc_m7_set_err(err, L"Invalid Scroll Guard parameters.");
+        return KC_HID_IO_ERROR;
+    }
+    return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_SCROLL_GUARD_SET, true, true, -1,
+                               NULL, 0U, err, L"Save Scroll Guard");
+}
+
+kc_hid_status_t kc_m7_hid_set_wireless_enhance(kc_m7_hid_t *dev, bool enabled, wchar_t err[192]) {
+    if (!dev) {
+        return KC_HID_IO_ERROR;
+    }
+    if (dev->proto == KC_PROTO_4K || dev->proto == KC_PROTO_8K_NORDIC) {
+        kc_m7_set_err(err, L"Wireless Enhancement is not supported on this protocol.");
+        return KC_HID_IO_ERROR;
+    }
+    uint8_t tx[KEYCHRON_REPORT_SIZE];
+    if (kc_m7_build_ext_set_req(tx, sizeof(tx), KC_M7_EXT_WIRELESS_ENHANCE, enabled) == 0U) {
+        return KC_HID_IO_ERROR;
+    }
+    return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_EXT_SINGLE, true, true, -1,
+                               NULL, 0U, err, L"Save Wireless Enhancement");
+}
+
+kc_hid_status_t kc_m7_hid_set_indication(kc_m7_hid_t *dev, bool enabled, wchar_t err[192]) {
+    if (!dev) {
+        return KC_HID_IO_ERROR;
+    }
+    if (dev->proto == KC_PROTO_4K || dev->proto == KC_PROTO_8K_NORDIC) {
+        kc_m7_set_err(err, L"Battery Indicator LED setting is not supported on this protocol.");
+        return KC_HID_IO_ERROR;
+    }
+    uint8_t tx[KEYCHRON_REPORT_SIZE];
+    if (kc_m7_build_indication_set_req(tx, sizeof(tx), enabled) == 0U) {
+        return KC_HID_IO_ERROR;
+    }
+    return kc_m7_send_cmd_once(dev, tx, sizeof(tx), KC_M7_CMD_INDICATION, true, true, -1,
+                               NULL, 0U, err, L"Save Battery Indicator LED");
 }

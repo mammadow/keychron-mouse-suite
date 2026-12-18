@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_mouse_suite VERSION 2.3.0 LANGUAGES C)
+project(keychron_mouse_suite VERSION 2.4.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -65,6 +65,7 @@ add_library(keychron_pure STATIC
     src/m7_protocol.c
     src/glyph_blit.c
     src/aim_calib.c
+    src/cross_proto.c
 )
 target_include_directories(keychron_pure PUBLIC src)
 target_compile_options(keychron_pure PRIVATE ${KC_WARN_FLAGS} ${KC_OPT_FLAGS})
@@ -117,6 +118,10 @@ add_executable(keychron-mouse-gui WIN32
     src/gui_tab_macros.c
     src/gui_tab_aim.c
     src/gui_tab_assist.c
+    src/gui_tab_cross.c
+    src/gui_tab_tools.c
+    src/gui_dyn_dpi.c
+    src/cross_win.c
     src/gui_hz_tester.c
     src/gui_batt_history.c
     src/gui_storage_win.c
@@ -128,7 +133,7 @@ if(MSVC)
 else()
     target_link_options(keychron-mouse-gui PRIVATE -municode -mwindows ${KC_LINK_OPT_FLAGS})
 endif()
-target_link_libraries(keychron-mouse-gui PRIVATE keychron_win comctl32 comdlg32 shell32 user32 gdi32 advapi32 hid)
+target_link_libraries(keychron-mouse-gui PRIVATE keychron_win comctl32 comdlg32 shell32 user32 gdi32 advapi32 hid ws2_32 winmm)
 
 install(TARGETS keychron-battery-tray keychron-battery keychron-mouse-gui RUNTIME DESTINATION bin)
 

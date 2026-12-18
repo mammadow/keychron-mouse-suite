@@ -129,4 +129,34 @@ bool kc_theme_handle_trackbar_customdraw(const struct kc_gui_app *app,
                                          const NMCUSTOMDRAW *cd,
                                          LRESULT *out_res);
 
+typedef struct kc_aa2x {
+    HDC dc;
+    HBITMAP bmp;
+    HGDIOBJ old_bmp;
+    uint32_t *px;
+    int w;
+    int h;
+} kc_aa2x_t;
+
+/** Blend two COLORREF values (pct in 0..100 toward fg). */
+COLORREF kc_theme_blend(COLORREF fg, COLORREF bg, int pct);
+
+/** Begin a 2x supersampled top-down 32-bit DIB rendering context filled with bg. */
+bool kc_theme_aa2x_begin(kc_aa2x_t *aa, HDC ref_hdc, int w, int h, COLORREF bg);
+
+/** Downsample 2x2 box-filter and blit to dst_hdc at (dst_x, dst_y), freeing all resources. */
+void kc_theme_aa2x_end(kc_aa2x_t *aa, HDC dst_hdc, int dst_x, int dst_y);
+
+/** Attach full 2x AA anti-aliased custom slider subclass to a trackbar control. */
+void kc_theme_attach_slider(HWND sl, struct kc_gui_app *app);
+
+/** Enable ergonomic piecewise DPI scale ticks and labels underneath a subclassed slider. */
+void kc_theme_set_slider_dpi_scale(HWND sl, uint16_t min_dpi, uint16_t max_dpi);
+
+/** Attach reusable hover-tracking subclass to an owner-drawn control. */
+void kc_theme_attach_hover(HWND ctrl);
+
+/** Query whether a control registered with kc_theme_attach_hover is currently hovered. */
+bool kc_theme_is_hovered(HWND ctrl);
+
 #endif /* KEYCHRON_GUI_THEME_H */

@@ -36,6 +36,11 @@ typedef struct kc_m7_full_state {
     kc_m7_device_info_t dev_info;
     kc_m7_features_t features;
     kc_m7_profile_snapshot_t snap;
+    kc_m7_dyn_dpi_t dyn_dpi;
+    kc_m7_scroll_guard_t scroll_guard;
+    bool wireless_enhance;
+    bool has_indication;
+    bool batt_indication;
     wchar_t last_error[192];
 } kc_m7_full_state_t;
 
@@ -54,6 +59,12 @@ kc_hid_status_t kc_m7_hid_set_debounce(kc_m7_hid_t *dev, uint8_t ms, int key_idx
 kc_hid_status_t kc_m7_hid_set_sleep(kc_m7_hid_t *dev, uint8_t minutes, wchar_t err[192]);
 kc_hid_status_t kc_m7_hid_set_pair_keys(kc_m7_hid_t *dev, uint8_t mask, uint8_t hold_sec, wchar_t err[192]);
 kc_hid_status_t kc_m7_hid_set_key(kc_m7_hid_t *dev, const kc_m7_key_binding_t *binding, wchar_t err[192]);
+
+kc_hid_status_t kc_m7_hid_set_dyn_dpi(kc_m7_hid_t *dev, const kc_m7_dyn_dpi_t *cfg, wchar_t err[192]);
+kc_hid_status_t kc_m7_hid_get_live_speed(kc_m7_hid_t *dev, uint16_t *out_speed_x10, wchar_t err[192]);
+kc_hid_status_t kc_m7_hid_set_scroll_guard(kc_m7_hid_t *dev, uint8_t profile, const kc_m7_scroll_guard_t *cfg, wchar_t err[192]);
+kc_hid_status_t kc_m7_hid_set_wireless_enhance(kc_m7_hid_t *dev, bool enabled, wchar_t err[192]);
+kc_hid_status_t kc_m7_hid_set_indication(kc_m7_hid_t *dev, bool enabled, wchar_t err[192]);
 kc_hid_status_t kc_m7_hid_read_macro(kc_m7_hid_t *dev, uint8_t btn_idx, kc_m7_macro_t *out_macro, wchar_t err[192]);
 kc_hid_status_t kc_m7_hid_write_macro(kc_m7_hid_t *dev, uint8_t btn_idx, const kc_m7_macro_t *macro, wchar_t err[192]);
 kc_hid_status_t kc_m7_hid_reset(kc_m7_hid_t *dev, bool factory_all, uint8_t prof_idx, uint8_t flags1, uint8_t flags2, wchar_t err[192]);

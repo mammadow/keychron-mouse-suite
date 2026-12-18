@@ -29,20 +29,49 @@
 #define KC_M7_CMD_PAIR_KEYS        0x0BU
 #define KC_M7_CMD_PROFILE          0x0EU
 #define KC_M7_CMD_RESET            0x0FU
+#define KC_M7_CMD_INDICATION       0x26U
 #define KC_M7_CMD_DPI_SIMPLE       0x40U
 #define KC_M7_CMD_POLLING_UNIFIED  0x41U
 #define KC_M7_CMD_SENSOR           0x42U
 #define KC_M7_CMD_DEBOUNCE         0x43U
+#define KC_M7_CMD_EXT_SINGLE       0x47U
 #define KC_M7_CMD_DPI_XY_WRITE     0x48U
 #define KC_M7_CMD_DPI_XY_READ      0x49U
 #define KC_M7_CMD_POLLING_SEP_WR   0x4AU
 #define KC_M7_CMD_POLLING_SEP_RD   0x4BU
+#define KC_M7_CMD_EXT_BATCH_WR     0x4CU
+#define KC_M7_CMD_EXT_BATCH_RD     0x4DU
+#define KC_M7_CMD_DYN_DPI_SET      0x4EU
+#define KC_M7_CMD_DYN_DPI_GET      0x4FU
 #define KC_M7_CMD_KEY_WRITE        0x52U
 #define KC_M7_CMD_MACRO_WRITE      0x54U
+#define KC_M7_CMD_SCROLL_GUARD_SET 0x5AU
 #define KC_M7_CMD_KEY_READ         0x62U
 #define KC_M7_CMD_MACRO_READ       0x64U
+#define KC_M7_CMD_SCROLL_GUARD_GET 0x6AU
 #define KC_M7_CMD_LONG_CHUNK       0x71U
 #define KC_M7_CMD_LONG_ACK         0x72U
+#define KC_M7_CMD_DYN_SPEED_GET    0xAAU
+
+typedef enum kc_m7_ext_id {
+    KC_M7_EXT_LOD = 1,
+    KC_M7_EXT_RIPPLE_CONTROL = 2,
+    KC_M7_EXT_ANGLE_SNAP = 3,
+    KC_M7_EXT_MOTION_SYNC = 4,
+    KC_M7_EXT_LIFT_INDICATOR = 5,
+    KC_M7_EXT_SCROLL_DIR = 6,
+    KC_M7_EXT_GAMING_MODE = 7,
+    KC_M7_EXT_FPS20K = 8,
+    KC_M7_EXT_ANGLE_TUNE_EN = 9,
+    KC_M7_EXT_ANGLE_TUNE = 10,
+    KC_M7_EXT_PRESET_LOD = 11,
+    KC_M7_EXT_SENSOR_MODE = 12,
+    KC_M7_EXT_WAKEUP_SOURCES = 13,
+    KC_M7_EXT_AUTO_RF_POWER = 14,
+    KC_M7_EXT_KEYSCAN_RATE = 15,
+    KC_M7_EXT_LIFT_GUARD = 16,
+    KC_M7_EXT_WIRELESS_ENHANCE = 17
+} kc_m7_ext_id_t;
 
 typedef enum kc_m7_fun_key {
     KC_M7_FUN_DEFAULT = 0,
@@ -154,7 +183,50 @@ typedef struct kc_m7_features {
     bool report_rate_separate_support;
     bool report_rate_7level_support;
     bool lod_level_support;
+    bool trigger_sense_support;
+    bool custom_key_support;
+    bool motor_support;
+    bool dynamic_dpi_support;
+    bool scroll_guard_support;
+    bool wireless_enhancement_support;
 } kc_m7_features_t;
+
+#define KC_M7_DYN_DPI_POINTS 5U
+
+typedef enum kc_m7_dyn_dpi_mode {
+    KC_M7_DYN_CUSTOM = 0,
+    KC_M7_DYN_CLASSIC = 1,
+    KC_M7_DYN_NATURAL = 2,
+    KC_M7_DYN_JUMP = 3
+} kc_m7_dyn_dpi_mode_t;
+
+typedef struct kc_m7_dyn_point {
+    uint16_t speed; /* 0..200 */
+    uint8_t gain;   /* 0..56 (16 = 1.0x, 56 = 3.5x) */
+} kc_m7_dyn_point_t;
+
+typedef struct kc_m7_dyn_dpi {
+    uint8_t profile;
+    bool enabled;
+    uint8_t mode;
+    uint8_t point_count;
+    kc_m7_dyn_point_t points[KC_M7_DYN_DPI_POINTS];
+} kc_m7_dyn_dpi_t;
+
+typedef struct kc_m7_scroll_guard {
+    bool enabled;
+    uint16_t window_ms;
+} kc_m7_scroll_guard_t;
+
+typedef struct kc_m7_game_preset {
+    const char *name;
+    uint16_t dpi_stages[KC_M7_MAX_DPI_STAGES];
+    uint8_t active_dpi_stage;
+    uint32_t polling_hz;
+    uint8_t lod;
+    bool motion_sync;
+    uint8_t debounce_ms;
+} kc_m7_game_preset_t;
 
 typedef struct kc_m7_dpi_config {
     uint8_t active_stage[3];
@@ -253,12 +325,31 @@ typedef struct kc_m7_assist_config {
     kc_m7_app_rule_t rules[KC_M7_MAX_APP_RULES];
 } kc_m7_assist_config_t;
 
+#define KC_M7_MAX_QUICK_LAUNCH 12U
+
+typedef struct kc_m7_scroll_enhance {
+    bool enabled;
+    uint8_t speed_x10;      /* 10..50 (1.0x..5.0x) */
+    bool shift_hscroll;
+    bool sw_scroll_guard;
+    uint16_t guard_window_ms;
+} kc_m7_scroll_enhance_t;
+
+typedef struct kc_m7_quick_launch {
+    char name[40];
+    char target[256];
+    bool is_url;
+} kc_m7_quick_launch_t;
+
 typedef struct kc_m7_macro_library {
     uint8_t count;
     kc_m7_macro_t macros[KC_M7_MAX_MACROS];
     char profile_names[KC_M7_MAX_PROFILES][KC_M7_PROFILE_NAME_CAP];
     bool left_click_lock;
     kc_m7_assist_config_t assist;
+    kc_m7_scroll_enhance_t scroll_enhance;
+    uint8_t quick_launch_count;
+    kc_m7_quick_launch_t quick_launch[KC_M7_MAX_QUICK_LAUNCH];
 } kc_m7_macro_library_t;
 
 typedef struct kc_m7_pair_keys {
@@ -291,6 +382,18 @@ typedef struct kc_m7_macro_pack {
 const kc_m7_button_desc_t *kc_m7_buttons(size_t *out_count);
 int kc_m7_button_slot_for_index(uint8_t hw_index);
 const kc_m7_button_desc_t *kc_m7_find_button(uint8_t hw_index);
+
+#define KC_M7_MAX_LED_DOTS 3U
+
+typedef struct kc_m7_led_info {
+    uint8_t count;                      /* 1..3 physical under-mouse LEDs */
+    uint32_t rgb[KC_M7_MAX_LED_DOTS];   /* 0xRRGGBB per LED dot (Keychron Launcher exact hex) */
+    const char *name;                   /* Full name, e.g. "White + Blue + Red" */
+    const char *short_name;             /* Compact pill label, e.g. "W+B+R" */
+} kc_m7_led_info_t;
+
+void kc_m7_dpi_stage_led(uint8_t stage_idx, kc_m7_led_info_t *out);
+void kc_m7_polling_led_for_hz(uint32_t hz, kc_m7_led_info_t *out);
 
 uint32_t kc_m7_polling_hz_for_code(uint8_t code);
 bool kc_m7_polling_code_for_hz(uint32_t hz, uint8_t *out_code);
@@ -332,6 +435,29 @@ size_t kc_m7_build_reset_req(uint8_t *buf, size_t cap, bool factory_all, uint8_t
 size_t kc_m7_build_key_get_req(uint8_t *buf, size_t cap, uint8_t btn_idx);
 size_t kc_m7_build_key_set_req(uint8_t *buf, size_t cap, const kc_m7_key_binding_t *binding);
 size_t kc_m7_build_macro_get_req(uint8_t *buf, size_t cap, uint8_t btn_idx);
+
+/* Dynamic DPI / Acceleration Curve, Scroll Guard, Extension & Battery Indicator */
+void kc_m7_dyn_dpi_preset(uint8_t mode, kc_m7_dyn_dpi_t *out);
+double kc_m7_dyn_dpi_eval(const kc_m7_dyn_dpi_t *cfg, double speed);
+size_t kc_m7_build_dyn_dpi_get_req(uint8_t *buf, size_t cap, uint8_t profile);
+bool kc_m7_parse_dyn_dpi_resp(const uint8_t *buf, size_t len, kc_m7_dyn_dpi_t *out);
+size_t kc_m7_build_dyn_dpi_set_req(uint8_t *buf, size_t cap, const kc_m7_dyn_dpi_t *cfg);
+size_t kc_m7_build_dyn_speed_get_req(uint8_t *buf, size_t cap);
+bool kc_m7_parse_dyn_speed_resp(const uint8_t *buf, size_t len, uint16_t *out_speed_x10);
+
+size_t kc_m7_build_scroll_guard_get_req(uint8_t *buf, size_t cap, uint8_t profile);
+bool kc_m7_parse_scroll_guard_resp(const uint8_t *buf, size_t len, kc_m7_scroll_guard_t *out);
+size_t kc_m7_build_scroll_guard_set_req(uint8_t *buf, size_t cap, uint8_t profile, const kc_m7_scroll_guard_t *cfg);
+
+size_t kc_m7_build_ext_get_req(uint8_t *buf, size_t cap, uint8_t ext_id);
+size_t kc_m7_build_ext_set_req(uint8_t *buf, size_t cap, uint8_t ext_id, bool enabled);
+bool kc_m7_parse_ext_resp(const uint8_t *buf, size_t len, uint8_t ext_id, bool *out_enabled);
+
+size_t kc_m7_build_indication_get_req(uint8_t *buf, size_t cap);
+size_t kc_m7_build_indication_set_req(uint8_t *buf, size_t cap, bool enabled);
+bool kc_m7_parse_indication_resp(const uint8_t *buf, size_t len, bool *out_enabled);
+
+const kc_m7_game_preset_t *kc_m7_game_presets(size_t *out_count);
 
 /* Response parsers */
 bool kc_m7_parse_device_info_resp(const uint8_t *buf, size_t len, kc_m7_device_info_t *out);
@@ -411,5 +537,13 @@ bool kc_m7_macro_pack_from_json(const char *json, size_t len, kc_m7_macro_pack_t
 
 bool kc_m7_library_to_json(const kc_m7_macro_library_t *lib, char *out, size_t cap, size_t *out_len);
 bool kc_m7_library_from_json(const char *json, size_t len, kc_m7_macro_library_t *out);
+
+#define KC_M7_DPI_SLIDER_MAX 1000U
+
+/** Map DPI value to ergonomic piecewise-linear slider position in [0, KC_M7_DPI_SLIDER_MAX]. */
+uint16_t kc_m7_dpi_to_slider(uint16_t dpi, uint16_t min_dpi, uint16_t max_dpi);
+
+/** Map ergonomic slider position in [0, KC_M7_DPI_SLIDER_MAX] back to step-snapped DPI. */
+uint16_t kc_m7_slider_to_dpi(uint16_t pos, uint16_t min_dpi, uint16_t max_dpi, uint16_t step_dpi);
 
 #endif /* KEYCHRON_M7_PROTOCOL_H */

@@ -2,6 +2,24 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.4.0] - 2026-12-19
+
+### Added
+- **Under-Mouse Physical LED Color Indicators (`src/m7_protocol.c`, `src/osd_win.c`, `src/gui_tab_perf.c`, `src/tray_main.c`)**: added exact Keychron Launcher LED dot palettes (`kc_m7_dpi_stage_led`, `kc_m7_polling_led_for_hz`) and multi-dot OSD toast support (`kc_osd_show_leds`). Active DPI and polling LED colors now appear in Tab 1 pills and card subtitles, the tray tooltip and popup menu, OSD banners, and Named Pipe IPC `status` JSON (`"dpi_led"`, `"rate_led"`).
+- **Dynamic DPI Curves, Scroll Guard, Launcher Parity & Game Presets (`src/gui_dyn_dpi.c`, `src/gui_tab_perf.c`, `src/gui_tab_assist.c`)**: added the Dynamic DPI / acceleration curve modal (`0x4E`/`0x4F`/`0xAA` with `Custom`, `Classic`, `Natural`, and `Jump` 5-point presets), hardware & software Scroll Guard (`0x5A`/`0x6A`), Scroll Enhancement (speed scaling + `Shift+Wheel` horizontal scroll), Wireless Enhancement (`0x47`), Battery Indicator LED toggle (`0x26`), built-in Game Presets, and Quick Launch shortcuts on the Auto-Switch tab.
+- **Cross-Screen LAN KVM & Transfer (`src/cross_proto.c`, `src/cross_win.c`, `src/gui_tab_cross.c`)**: added the **Cross-Screen** tab (`Ctrl+7`, `--tab cross`) with UDP `47470` peer discovery, TCP `47471` PIN pairing and FIPS 180-4 SHA-256 / RFC 2104 HMAC-SHA256 challenge-response authentication, edge-crossing mouse/keyboard forwarding (with optional `Ctrl` hold), clipboard sync (up to 4 MB), file transfer, and trusted-peer management.
+- **Tools Hub (`src/gui_tab_tools.c`)**: added the **Tools** tab (`Ctrl+8`, `--tab tools`) featuring Key & Mouse Sound Lab (built-in acoustic schemes + custom `.wav`), Device Doctor & Capability Map, and a built-in Typing Speed Test.
+- **2x Supersampled UI & Ergonomic DPI Slider (`src/gui_theme.c`, `src/m7_protocol.c`)**: added `kc_theme_aa2x_*` 2x supersampled top-down 32-bit DIB rendering for rounded pills, checkboxes, radios, icons, and sliders, plus piecewise-linear DPI slider mapping (`kc_m7_dpi_to_slider` / `kc_m7_slider_to_dpi`) for fine low-DPI precision across `50–30000 DPI`.
+
+### Fixed
+- **M7 8K 30,000 DPI Firmware Cap Fallback (`src/m7_hid_win.c`, `src/gui_main.c`, `src/cli_main.c`)**: Keychron M7 8K firmware `v1.0.1` has an off-by-one check (`dpi < 30000`) that acknowledges `0x00` while silently dropping `30000` DPI stages. `kc_m7_hid_set_dpi` now reads back base config after requesting `>= 30000` and falls back to `29950` (`0x74FE`) only when the mouse fails to latch `30000`, surfacing explicit notes in the GUI status bar and CLI `--set-dpi 30000` `stderr`.
+- **Custom Toggle Visibility & 20K FPS Status Feedback (`src/gui_theme.c`, `src/gui_tab_perf.c`, `src/gui_main.c`, `src/tray_main.c`)**: replaced `WM_SETREDRAW(FALSE)` wrapping in `kc_toggle_subclass_proc` with per-control `kc_toggle_state_t` (`KC_TOG_STATE_PROP`) so checkboxes remain visible during clicks and modal dialogs; guarded radio-group walks with `GetClassNameW == L"BUTTON"`; added readback confirmation for `20K FPS` toggles; clarified the checkbox label (`PAW3950 20K FPS Scan Mode`); and surfaced active `20K FPS` status in the GUI header, Polling card subtitle, tray tooltip/menu, and IPC `status` JSON (`"fps20k"`).
+- **DPI Edit Input Polish (`src/gui_tab_perf.c`)**: added `ES_AUTOHSCROLL`, `EM_SETLIMITTEXT(5)`, and `Enter` (`IDOK`) commit handling for `IDC_DPI_EDIT` and `IDC_DPI_Y_EDIT`.
+
+### Build & Tests
+- Linked `ws2_32` and `winmm` into `keychron-mouse-gui` for Cross-Screen networking and Sound Lab audio playback.
+- Expanded `tests/test_core.c` with coverage for LED colors, OSD/IPC formatting, v2.4.0 Launcher parity, ergonomic DPI slider mapping, `29950`/`30000` DPI encoding/sorting, and `fps20k` sensor/base-config contracts.
+
 ## [2.3.0] - 2026-12-18
 
 ### Added

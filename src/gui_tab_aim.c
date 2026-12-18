@@ -826,6 +826,7 @@ bool kc_gui_aim_create_page(kc_gui_app_t *app) {
     kc_mk5(p4, hi, fui, L"STATIC", L"Strength:", 0, 0, 973);
     HWND sl = kc_mk5(p4, hi, fui, TRACKBAR_CLASSW, L"", TBS_NOTICKS | WS_TABSTOP, 0, IDC_AIM_STRENGTH_SL);
     SendMessageW(sl, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
+    kc_theme_attach_slider(sl, app);
     kc_mk5(p4, hi, fb, L"STATIC", L"60%", SS_RIGHT, 0, IDC_AIM_STRENGTH_VAL);
     kc_theme_attach_toggle(kc_mk5(p4, hi, fui, L"BUTTON", L"Rotation only (disable L/R, U/D, Y/X)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_AIM_ROT_ONLY), app);
     kc_theme_attach_toggle(kc_mk5(p4, hi, fui, L"BUTTON", L"Target Keychron M7 8K only (keep touchpad raw)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_AIM_M7_ONLY), app);
@@ -1071,49 +1072,126 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     }
     HGDIOBJ obmp = SelectObject(mem, bmp);
 
-    RECT lrc = {0, 0, w, h};
-    HBRUSH br_bg = CreateSolidBrush(th->dark ? RGB(15, 19, 27) : RGB(22, 27, 36));
-    FillRect(mem, &lrc, br_bg);
-    DeleteObject(br_bg);
-    HBRUSH br_frm = CreateSolidBrush(th->border_card);
-    FrameRect(mem, &lrc, br_frm);
-    DeleteObject(br_frm);
-
+    COLORREF radar_bg = th->dark ? RGB(15, 19, 27) : RGB(22, 27, 36);
     int cx = w / 2;
     int cy = (h - kc_scale(app, 14)) / 2;
     int max_r = ((w < h - kc_scale(app, 14) ? w : h - kc_scale(app, 14)) / 2) - kc_scale(app, 28);
     if (max_r < 40) max_r = 40;
     double ref_r = (double)max_r * 0.72; /* ratio 1.00 ring */
 
-    /* Concentric ratio rings: 0.75, 1.00 (bright), 1.25 */
-    for (int k = 0; k < 3; ++k) {
-        static const double k_ring_vals[3] = {0.75, 1.00, 1.25};
-        int rr = (int)(ref_r * k_ring_vals[k]);
-        HPEN rp = CreatePen((k == 1) ? PS_SOLID : PS_DOT, 1,
-                            (k == 1) ? RGB(95, 118, 148) : RGB(44, 54, 70));
-        HGDIOBJ op = SelectObject(mem, rp);
-        HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
-        Ellipse(mem, cx - rr, cy - rr, cx + rr, cy + rr);
-        SelectObject(mem, op);
-        SelectObject(mem, ob);
-        DeleteObject(rp);
+    const kc_aim_analysis_t *a = &app->aim.analysis;
+    RECT lrc = {0, 0, w, h};
+    FillRect(mem, &lrc, th->br_card);
+
+    kc_aa2x_t aa;
+    if (kc_theme_aa2x_begin(&aa, dis->hDC, w, h, th->bg_card)) {
+        int s = 2;
+        int rad = kc_scale(app, 8) * s;
+        HBRUSH br_bg = CreateSolidBrush(radar_bg);
+        HPEN br_frm = CreatePen(PS_SOLID, 2, th->border_card);
+        HGDIOBJ ob = SelectObject(aa.dc, br_bg);
+        HGDIOBJ op = SelectObject(aa.dc, br_frm);
+        RoundRect(aa.dc, 1, 1, w * s - 1, h * s - 1, rad, rad);
+        SelectObject(aa.dc, ob);
+        SelectObject(aa.dc, op);
+        DeleteObject(br_bg);
+        DeleteObject(br_frm);
+
+        int cxs = cx * s;
+        int cys = cy * s;
+        /* Concentric ratio rings: 0.75, 1.00 (bright), 1.25 */
+        for (int k = 0; k < 3; ++k) {
+            static const double k_ring_vals[3] = {0.75, 1.00, 1.25};
+            int rr = (int)(ref_r * k_ring_vals[k] * (double)s);
+            HPEN rp = CreatePen((k == 1) ? PS_SOLID : PS_DOT, (k == 1) ? 2 : 1,
+                                (k == 1) ? RGB(95, 118, 148) : RGB(44, 54, 70));
+            op = SelectObject(aa.dc, rp);
+            ob = SelectObject(aa.dc, GetStockObject(NULL_BRUSH));
+            Ellipse(aa.dc, cxs - rr, cys - rr, cxs + rr, cys + rr);
+            SelectObject(aa.dc, op);
+            SelectObject(aa.dc, ob);
+            DeleteObject(rp);
+        }
+
+        HPEN dp = CreatePen(PS_DOT, 1, RGB(34, 43, 58));
+        op = SelectObject(aa.dc, dp);
+        int diag = (int)((double)max_r * 0.7071 * (double)s);
+        MoveToEx(aa.dc, cxs - diag, cys - diag, NULL); LineTo(aa.dc, cxs + diag, cys + diag);
+        MoveToEx(aa.dc, cxs - diag, cys + diag, NULL); LineTo(aa.dc, cxs + diag, cys - diag);
+        SelectObject(aa.dc, op);
+        DeleteObject(dp);
+
+        HPEN ap = CreatePen(PS_SOLID, 2, RGB(50, 62, 82));
+        op = SelectObject(aa.dc, ap);
+        MoveToEx(aa.dc, cxs - max_r * s, cys, NULL); LineTo(aa.dc, cxs + max_r * s, cys);
+        MoveToEx(aa.dc, cxs, cys - max_r * s, NULL); LineTo(aa.dc, cxs, cys + max_r * s);
+        SelectObject(aa.dc, op);
+        DeleteObject(ap);
+
+        if (a->valid && a->flick_count > 0U) {
+            POINT poly[KC_AIM_SECTORS];
+            for (size_t i = 0U; i < KC_AIM_SECTORS; ++i) {
+                double ang = (double)i * 22.5 * KC_AIM_PI / 180.0;
+                double ratio = (a->sector_count[i] > 0U) ? a->sector_ratio[i] : 1.0;
+                if (ratio < 0.55) ratio = 0.55;
+                if (ratio > 1.38) ratio = 1.38;
+                double rr = ref_r * ratio * (double)s;
+                poly[i].x = cxs + (LONG)(rr * cos(ang));
+                poly[i].y = cys + (LONG)(rr * sin(ang));
+            }
+
+            COLORREF poly_fill = kc_theme_blend(RGB(56, 189, 248), radar_bg, 20);
+            HBRUSH pfbr = CreateSolidBrush(poly_fill);
+            HPEN ppen = CreatePen(PS_SOLID | PS_JOIN_ROUND, 4, RGB(56, 189, 248));
+            ob = SelectObject(aa.dc, pfbr);
+            op = SelectObject(aa.dc, ppen);
+            Polygon(aa.dc, poly, (int)KC_AIM_SECTORS);
+            SelectObject(aa.dc, op);
+            SelectObject(aa.dc, ob);
+            DeleteObject(pfbr);
+            DeleteObject(ppen);
+
+            if (a->swipe_count > 0U) {
+                double trad = a->swipe_tilt_deg * KC_AIM_PI / 180.0;
+                int tx = (int)(ref_r * (double)s * cos(trad));
+                int ty = (int)(ref_r * (double)s * sin(trad));
+                HPEN tpen = CreatePen(PS_DASH, 2, RGB(250, 204, 21));
+                op = SelectObject(aa.dc, tpen);
+                MoveToEx(aa.dc, cxs - tx, cys - ty, NULL);
+                LineTo(aa.dc, cxs + tx, cys + ty);
+                SelectObject(aa.dc, op);
+                DeleteObject(tpen);
+            }
+
+            for (size_t i = 0U; i < KC_AIM_SECTORS; ++i) {
+                double r = (a->sector_count[i] > 0U) ? a->sector_ratio[i] : 1.0;
+                COLORREF dcol = (a->sector_count[i] == 0U) ? RGB(100, 116, 139)
+                              : (r > 1.04) ? RGB(255, 107, 58)
+                              : (r < 0.96) ? RGB(34, 211, 238)
+                                           : RGB(52, 211, 153);
+                HBRUSH dbr = CreateSolidBrush(dcol);
+                HPEN dpen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+                ob = SelectObject(aa.dc, dbr);
+                op = SelectObject(aa.dc, dpen);
+                Ellipse(aa.dc, poly[i].x - 8, poly[i].y - 8, poly[i].x + 8, poly[i].y + 8);
+                SelectObject(aa.dc, ob);
+                SelectObject(aa.dc, op);
+                DeleteObject(dbr);
+                DeleteObject(dpen);
+            }
+        } else if (a->valid && a->swipe_count > 0U) {
+            double trad = a->swipe_tilt_deg * KC_AIM_PI / 180.0;
+            int tx = (int)(ref_r * (double)s * cos(trad));
+            int ty = (int)(ref_r * (double)s * sin(trad));
+            HPEN tpen = CreatePen(PS_DASH, 2, RGB(250, 204, 21));
+            op = SelectObject(aa.dc, tpen);
+            MoveToEx(aa.dc, cxs - tx, cys - ty, NULL);
+            LineTo(aa.dc, cxs + tx, cys + ty);
+            SelectObject(aa.dc, op);
+            DeleteObject(tpen);
+        }
+        kc_theme_aa2x_end(&aa, mem, 0, 0);
     }
-
-    /* Crosshair & faint diagonal axes */
-    HPEN dp = CreatePen(PS_DOT, 1, RGB(32, 40, 54));
-    HGDIOBJ op = SelectObject(mem, dp);
-    int diag = (int)((double)max_r * 0.7071);
-    MoveToEx(mem, cx - diag, cy - diag, NULL); LineTo(mem, cx + diag, cy + diag);
-    MoveToEx(mem, cx - diag, cy + diag, NULL); LineTo(mem, cx + diag, cy - diag);
-    SelectObject(mem, op);
-    DeleteObject(dp);
-
-    HPEN ap = CreatePen(PS_SOLID, 1, RGB(48, 60, 78));
-    op = SelectObject(mem, ap);
-    MoveToEx(mem, cx - max_r, cy, NULL); LineTo(mem, cx + max_r, cy);
-    MoveToEx(mem, cx, cy - max_r, NULL); LineTo(mem, cx, cy + max_r);
-    SelectObject(mem, op);
-    DeleteObject(ap);
 
     SetBkMode(mem, TRANSPARENT);
     HFONT of = (HFONT)SelectObject(mem, app->font_bold);
@@ -1129,74 +1207,13 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     DrawTextW(mem, L"U", -1, &tr_u, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     DrawTextW(mem, L"D", -1, &tr_d, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    const kc_aim_analysis_t *a = &app->aim.analysis;
     if (a->valid && a->flick_count > 0U) {
-        POINT poly[KC_AIM_SECTORS];
-        for (size_t i = 0U; i < KC_AIM_SECTORS; ++i) {
-            double ang = (double)i * 22.5 * KC_AIM_PI / 180.0;
-            double ratio = (a->sector_count[i] > 0U) ? a->sector_ratio[i] : 1.0;
-            if (ratio < 0.55) ratio = 0.55;
-            if (ratio > 1.38) ratio = 1.38;
-            double rr = ref_r * ratio;
-            poly[i].x = cx + (LONG)(rr * cos(ang));
-            poly[i].y = cy + (LONG)(rr * sin(ang));
-        }
-
-        HPEN ppen = CreatePen(PS_SOLID, 2, RGB(56, 189, 248));
-        op = SelectObject(mem, ppen);
-        HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
-        Polygon(mem, poly, (int)KC_AIM_SECTORS);
-        SelectObject(mem, op);
-        SelectObject(mem, ob);
-        DeleteObject(ppen);
-
-        for (size_t i = 0U; i < KC_AIM_SECTORS; ++i) {
-            double r = (a->sector_count[i] > 0U) ? a->sector_ratio[i] : 1.0;
-            COLORREF dcol = (a->sector_count[i] == 0U) ? RGB(100, 116, 139)
-                          : (r > 1.04) ? RGB(255, 107, 58)
-                          : (r < 0.96) ? RGB(34, 211, 238)
-                                       : RGB(52, 211, 153);
-            HBRUSH dbr = CreateSolidBrush(dcol);
-            HGDIOBJ dob = SelectObject(mem, dbr);
-            HPEN dpen = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
-            op = SelectObject(mem, dpen);
-            Ellipse(mem, poly[i].x - 4, poly[i].y - 4, poly[i].x + 4, poly[i].y + 4);
-            SelectObject(mem, dob);
-            SelectObject(mem, op);
-            DeleteObject(dbr);
-            DeleteObject(dpen);
-        }
-
-        /* Draw natural wrist-tilt vector */
-        if (a->swipe_count > 0U) {
-            double trad = a->swipe_tilt_deg * KC_AIM_PI / 180.0;
-            int tx = (int)(ref_r * cos(trad));
-            int ty = (int)(ref_r * sin(trad));
-            HPEN tpen = CreatePen(PS_DASH, 2, RGB(250, 204, 21));
-            op = SelectObject(mem, tpen);
-            MoveToEx(mem, cx - tx, cy - ty, NULL);
-            LineTo(mem, cx + tx, cy + ty);
-            SelectObject(mem, op);
-            DeleteObject(tpen);
-        }
-
-        /* Legend */
         SelectObject(mem, app->font_small);
         SetTextColor(mem, RGB(176, 190, 208));
         RECT leg_rc = {kc_scale(app, 6), h - kc_scale(app, 24), w - kc_scale(app, 6), h - kc_scale(app, 4)};
         DrawTextW(mem, L"1.0x ring  \x00B7  Orange: Over  \x00B7  Cyan: Under  \x00B7  Yellow: Tilt", -1,
                   &leg_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     } else if (a->valid && a->swipe_count > 0U) {
-        double trad = a->swipe_tilt_deg * KC_AIM_PI / 180.0;
-        int tx = (int)(ref_r * cos(trad));
-        int ty = (int)(ref_r * sin(trad));
-        HPEN tpen = CreatePen(PS_DASH, 2, RGB(250, 204, 21));
-        op = SelectObject(mem, tpen);
-        MoveToEx(mem, cx - tx, cy - ty, NULL);
-        LineTo(mem, cx + tx, cy + ty);
-        SelectObject(mem, op);
-        DeleteObject(tpen);
-
         SelectObject(mem, app->font_ui);
         SetTextColor(mem, RGB(196, 208, 224));
         wchar_t sw_msg[128];

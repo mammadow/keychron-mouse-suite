@@ -1,4 +1,5 @@
 #include "aim_calib.h"
+#include "cross_proto.h"
 #include "glyph_blit.h"
 #include "m7_protocol.h"
 #include "protocol.h"
@@ -1205,11 +1206,11 @@ static void test_v220_features(void) {
 
         KC_CHECK(kc_m7_build_angle_set_req(req, sizeof(req), false, (int8_t)-99, false) == 64U);
         KC_CHECK(req[10] == 0U);
-        KC_CHECK(req[11] == (uint8_t)(int8_t)-30);
+        KC_CHECK(req[11] == (uint8_t)(int8_t)-90);
         KC_CHECK(req[12] == 0U);
 
         KC_CHECK(kc_m7_build_angle_set_req(req, sizeof(req), true, (int8_t)99, false) == 64U);
-        KC_CHECK(req[11] == (uint8_t)(int8_t)30);
+        KC_CHECK(req[11] == (uint8_t)(int8_t)90);
     }
 
     /* 4. Sustain-scroll bindings, scroll_sustain_support, & sensor_angle JSON */
@@ -1577,6 +1578,408 @@ static void test_v230_features(void) {
     }
 }
 
+static void test_led_colors_and_osd_ipc(void) {
+    /* 1. Official Keychron M7 8K DPI stage LED table (stages 0..4 + fallback) */
+    static const uint32_t k_exp_dpi_rgb[5] = {
+        0xFFFFFFU, 0x11C468U, 0x0D99FFU, 0xFFD12EU, 0xF54242U
+    };
+    static const char *k_exp_dpi_names[5] = {
+        "White", "Green", "Blue", "Yellow", "Red"
+    };
+    for (uint8_t s = 0U; s < 5U; ++s) {
+        kc_m7_led_info_t led;
+        kc_m7_dpi_stage_led(s, &led);
+        KC_CHECK(led.count == 1U);
+        KC_CHECK(led.rgb[0] == k_exp_dpi_rgb[s]);
+        KC_CHECK(strcmp(led.name, k_exp_dpi_names[s]) == 0);
+        KC_CHECK(strcmp(led.short_name, k_exp_dpi_names[s]) == 0);
+    }
+    {
+        kc_m7_led_info_t fb;
+        kc_m7_dpi_stage_led(9U, &fb);
+        KC_CHECK(fb.count == 1U && fb.rgb[0] == 0xFFA500U && strcmp(fb.name, "Orange") == 0);
+    }
+
+    /* 2. Official Keychron M7 8K Polling Rate multi-LED table */
+    {
+        kc_m7_led_info_t led;
+        kc_m7_polling_led_for_hz(125U, &led);
+        KC_CHECK(led.count == 1U && led.rgb[0] == 0xFFFFFFU && strcmp(led.name, "White") == 0);
+
+        kc_m7_polling_led_for_hz(250U, &led);
+        KC_CHECK(led.count == 1U && led.rgb[0] == 0x72B4E4U && strcmp(led.name, "Cyan") == 0);
+
+        kc_m7_polling_led_for_hz(500U, &led);
+        KC_CHECK(led.count == 1U && led.rgb[0] == 0x0060FFU && strcmp(led.name, "Blue") == 0);
+
+        kc_m7_polling_led_for_hz(1000U, &led);
+        KC_CHECK(led.count == 1U && led.rgb[0] == 0xFF0000U && strcmp(led.name, "Red") == 0);
+
+        kc_m7_polling_led_for_hz(2000U, &led);
+        KC_CHECK(led.count == 2U && led.rgb[0] == 0xFFFFFFU && led.rgb[1] == 0x0060FFU &&
+                 strcmp(led.name, "White + Blue") == 0 && strcmp(led.short_name, "W+B") == 0);
+
+        kc_m7_polling_led_for_hz(4000U, &led);
+        KC_CHECK(led.count == 2U && led.rgb[0] == 0xFFFFFFU && led.rgb[1] == 0xFF0000U &&
+                 strcmp(led.name, "White + Red") == 0 && strcmp(led.short_name, "W+R") == 0);
+
+        kc_m7_polling_led_for_hz(8000U, &led);
+        KC_CHECK(led.count == 3U && led.rgb[0] == 0xFFFFFFU &&
+                 led.rgb[1] == 0x0060FFU && led.rgb[2] == 0xFF0000U &&
+                 strcmp(led.name, "White + Blue + Red") == 0 &&
+                 strcmp(led.short_name, "W+B+R") == 0);
+
+        kc_m7_polling_led_for_hz(999U, &led);
+        KC_CHECK(led.count == 1U && led.rgb[0] == 0xFFFFFFU && strcmp(led.name, "White") == 0);
+    }
+
+    /* 3. Named Pipe IPC OSD optional multi-LED hex parsing + backward compatibility */
+    {
+        kc_ipc_cmd_t cmd;
+        KC_CHECK(kc_ipc_parse_command("osd DPI Stage 3|LED: Blue|#0d99ff", &cmd));
+        KC_CHECK(cmd.kind == KC_IPC_OSD);
+        KC_CHECK(strcmp(cmd.text1, "DPI Stage 3") == 0);
+        KC_CHECK(strcmp(cmd.text2, "LED: Blue") == 0);
+        KC_CHECK(cmd.led_count == 1U && cmd.led_rgb[0] == 0x0D99FFU);
+
+        KC_CHECK(kc_ipc_parse_command(
+            "osd Polling Rate 8000 Hz|LED: White + Blue + Red|#FFFFFF,#0060FF,#FF0000", &cmd));
+        KC_CHECK(cmd.kind == KC_IPC_OSD);
+        KC_CHECK(strcmp(cmd.text1, "Polling Rate 8000 Hz") == 0);
+        KC_CHECK(strcmp(cmd.text2, "LED: White + Blue + Red") == 0);
+        KC_CHECK(cmd.led_count == 3U &&
+                 cmd.led_rgb[0] == 0xFFFFFFU &&
+                 cmd.led_rgb[1] == 0x0060FFU &&
+                 cmd.led_rgb[2] == 0xFF0000U);
+
+        KC_CHECK(kc_ipc_parse_command("osd Title|Sub|not-hex", &cmd));
+        KC_CHECK(cmd.kind == KC_IPC_OSD);
+        KC_CHECK(cmd.led_count == 0U);
+        KC_CHECK(strcmp(cmd.text2, "Sub|not-hex") == 0);
+    }
+}
+
+static void test_v240_launcher_parity(void) {
+    /* 1. Expanded Keychron PID lookup */
+    KC_CHECK(strcmp(kc_model_name_for_pid(0xD050U), "Keychron M3 8K") == 0);
+    KC_CHECK(strcmp(kc_model_name_for_pid(0xD053U), "Keychron M4 8K") == 0);
+    KC_CHECK(strcmp(kc_model_name_for_pid(0xD054U), "Keychron M1 8K") == 0);
+    KC_CHECK(strcmp(kc_model_name_for_pid(0xD064U), "Keychron M6") == 0);
+    KC_CHECK(strcmp(kc_model_name_for_pid(0xD067U), "Keychron M6 SE") == 0);
+    KC_CHECK(strcmp(kc_model_name_for_pid(0xD068U), "Keychron M5") == 0);
+    KC_CHECK(strcmp(kc_model_name_for_pid(0xD069U), "Keychron M7") == 0);
+    KC_CHECK(strcmp(kc_model_name_for_pid(0xD06AU), "Keychron Nape") == 0);
+
+    /* 2. featureFlags[1..4] decoding */
+    {
+        kc_m7_device_info_t di;
+        kc_m7_base_config_t bc;
+        kc_m7_features_t feat;
+        memset(&di, 0, sizeof(di));
+        memset(&bc, 0, sizeof(bc));
+        di.version = 6U;
+        di.feature_flags[1] = 0x40U; /* trigger_sense_support */
+        di.feature_flags[3] = 0x36U; /* custom_key(0x02) + motor(0x04) + lod_level(0x10) + dynamic_dpi(0x20) */
+        di.feature_flags[4] = 0x21U; /* scroll_guard(0x01) + wireless_enhancement(0x20) */
+        kc_m7_resolve_features(&di, &bc, &feat);
+        KC_CHECK(feat.trigger_sense_support);
+        KC_CHECK(feat.custom_key_support);
+        KC_CHECK(feat.motor_support);
+        KC_CHECK(feat.lod_level_support);
+        KC_CHECK(feat.dynamic_dpi_support);
+        KC_CHECK(feat.scroll_guard_support);
+        KC_CHECK(feat.wireless_enhancement_support);
+    }
+
+    /* 3. Dynamic DPI spline + 0x4E/0x4F/0xAA + -90..+90 angle + Scroll Guard + Ext + Indication */
+    {
+        kc_m7_dyn_dpi_t dd;
+        kc_m7_dyn_dpi_preset(KC_M7_DYN_NATURAL, &dd);
+        dd.profile = 2U;
+        dd.enabled = true;
+        double prev = 0.0;
+        for (int s = 0; s <= 200; s += 20) {
+            double g = kc_m7_dyn_dpi_eval(&dd, (double)s);
+            KC_CHECK(g >= prev - 1e-6 && g >= 0.2 && g <= 3.5);
+            prev = g;
+        }
+        uint8_t pkt[64];
+        KC_CHECK(kc_m7_build_dyn_dpi_set_req(pkt, sizeof(pkt), &dd) == 64U);
+        KC_CHECK(pkt[0] == KEYCHRON_REPORT_ID_CMD && pkt[1] == KC_M7_CMD_DYN_DPI_SET);
+        pkt[0] = KEYCHRON_REPORT_ID_RESP;
+        pkt[1] = KC_M7_CMD_DYN_DPI_GET;
+        kc_m7_dyn_dpi_t parsed;
+        KC_CHECK(kc_m7_parse_dyn_dpi_resp(pkt, sizeof(pkt), &parsed));
+        KC_CHECK(parsed.profile == 2U && parsed.enabled && parsed.mode == KC_M7_DYN_NATURAL);
+        KC_CHECK(parsed.points[4].speed == dd.points[4].speed && parsed.points[4].gain == dd.points[4].gain);
+
+        uint8_t spd_req[64];
+        KC_CHECK(kc_m7_build_dyn_speed_get_req(spd_req, sizeof(spd_req)) == 64U);
+        spd_req[0] = KEYCHRON_REPORT_ID_INFO_RESP;
+        spd_req[3] = 0x34U;
+        spd_req[4] = 0x12U;
+        uint16_t sp_x10 = 0U;
+        KC_CHECK(kc_m7_parse_dyn_speed_resp(spd_req, sizeof(spd_req), &sp_x10));
+        KC_CHECK(sp_x10 == 0x1234U);
+
+        KC_CHECK(kc_m7_build_angle_set_req(pkt, sizeof(pkt), true, -75, true) == 64U);
+        KC_CHECK((int8_t)pkt[11] == -75);
+        KC_CHECK(kc_m7_build_angle_set_req(pkt, sizeof(pkt), true, 85, true) == 64U);
+        KC_CHECK((int8_t)pkt[11] == 85);
+
+        kc_m7_scroll_guard_t sg = {true, 450U};
+        KC_CHECK(kc_m7_build_scroll_guard_set_req(pkt, sizeof(pkt), 1U, &sg) == 64U);
+        KC_CHECK(pkt[1] == KC_M7_CMD_SCROLL_GUARD_SET && pkt[3] == 3U);
+        pkt[0] = KEYCHRON_REPORT_ID_INFO_RESP;
+        pkt[1] = KC_M7_CMD_SCROLL_GUARD_GET;
+        kc_m7_scroll_guard_t sg_out;
+        KC_CHECK(kc_m7_parse_scroll_guard_resp(pkt, sizeof(pkt), &sg_out));
+        KC_CHECK(sg_out.enabled && sg_out.window_ms == 450U);
+
+        KC_CHECK(kc_m7_build_ext_set_req(pkt, sizeof(pkt), KC_M7_EXT_WIRELESS_ENHANCE, true) == 64U);
+        pkt[0] = KEYCHRON_REPORT_ID_INFO_RESP;
+        bool wl = false;
+        KC_CHECK(kc_m7_parse_ext_resp(pkt, sizeof(pkt), KC_M7_EXT_WIRELESS_ENHANCE, &wl) && wl);
+
+        KC_CHECK(kc_m7_build_indication_set_req(pkt, sizeof(pkt), false) == 64U);
+        pkt[0] = KEYCHRON_REPORT_ID_INFO_RESP;
+        bool ind = true;
+        KC_CHECK(kc_m7_parse_indication_resp(pkt, sizeof(pkt), &ind) && !ind);
+    }
+
+    /* 4. 10 Game Presets + scroll_enhance/quick_launch config JSON roundtrip */
+    {
+        size_t gcnt = 0U;
+        const kc_m7_game_preset_t *gps = kc_m7_game_presets(&gcnt);
+        KC_CHECK(gps != NULL && gcnt == 10U);
+        for (size_t i = 0U; i < gcnt; ++i) {
+            KC_CHECK(gps[i].name && gps[i].dpi_stages[gps[i].active_dpi_stage] >= 400U);
+        }
+
+        kc_m7_macro_library_t lib, rt;
+        kc_m7_macro_library_init(&lib);
+        lib.scroll_enhance.enabled = true;
+        lib.scroll_enhance.speed_x10 = 25U;
+        lib.scroll_enhance.shift_hscroll = true;
+        lib.scroll_enhance.sw_scroll_guard = true;
+        lib.scroll_enhance.guard_window_ms = 600U;
+        lib.quick_launch_count = 2U;
+        snprintf(lib.quick_launch[0].name, sizeof(lib.quick_launch[0].name), "Launcher");
+        snprintf(lib.quick_launch[0].target, sizeof(lib.quick_launch[0].target), "https://launcher.keychron.com/");
+        lib.quick_launch[0].is_url = true;
+        snprintf(lib.quick_launch[1].name, sizeof(lib.quick_launch[1].name), "Notepad");
+        snprintf(lib.quick_launch[1].target, sizeof(lib.quick_launch[1].target), "C:\\Windows\\notepad.exe");
+        lib.quick_launch[1].is_url = false;
+
+        char *json = (char *)malloc(65536U);
+        KC_CHECK(json != NULL);
+        size_t jlen = 0U;
+        KC_CHECK(kc_m7_library_to_json(&lib, json, 65536U, &jlen));
+        KC_CHECK(kc_m7_library_from_json(json, jlen, &rt));
+        free(json);
+        KC_CHECK(rt.scroll_enhance.enabled && rt.scroll_enhance.speed_x10 == 25U);
+        KC_CHECK(rt.scroll_enhance.shift_hscroll && rt.scroll_enhance.sw_scroll_guard);
+        KC_CHECK(rt.scroll_enhance.guard_window_ms == 600U);
+        KC_CHECK(rt.quick_launch_count == 2U);
+        KC_CHECK(strcmp(rt.quick_launch[0].name, "Launcher") == 0 && rt.quick_launch[0].is_url);
+        KC_CHECK(strcmp(rt.quick_launch[1].name, "Notepad") == 0 && !rt.quick_launch[1].is_url);
+    }
+
+    /* 5. SHA-256 NIST vector, HMAC RFC 4231 vectors, Cross-Screen frames & security */
+    {
+        static const uint8_t k_sha_abc[32] = {
+            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+            0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad
+        };
+        uint8_t digest[32];
+        kc_sha256((const uint8_t *)"abc", 3U, digest);
+        KC_CHECK(kc_ct_memeq(digest, k_sha_abc, 32U));
+
+        static const uint8_t k_rfc4231_1[32] = {
+            0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b, 0xf1, 0x2b,
+            0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7, 0x26, 0xe9, 0x37, 0x6c, 0x2e, 0x32, 0xcf, 0xf7
+        };
+        uint8_t key1[20];
+        memset(key1, 0x0b, sizeof(key1));
+        uint8_t mac[32];
+        kc_hmac_sha256(key1, sizeof(key1), (const uint8_t *)"Hi There", 8U, mac);
+        KC_CHECK(kc_ct_memeq(mac, k_rfc4231_1, 32U));
+
+        static const uint8_t k_rfc4231_2[32] = {
+            0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e, 0x6a, 0x04, 0x24, 0x26, 0x08, 0x95, 0x75, 0xc7,
+            0x5a, 0x00, 0x3f, 0x08, 0x9d, 0x27, 0x39, 0x83, 0x9d, 0xec, 0x58, 0xb9, 0x64, 0xec, 0x38, 0x43
+        };
+        const char *msg2 = "what do ya want for nothing?";
+        kc_hmac_sha256((const uint8_t *)"Jefe", 4U, (const uint8_t *)msg2, strlen(msg2), mac);
+        KC_CHECK(kc_ct_memeq(mac, k_rfc4231_2, 32U));
+
+        uint8_t nonce[32], pkey[32], tag1[32], tag2[32];
+        memset(nonce, 0x5AU, sizeof(nonce));
+        kc_cross_derive_pin_key("482910", nonce, pkey);
+        kc_cross_compute_auth_tag(pkey, nonce, tag1);
+        kc_cross_derive_pin_key("482911", nonce, pkey);
+        kc_cross_compute_auth_tag(pkey, nonce, tag2);
+        KC_CHECK(!kc_ct_memeq(tag1, tag2, 32U));
+
+        uint8_t hdr[KC_CROSS_HEADER_SIZE];
+        KC_CHECK(kc_cross_encode_header(hdr, KC_CROSS_MSG_CLIPBOARD_SYNC, 12345U) == 8U);
+        uint8_t mtype = 0U;
+        uint32_t plen = 0U;
+        KC_CHECK(kc_cross_decode_header(hdr, &mtype, &plen));
+        KC_CHECK(mtype == KC_CROSS_MSG_CLIPBOARD_SYNC && plen == 12345U);
+        hdr[0] = 'X';
+        KC_CHECK(!kc_cross_decode_header(hdr, &mtype, &plen));
+
+        kc_cross_beacon_t bin = {"WORKSTATION", 47471U, "win32", "abcdef012345"}, bout;
+        char bstr[128];
+        size_t blen = kc_cross_format_beacon(&bin, bstr, sizeof(bstr));
+        KC_CHECK(blen > 0U && kc_cross_parse_beacon(bstr, blen, &bout));
+        KC_CHECK(strcmp(bout.host, "WORKSTATION") == 0 && bout.tcp_port == 47471U);
+
+        KC_CHECK(kc_cross_dir_opposite(KC_CROSS_DIR_RIGHT) == KC_CROSS_DIR_LEFT);
+        KC_CHECK(kc_cross_check_edge_hit(KC_CROSS_DIR_RIGHT, 1919, 500, 0, 0, 1920, 1080, false, false));
+        KC_CHECK(!kc_cross_check_edge_hit(KC_CROSS_DIR_RIGHT, 1919, 500, 0, 0, 1920, 1080, false, true));
+        KC_CHECK(kc_cross_check_edge_hit(KC_CROSS_DIR_RIGHT, 1919, 500, 0, 0, 1920, 1080, true, true));
+
+        char clean[128];
+        KC_CHECK(!kc_cross_sanitize_filename("..", clean, sizeof(clean)));
+        KC_CHECK(!kc_cross_sanitize_filename("bad:file.txt", clean, sizeof(clean)));
+        KC_CHECK(!kc_cross_sanitize_filename("a\x01""b.txt", clean, sizeof(clean)));
+        KC_CHECK(!kc_cross_sanitize_filename("CON.txt", clean, sizeof(clean)));
+        KC_CHECK(!kc_cross_sanitize_filename("nul", clean, sizeof(clean)));
+        KC_CHECK(kc_cross_sanitize_filename("../../evil.exe", clean, sizeof(clean)) &&
+                 strcmp(clean, "evil.exe") == 0);
+        KC_CHECK(kc_cross_sanitize_filename("C:\\dir\\file.txt", clean, sizeof(clean)) &&
+                 strcmp(clean, "file.txt") == 0);
+        KC_CHECK(kc_cross_sanitize_filename("report_2026.pdf", clean, sizeof(clean)) &&
+                 strcmp(clean, "report_2026.pdf") == 0);
+
+        kc_cross_config_t cc, cc_rt;
+        kc_cross_config_init(&cc);
+        cc.kb_mouse_enabled = true;
+        cc.direction = (uint8_t)KC_CROSS_DIR_LEFT;
+        cc.hold_ctrl_to_cross = true;
+        cc.trusted_count = 1U;
+        snprintf(cc.trusted[0].name, sizeof(cc.trusted[0].name), "StudioPC");
+        snprintf(cc.trusted[0].addr, sizeof(cc.trusted[0].addr), "192.168.1.44");
+        memset(cc.trusted[0].token_hex, 'a', 64U);
+        cc.trusted[0].token_hex[64] = '\0';
+        char cjson[4096];
+        size_t cjlen = 0U;
+        KC_CHECK(kc_cross_config_to_json(&cc, cjson, sizeof(cjson), &cjlen));
+        KC_CHECK(kc_cross_config_from_json(cjson, cjlen, &cc_rt));
+        KC_CHECK(cc_rt.direction == KC_CROSS_DIR_LEFT && cc_rt.hold_ctrl_to_cross);
+        KC_CHECK(cc_rt.trusted_count == 1U && strcmp(cc_rt.trusted[0].name, "StudioPC") == 0);
+    }
+}
+
+static void test_dpi_slider_mapping(void) {
+    /* Endpoints & visual knots for 50..30000 */
+    KC_CHECK(kc_m7_dpi_to_slider(50U, 50U, 30000U) == 0U);
+    KC_CHECK(kc_m7_slider_to_dpi(0U, 50U, 30000U, 50U) == 50U);
+    KC_CHECK(kc_m7_dpi_to_slider(30000U, 50U, 30000U) == KC_M7_DPI_SLIDER_MAX);
+    KC_CHECK(kc_m7_slider_to_dpi(KC_M7_DPI_SLIDER_MAX, 50U, 30000U, 50U) == 30000U);
+    KC_CHECK(kc_m7_dpi_to_slider(1600U, 50U, 30000U) == 350U);
+    KC_CHECK(kc_m7_dpi_to_slider(4000U, 50U, 30000U) == 650U);
+    KC_CHECK(kc_m7_dpi_to_slider(10000U, 50U, 30000U) == 850U);
+
+    /* Monotonicity across entire slider span */
+    uint16_t prev = kc_m7_slider_to_dpi(0U, 50U, 30000U, 50U);
+    for (uint16_t pos = 1U; pos <= KC_M7_DPI_SLIDER_MAX; ++pos) {
+        uint16_t cur = kc_m7_slider_to_dpi(pos, 50U, 30000U, 50U);
+        KC_CHECK(cur >= prev);
+        KC_CHECK(cur >= 50U && cur <= 30000U);
+        KC_CHECK((cur % 50U) == 0U);
+        prev = cur;
+    }
+
+    /* Exact round-trip for every 50-DPI step in 50..10000 */
+    for (uint16_t d = 50U; d <= 10000U; d = (uint16_t)(d + 50U)) {
+        uint16_t pos = kc_m7_dpi_to_slider(d, 50U, 30000U);
+        uint16_t rt = kc_m7_slider_to_dpi(pos, 50U, 30000U, 50U);
+        KC_CHECK(rt == d);
+    }
+
+    /* Smaller max_dpi branches & edge clamping */
+    KC_CHECK(kc_m7_dpi_to_slider(0U, 50U, 3200U) == 0U);
+    KC_CHECK(kc_m7_dpi_to_slider(65535U, 50U, 3200U) == KC_M7_DPI_SLIDER_MAX);
+    KC_CHECK(kc_m7_slider_to_dpi(500U, 50U, 3200U, 0U) >= 1550U &&
+             kc_m7_slider_to_dpi(500U, 50U, 3200U, 0U) <= 1700U);
+    KC_CHECK(kc_m7_dpi_to_slider(1600U, 50U, 8000U) == 450U);
+    KC_CHECK(kc_m7_dpi_to_slider(4000U, 50U, 8000U) == 750U);
+    KC_CHECK(kc_m7_slider_to_dpi(450U, 50U, 8000U, 50U) == 1600U);
+    KC_CHECK(kc_m7_slider_to_dpi(750U, 50U, 8000U, 50U) == 4000U);
+    KC_CHECK(kc_m7_slider_to_dpi(2000U, 50U, 8000U, 50U) == 8000U);
+
+    /* 29950 DPI (M7 8K FW v1.0.1 practical ceiling) */
+    uint16_t s_29950 = kc_m7_dpi_to_slider(29950U, 50U, 30000U);
+    KC_CHECK(s_29950 <= KC_M7_DPI_SLIDER_MAX);
+    uint16_t rt_29950 = kc_m7_slider_to_dpi(s_29950, 50U, 30000U, 50U);
+    KC_CHECK(rt_29950 >= 29900U && rt_29950 <= 30000U);
+}
+
+static void test_dpi_30k_and_fps20k_contracts(void) {
+    /* DPI sorting & encoding with 29950 (0x74FE) and 30000 (0x7530) plus duplicate stability */
+    kc_m7_dpi_config_t dpi;
+    memset(&dpi, 0, sizeof(dpi));
+    dpi.stage_count = 5U;
+    dpi.active_stage[1] = 4U; /* points to 29950 */
+    dpi.values[0] = 400U;
+    dpi.values[1] = 800U;
+    dpi.values[2] = 1600U;
+    dpi.values[3] = 30000U;
+    dpi.values[4] = 29950U;
+    kc_m7_sort_dpi_stages(&dpi, 1U);
+    KC_CHECK(dpi.values[3] == 29950U && dpi.values[4] == 30000U);
+    KC_CHECK(dpi.active_stage[1] == 3U);
+
+    uint8_t buf[64];
+    KC_CHECK(kc_m7_build_dpi_set_req(buf, sizeof(buf), &dpi, 1U) == 64U);
+    KC_CHECK(buf[0] == 0xB5U && buf[1] == 0x40U && buf[2] == 3U && buf[15] == 5U);
+    KC_CHECK(buf[11] == 0xFEU && buf[12] == 0x74U); /* 29950 LE16 */
+    KC_CHECK(buf[13] == 0x30U && buf[14] == 0x75U); /* 30000 LE16 */
+
+    /* Duplicate values keep active stage valid and preserve sorted order */
+    dpi.values[3] = 30000U;
+    dpi.values[4] = 30000U;
+    dpi.active_stage[1] = 4U;
+    kc_m7_sort_dpi_stages(&dpi, 1U);
+    KC_CHECK(dpi.values[3] == 30000U && dpi.values[4] == 30000U);
+    KC_CHECK(dpi.active_stage[1] < dpi.stage_count);
+
+    /* 20K FPS sensor request encoding: r[8] = buf[9] is 2 (ON) / 1 (OFF) */
+    kc_m7_sensor_config_t sen;
+    memset(&sen, 0, sizeof(sen));
+    sen.lod = KC_M7_LOD_0_7_MM;
+    sen.motion_sync = true;
+    sen.fps20k = true;
+    KC_CHECK(kc_m7_build_sensor_set_req(buf, sizeof(buf), &sen) == 64U);
+    KC_CHECK(buf[0] == 0xB5U && buf[1] == 0x42U && buf[9] == 2U);
+    sen.fps20k = false;
+    KC_CHECK(kc_m7_build_sensor_set_req(buf, sizeof(buf), &sen) == 64U);
+    KC_CHECK(buf[0] == 0xB5U && buf[1] == 0x42U && buf[9] == 1U);
+
+    /* Base config response parsing for fps20k (r[52] == buf[53]) and 29950/30000 DPI */
+    uint8_t resp[64];
+    memset(resp, 0, sizeof(resp));
+    resp[0] = KEYCHRON_REPORT_ID_RESP;
+    resp[1] = KC_M7_CMD_BASE_CONFIG;
+    resp[17] = 5U;    /* r[16] dpi stage_count */
+    resp[50] = 6U;    /* r[49] polling stage_count */
+    resp[51] = 4U;    /* r[50] profile_count */
+    /* Stage 3 (r[11..12] -> buf[12..13]) = 29950; Stage 4 (r[13..14] -> buf[14..15]) = 30000 */
+    resp[12] = 0xFEU; resp[13] = 0x74U;
+    resp[14] = 0x30U; resp[15] = 0x75U;
+    resp[53] = 0x01U; /* r[52] fps20k ON */
+    kc_m7_base_config_t base;
+    KC_CHECK(kc_m7_parse_base_config_resp(resp, sizeof(resp), &base));
+    KC_CHECK(base.sensor.fps20k == true);
+    KC_CHECK(base.dpi.values[3] == 29950U && base.dpi.values[4] == 30000U);
+    resp[53] = 0x00U; /* r[52] fps20k OFF */
+    KC_CHECK(kc_m7_parse_base_config_resp(resp, sizeof(resp), &base));
+    KC_CHECK(base.sensor.fps20k == false);
+}
+
 int main(void) {
     test_build_and_parse_report();
     test_recv_state_and_model_lookup();
@@ -1596,6 +1999,10 @@ int main(void) {
     test_v210_core_regressions();
     test_v220_features();
     test_v230_features();
+    test_led_colors_and_osd_ipc();
+    test_v240_launcher_parity();
+    test_dpi_slider_mapping();
+    test_dpi_30k_and_fps20k_contracts();
     printf("All keychron core tests passed.\n");
     return 0;
 }

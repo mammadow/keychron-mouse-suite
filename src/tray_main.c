@@ -107,6 +107,13 @@ typedef enum kc_upd_ui_state {
     KC_UPD_INSTALLING = 2
 } kc_upd_ui_state_t;
 
+typedef enum kc_osd_announce_kind {
+    KC_OSD_NONE = 0,
+    KC_OSD_PROFILE,
+    KC_OSD_DPI,
+    KC_OSD_POLL
+} kc_osd_announce_kind_t;
+
 typedef struct kc_tray_app {
     HINSTANCE hinst;
     HWND hwnd;
@@ -177,9 +184,15 @@ typedef struct kc_tray_app {
     int pending_dpi_set;
     int pending_dpi_stage_set;
     int pending_rate_set;
-    bool pending_osd_announce;
+    kc_osd_announce_kind_t pending_osd_kind;
+    bool pending_gui_sync;
 
     kc_osd_t osd;
+    kc_m7_scroll_enhance_t scroll_enhance;
+    HHOOK scroll_hook;
+    ULONGLONG last_scroll_ms;
+    int8_t last_scroll_dir;
+    bool scroll_guard_tripped;
     HANDLE monitor_thread;
     HANDLE monitor_rearm_event;
     HANDLE ipc_thread;
@@ -189,7 +202,27 @@ typedef struct kc_osd_msg {
     wchar_t title[96];
     wchar_t subtitle[128];
     COLORREF accent;
+    COLORREF led_colors[KC_OSD_MAX_LEDS];
+    uint8_t led_count;
 } kc_osd_msg_t;
+
+static COLORREF kc_rgb24_to_colorref(uint32_t rgb) {
+    return RGB((rgb >> 16) & 0xFFU, (rgb >> 8) & 0xFFU, rgb & 0xFFU);
+}
+
+static void kc_ascii_to_wide(const char *src, wchar_t *dst, size_t cap) {
+    if (!dst || cap == 0U) {
+        return;
+    }
+    if (!src || src[0] == '\0') {
+        dst[0] = L'\0';
+        return;
+    }
+    if (MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, (int)cap) <= 0) {
+        dst[0] = L'\0';
+    }
+    dst[cap - 1U] = L'\0';
+}
 
 static kc_tray_app_t g_app;
 
@@ -541,10 +574,35 @@ static void kc_build_display_state(kc_tray_app_t *app,
         app->hid_session.telemetry.valid) {
         size_t len = wcslen(out_tip);
         if (len + 16U < 127U) {
-            _snwprintf(out_tip + len, 128U - len, L"\nP%u \x00B7 %u DPI \x00B7 %u Hz",
-                       (unsigned)app->hid_session.telemetry.profile_current + 1U,
-                       (unsigned)app->hid_session.telemetry.dpi_value,
-                       (unsigned)app->hid_session.telemetry.polling_hz);
+            const kc_mouse_telemetry_t *t = &app->hid_session.telemetry;
+            kc_m7_led_info_t dled;
+            kc_m7_dpi_stage_led(t->dpi_stage, &dled);
+            wchar_t dled_w[16] = L"";
+            kc_ascii_to_wide(dled.short_name, dled_w, 16U);
+            if (t->polling_hz > 0U) {
+                kc_m7_led_info_t pled;
+                kc_m7_polling_led_for_hz(t->polling_hz, &pled);
+                wchar_t pled_w[16] = L"";
+                kc_ascii_to_wide(pled.short_name, pled_w, 16U);
+                _snwprintf(out_tip + len, 128U - len, L"\nP%u \x00B7 %u DPI (%ls) \x00B7 %u Hz (%ls)",
+                           (unsigned)t->profile_current + 1U,
+                           (unsigned)t->dpi_value,
+                           dled_w,
+                           (unsigned)t->polling_hz,
+                           pled_w);
+            } else {
+                _snwprintf(out_tip + len, 128U - len, L"\nP%u \x00B7 %u DPI (%ls)",
+                           (unsigned)t->profile_current + 1U,
+                           (unsigned)t->dpi_value,
+                           dled_w);
+            }
+            out_tip[127] = L'\0';
+            if (t->fps20k) {
+                len = wcslen(out_tip);
+                if (len + 8U < 128U) {
+                    wcsncat(out_tip, L" \x00B7 20K", 127U - len);
+                }
+            }
         }
     }
     out_tip[127] = L'\0';
@@ -885,6 +943,75 @@ static void kc_tray_update_fg_hook(kc_tray_app_t *app) {
     }
 }
 
+#define KC_SCROLL_EXTRA_MAGIC ((ULONG_PTR)0x4B435343U)
+
+static LRESULT CALLBACK kc_scroll_ll_proc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HC_ACTION && (wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL)) {
+        const MSLLHOOKSTRUCT *ms = (const MSLLHOOKSTRUCT *)lParam;
+        if (ms && ms->dwExtraInfo != KC_SCROLL_EXTRA_MAGIC && (ms->flags & LLMHF_INJECTED) == 0U) {
+            kc_m7_scroll_enhance_t cfg = g_app.scroll_enhance;
+            int16_t delta = (int16_t)HIWORD(ms->mouseData);
+
+            if (cfg.sw_scroll_guard && wParam == WM_MOUSEWHEEL && delta != 0) {
+                ULONGLONG now = GetTickCount64();
+                int8_t dir = (delta > 0) ? 1 : -1;
+                uint16_t win_ms = (cfg.guard_window_ms >= 50U && cfg.guard_window_ms <= 2000U)
+                    ? cfg.guard_window_ms : 500U;
+                if (g_app.last_scroll_dir != 0 && dir != g_app.last_scroll_dir &&
+                    (now - g_app.last_scroll_ms) <= (ULONGLONG)win_ms && !g_app.scroll_guard_tripped) {
+                    g_app.scroll_guard_tripped = true;
+                    return 1;
+                }
+                g_app.scroll_guard_tripped = false;
+                g_app.last_scroll_dir = dir;
+                g_app.last_scroll_ms = now;
+            }
+
+            if (cfg.enabled && delta != 0) {
+                bool shift_down = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                bool want_hscroll = (wParam == WM_MOUSEHWHEEL) ||
+                                    (cfg.shift_hscroll && shift_down && wParam == WM_MOUSEWHEEL);
+                uint8_t sp = (cfg.speed_x10 >= 10U && cfg.speed_x10 <= 50U) ? cfg.speed_x10 : 10U;
+                if (sp > 10U || (want_hscroll && wParam == WM_MOUSEWHEEL)) {
+                    int32_t scaled = ((int32_t)delta * (int32_t)sp) / 10;
+                    if (want_hscroll && wParam == WM_MOUSEWHEEL) {
+                        scaled = -scaled;
+                    }
+                    INPUT inp;
+                    memset(&inp, 0, sizeof(inp));
+                    inp.type = INPUT_MOUSE;
+                    inp.mi.dwFlags = want_hscroll ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
+                    inp.mi.mouseData = (DWORD)scaled;
+                    inp.mi.dwExtraInfo = KC_SCROLL_EXTRA_MAGIC;
+                    SendInput(1U, &inp, sizeof(INPUT));
+                    return 1;
+                }
+            }
+        }
+    }
+    return CallNextHookEx(g_app.scroll_hook, nCode, wParam, lParam);
+}
+
+static void kc_tray_update_scroll_hook(kc_tray_app_t *app) {
+    if (!app) {
+        return;
+    }
+    bool want = (app->scroll_enhance.enabled || app->scroll_enhance.sw_scroll_guard) &&
+                app->hwnd != NULL &&
+                WaitForSingleObject(app->stop_event, 0) != WAIT_OBJECT_0;
+    if (want && !app->scroll_hook) {
+        app->last_scroll_dir = 0;
+        app->last_scroll_ms = 0U;
+        app->scroll_guard_tripped = false;
+        app->scroll_hook = SetWindowsHookExW(WH_MOUSE_LL, kc_scroll_ll_proc, GetModuleHandleW(NULL), 0U);
+    } else if (!want && app->scroll_hook) {
+        UnhookWindowsHookEx(app->scroll_hook);
+        app->scroll_hook = NULL;
+        app->last_scroll_dir = 0;
+        app->scroll_guard_tripped = false;
+    }
+}
+
 static void kc_tray_reload_m7_config(kc_tray_app_t *app) {
     if (!app) {
         return;
@@ -899,11 +1026,13 @@ static void kc_tray_reload_m7_config(kc_tray_app_t *app) {
         snprintf(app->profile_names[i], KC_M7_PROFILE_NAME_CAP, "%s", lib->profile_names[i]);
     }
     app->assist = lib->assist;
+    app->scroll_enhance = lib->scroll_enhance;
     LeaveCriticalSection(&app->state_lock);
     free(lib);
     app->assist_last_target = -1;
     app->last_fg_exe[0] = '\0';
     kc_tray_update_fg_hook(app);
+    kc_tray_update_scroll_hook(app);
 }
 
 static void kc_tray_save_assist_enabled(kc_tray_app_t *app, bool enabled) {
@@ -929,11 +1058,13 @@ static void kc_tray_save_assist_enabled(kc_tray_app_t *app, bool enabled) {
     }
 }
 
-static void kc_tray_post_osd(kc_tray_app_t *app,
-                               const wchar_t *title,
-                               const wchar_t *subtitle,
-                               COLORREF accent,
-                               bool force) {
+static void kc_tray_post_osd_leds(kc_tray_app_t *app,
+                                    const wchar_t *title,
+                                    const wchar_t *subtitle,
+                                    COLORREF accent,
+                                    const COLORREF *led_cols,
+                                    uint8_t led_count,
+                                    bool force) {
     if (!app || !app->hwnd || !title || title[0] == L'\0') {
         return;
     }
@@ -951,9 +1082,89 @@ static void kc_tray_post_osd(kc_tray_app_t *app,
         msg->subtitle[127U] = L'\0';
     }
     msg->accent = accent;
+    if (led_cols && led_count > 0U) {
+        uint8_t n = (led_count <= KC_OSD_MAX_LEDS) ? led_count : (uint8_t)KC_OSD_MAX_LEDS;
+        msg->led_count = n;
+        for (uint8_t i = 0U; i < n; ++i) {
+            msg->led_colors[i] = led_cols[i];
+        }
+    }
     if (!PostMessageW(app->hwnd, WM_APP_OSD_NOTIFY, 0, (LPARAM)msg)) {
         free(msg);
     }
+}
+
+static void kc_tray_post_osd(kc_tray_app_t *app,
+                               const wchar_t *title,
+                               const wchar_t *subtitle,
+                               COLORREF accent,
+                               bool force) {
+    kc_tray_post_osd_leds(app, title, subtitle, accent, NULL, 0U, force);
+}
+
+static void kc_tray_post_osd_dpi(kc_tray_app_t *app,
+                                   uint8_t dpi_stage,
+                                   uint16_t dpi_val,
+                                   uint8_t prof,
+                                   uint32_t hz,
+                                   bool force) {
+    kc_m7_led_info_t led;
+    kc_m7_dpi_stage_led(dpi_stage, &led);
+    COLORREF leds[KC_OSD_MAX_LEDS] = {0U, 0U, 0U};
+    for (uint8_t i = 0U; i < led.count && i < KC_OSD_MAX_LEDS; ++i) {
+        leds[i] = kc_rgb24_to_colorref(led.rgb[i]);
+    }
+    wchar_t led_w[48] = L"";
+    kc_ascii_to_wide(led.name, led_w, 48U);
+
+    wchar_t title[96];
+    if (dpi_val > 0U) {
+        _snwprintf(title, 96, L"DPI Stage %u \x00B7 %u DPI", (unsigned)dpi_stage + 1U, (unsigned)dpi_val);
+    } else {
+        _snwprintf(title, 96, L"DPI Stage %u", (unsigned)dpi_stage + 1U);
+    }
+    title[95] = L'\0';
+
+    wchar_t sub[128];
+    if (hz > 0U) {
+        _snwprintf(sub, 128, L"LED: %ls \x00B7 P%u \x00B7 %u Hz", led_w, (unsigned)prof + 1U, (unsigned)hz);
+    } else {
+        _snwprintf(sub, 128, L"LED: %ls \x00B7 P%u", led_w, (unsigned)prof + 1U);
+    }
+    sub[127] = L'\0';
+    kc_tray_post_osd_leds(app, title, sub, leds[0], leds, led.count, force);
+}
+
+static void kc_tray_post_osd_poll(kc_tray_app_t *app,
+                                    uint32_t hz,
+                                    uint16_t dpi_val,
+                                    uint8_t prof,
+                                    bool force) {
+    kc_m7_led_info_t led;
+    kc_m7_polling_led_for_hz(hz, &led);
+    COLORREF leds[KC_OSD_MAX_LEDS] = {0U, 0U, 0U};
+    for (uint8_t i = 0U; i < led.count && i < KC_OSD_MAX_LEDS; ++i) {
+        leds[i] = kc_rgb24_to_colorref(led.rgb[i]);
+    }
+    wchar_t led_w[48] = L"";
+    kc_ascii_to_wide(led.name, led_w, 48U);
+
+    wchar_t title[96];
+    if (hz > 0U) {
+        _snwprintf(title, 96, L"Polling Rate \x00B7 %u Hz", (unsigned)hz);
+    } else {
+        _snwprintf(title, 96, L"Polling Rate Changed");
+    }
+    title[95] = L'\0';
+
+    wchar_t sub[128];
+    if (dpi_val > 0U) {
+        _snwprintf(sub, 128, L"LED: %ls \x00B7 %u DPI", led_w, (unsigned)dpi_val);
+    } else {
+        _snwprintf(sub, 128, L"LED: %ls \x00B7 P%u", led_w, (unsigned)prof + 1U);
+    }
+    sub[127] = L'\0';
+    kc_tray_post_osd_leds(app, title, sub, leds[0], leds, led.count, force);
 }
 
 static void kc_tray_post_osd_profile(kc_tray_app_t *app,
@@ -1001,7 +1212,7 @@ static void kc_tray_queue_profile_switch(kc_tray_app_t *app, int target_prof, bo
     app->pending_profile_switch = target_prof;
     app->pending_profile_is_manual = is_manual;
     app->pending_profile_notify_gui = notify_gui;
-    app->pending_osd_announce = true;
+    app->pending_osd_kind = KC_OSD_PROFILE;
     SetEvent(app->wake_event);
     LeaveCriticalSection(&app->state_lock);
 }
@@ -1035,12 +1246,14 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
         int dpi_req = app->pending_dpi_set;
         int dpi_stg_req = app->pending_dpi_stage_set;
         int rate_req = app->pending_rate_set;
-        bool osd_announce = app->pending_osd_announce;
+        kc_osd_announce_kind_t osd_kind = app->pending_osd_kind;
+        bool notify_gui_after = app->pending_gui_sync;
         app->pending_profile_switch = -1;
         app->pending_dpi_set = 0;
         app->pending_dpi_stage_set = -1;
         app->pending_rate_set = 0;
-        app->pending_osd_announce = false;
+        app->pending_osd_kind = KC_OSD_NONE;
+        app->pending_gui_sync = false;
         uint16_t p_vid = app->target_vid;
         uint16_t p_pid = app->target_pid;
         int p_iface = app->target_interface;
@@ -1069,7 +1282,7 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
                     }
                 }
             } else {
-                osd_announce = false;
+                osd_kind = KC_OSD_NONE;
                 if (!prof_manual) {
                     PostMessageW(app->hwnd, WM_APP_ASSIST_FAIL, 0, 0);
                 }
@@ -1082,6 +1295,8 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
             if (fst) {
                 if (kc_m7_hid_read_all(&m7_hid, fst) == KC_HID_OK) {
                     bool changed = false;
+                    bool dpi_changed = false;
+                    bool rate_changed = false;
                     wchar_t herr[192] = L"";
                     if (dpi_stg_req >= 0 && (uint8_t)dpi_stg_req < fst->snap.base.dpi.stage_count) {
                         for (size_t w = 0U; w < 3U; ++w) {
@@ -1092,6 +1307,7 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
                                               fst->features.dpi_separate_support,
                                               fst->dev_info.version, herr) == KC_HID_OK) {
                             changed = true;
+                            dpi_changed = true;
                         }
                     }
                     if (dpi_req >= 50 && dpi_req <= 30000) {
@@ -1104,6 +1320,7 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
                                               fst->features.dpi_separate_support,
                                               fst->dev_info.version, herr) == KC_HID_OK) {
                             changed = true;
+                            dpi_changed = true;
                         }
                     }
                     if (rate_req > 0) {
@@ -1138,15 +1355,17 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
                             }
                             if (kc_m7_hid_set_polling(&m7_hid, pc, sep, herr) == KC_HID_OK) {
                                 changed = true;
+                                rate_changed = true;
                             }
                         }
                     }
                     if (changed) {
-                        osd_announce = true;
-                        HWND gui = FindWindowW(KC_GUI_WND_CLASS, NULL);
-                        if (gui) {
-                            PostMessageW(gui, WM_APP_TRAY_SYNC, 0, 0);
+                        if (rate_changed && !dpi_changed) {
+                            osd_kind = KC_OSD_POLL;
+                        } else if (dpi_changed) {
+                            osd_kind = KC_OSD_DPI;
                         }
+                        notify_gui_after = true;
                     }
                 }
                 free(fst);
@@ -1201,10 +1420,11 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
         app->pending_refresh = false;
         bool epoch_match = (app->session_epoch == start_epoch);
         uint8_t osd_prof = 0U;
+        uint8_t osd_dpi_stage = 0U;
         char osd_pname[KC_M7_PROFILE_NAME_CAP] = "";
         uint16_t osd_dpi = 0U;
         uint32_t osd_hz = 0U;
-        bool do_osd = false;
+        kc_osd_announce_kind_t do_osd_kind = KC_OSD_NONE;
         kc_batt_sample_t hist_sample;
         memset(&hist_sample, 0, sizeof(hist_sample));
         bool do_hist = false;
@@ -1234,13 +1454,15 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
                 hist_sample.link = (uint8_t)local_session.active_link;
                 do_hist = (now_s > 0ULL);
 
-                if (osd_announce && local_session.telemetry.valid) {
+                if (osd_kind != KC_OSD_NONE && local_session.telemetry.valid) {
                     osd_prof = (local_session.telemetry.profile_current < KC_M7_MAX_PROFILES)
                         ? local_session.telemetry.profile_current : 0U;
+                    osd_dpi_stage = (local_session.telemetry.dpi_stage < KC_M7_MAX_DPI_STAGES)
+                        ? local_session.telemetry.dpi_stage : 0U;
                     snprintf(osd_pname, sizeof(osd_pname), "%s", app->profile_names[osd_prof]);
                     osd_dpi = local_session.telemetry.dpi_value;
                     osd_hz = local_session.telemetry.polling_hz;
-                    do_osd = true;
+                    do_osd_kind = osd_kind;
                 }
             } else {
                 kc_poll_state_record_failure(&app->poll_state);
@@ -1257,8 +1479,18 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
         if (do_hist) {
             (void)kc_batt_history_record_win(&hist_sample);
         }
-        if (do_osd) {
+        if (do_osd_kind == KC_OSD_DPI) {
+            kc_tray_post_osd_dpi(app, osd_dpi_stage, osd_dpi, osd_prof, osd_hz, false);
+        } else if (do_osd_kind == KC_OSD_POLL) {
+            kc_tray_post_osd_poll(app, osd_hz, osd_dpi, osd_prof, false);
+        } else if (do_osd_kind == KC_OSD_PROFILE) {
             kc_tray_post_osd_profile(app, osd_prof, osd_pname, osd_dpi, osd_hz, pct, true, NULL, false);
+        }
+        if (notify_gui_after && st == KC_HID_OK) {
+            HWND gui = FindWindowW(KC_GUI_WND_CLASS, NULL);
+            if (gui) {
+                PostMessageW(gui, WM_APP_TRAY_SYNC, 0, 0);
+            }
         }
 
         if (epoch_match) {
@@ -1288,6 +1520,10 @@ static DWORD WINAPI kc_monitor_proc(LPVOID param) {
     wchar_t open_path[KC_HID_PATH_CAP] = L"";
     uint16_t in_len = KEYCHRON_REPORT_SIZE;
     kc_mouse_proto_t active_proto = KC_PROTO_8K;
+    bool has_last_trig = false;
+    uint8_t last_trig_dpi = 0U;
+    uint8_t last_trig_poll = 0U;
+    uint8_t last_trig_prof = 0U;
     ULONGLONG last_trig_ms = 0ULL;
 
     while (WaitForSingleObject(app->stop_event, 0) != WAIT_OBJECT_0) {
@@ -1388,26 +1624,39 @@ static DWORD WINAPI kc_monitor_proc(LPVOID param) {
         kc_monitor_event_t ev;
         if (rd > 0U && kc_parse_monitor_packet(rx, (size_t)rd, active_proto, &ev)) {
             ULONGLONG now_ms = GetTickCount64();
-            if (now_ms - last_trig_ms >= 250ULL) {
-                bool delta = false;
-                EnterCriticalSection(&app->state_lock);
-                if (app->hid_session.telemetry.valid) {
-                    const kc_mouse_telemetry_t *t = &app->hid_session.telemetry;
-                    if ((ev.has_base && (ev.dpi_stage != t->dpi_stage || ev.poll_stage != t->poll_stage)) ||
-                        (ev.has_profile && ev.profile_current != t->profile_current)) {
-                        delta = true;
+            EnterCriticalSection(&app->state_lock);
+            if (app->hid_session.telemetry.valid) {
+                const kc_mouse_telemetry_t *t = &app->hid_session.telemetry;
+                bool prof_chg = ev.has_profile && (ev.profile_current != t->profile_current);
+                bool dpi_chg = ev.has_base && (ev.dpi_stage != t->dpi_stage);
+                bool poll_chg = ev.has_base && (ev.poll_stage != t->poll_stage);
+                kc_osd_announce_kind_t kind = prof_chg ? KC_OSD_PROFILE
+                    : (dpi_chg ? KC_OSD_DPI : (poll_chg ? KC_OSD_POLL : KC_OSD_NONE));
+                if (kind != KC_OSD_NONE) {
+                    uint8_t eff_dpi = ev.has_base ? ev.dpi_stage : t->dpi_stage;
+                    uint8_t eff_poll = ev.has_base ? ev.poll_stage : t->poll_stage;
+                    uint8_t eff_prof = ev.has_profile ? ev.profile_current : t->profile_current;
+                    bool dup = has_last_trig &&
+                               eff_dpi == last_trig_dpi &&
+                               eff_poll == last_trig_poll &&
+                               eff_prof == last_trig_prof &&
+                               (now_ms - last_trig_ms < 400ULL);
+                    if (!dup) {
+                        has_last_trig = true;
+                        last_trig_dpi = eff_dpi;
+                        last_trig_poll = eff_poll;
+                        last_trig_prof = eff_prof;
+                        last_trig_ms = now_ms;
+                        app->pending_osd_kind = kind;
+                        app->pending_gui_sync = true;
+                        app->pending_refresh = true;
+                        if (!app->refresh_in_flight) {
+                            SetEvent(app->wake_event);
+                        }
                     }
                 }
-                if (delta) {
-                    last_trig_ms = now_ms;
-                    app->pending_osd_announce = true;
-                    app->pending_refresh = true;
-                    if (!app->refresh_in_flight) {
-                        SetEvent(app->wake_event);
-                    }
-                }
-                LeaveCriticalSection(&app->state_lock);
             }
+            LeaveCriticalSection(&app->state_lock);
         }
     }
 
@@ -1460,8 +1709,8 @@ static void kc_ipc_handle_line(kc_tray_app_t *app, const char *req_line, char *r
 
     switch (cmd.kind) {
         case KC_IPC_STATUS: {
-            bool online = false, chg = false, assist_en = false, osd_en = false, telem_v = false;
-            uint8_t pct = 0U, prof = 0U;
+            bool online = false, chg = false, assist_en = false, osd_en = false, telem_v = false, fps20k = false;
+            uint8_t pct = 0U, prof = 0U, dpi_stg = 0U;
             uint16_t dpi = 0U;
             uint32_t hz = 0U;
             kc_hid_link_t link = KC_LINK_UNKNOWN;
@@ -1477,16 +1726,32 @@ static void kc_ipc_handle_line(kc_tray_app_t *app, const char *req_line, char *r
             if (app->hid_session.telemetry.valid) {
                 telem_v = true;
                 prof = app->hid_session.telemetry.profile_current;
+                dpi_stg = app->hid_session.telemetry.dpi_stage;
                 dpi = app->hid_session.telemetry.dpi_value;
                 hz = app->hid_session.telemetry.polling_hz;
+                fps20k = app->hid_session.telemetry.fps20k;
             }
             LeaveCriticalSection(&app->state_lock);
+            const char *dpi_led_s = "";
+            const char *rate_led_s = "";
+            if (telem_v) {
+                kc_m7_led_info_t dled;
+                kc_m7_dpi_stage_led(dpi_stg, &dled);
+                dpi_led_s = dled.name ? dled.name : "";
+                if (hz > 0U) {
+                    kc_m7_led_info_t pled;
+                    kc_m7_polling_led_for_hz(hz, &pled);
+                    rate_led_s = pled.name ? pled.name : "";
+                }
+            }
             snprintf(resp, resp_cap,
                      "{\"ok\":true,\"online\":%s,\"battery\":%u,\"charging\":%s,\"link\":\"%s\","
-                     "\"protocol\":\"%s\",\"profile\":%u,\"dpi\":%u,\"rate\":%u,\"assist\":%s,\"osd\":%s}\n",
+                     "\"protocol\":\"%s\",\"profile\":%u,\"dpi\":%u,\"dpi_led\":\"%s\","
+                     "\"rate\":%u,\"rate_led\":\"%s\",\"fps20k\":%s,\"assist\":%s,\"osd\":%s}\n",
                      online ? "true" : "false", (unsigned)pct, chg ? "true" : "false",
                      kc_hid_link_label_a(link), kc_proto_name(proto),
-                     telem_v ? (unsigned)prof + 1U : 0U, (unsigned)dpi, (unsigned)hz,
+                     telem_v ? (unsigned)prof + 1U : 0U, (unsigned)dpi, dpi_led_s,
+                     (unsigned)hz, rate_led_s, fps20k ? "true" : "false",
                      assist_en ? "true" : "false", osd_en ? "true" : "false");
             break;
         }
@@ -1533,7 +1798,13 @@ static void kc_ipc_handle_line(kc_tray_app_t *app, const char *req_line, char *r
                 MultiByteToWideChar(CP_UTF8, 0, cmd.text2, -1, s_w, 128);
                 s_w[127] = L'\0';
             }
-            kc_tray_post_osd(app, t_w, s_w, RGB(255, 106, 43), true);
+            COLORREF leds[KC_OSD_MAX_LEDS] = {0U, 0U, 0U};
+            uint8_t nleds = (cmd.led_count <= KC_OSD_MAX_LEDS) ? cmd.led_count : (uint8_t)KC_OSD_MAX_LEDS;
+            for (uint8_t i = 0U; i < nleds; ++i) {
+                leds[i] = kc_rgb24_to_colorref(cmd.led_rgb[i]);
+            }
+            COLORREF acc = (nleds > 0U) ? leds[0] : RGB(255, 106, 43);
+            kc_tray_post_osd_leds(app, t_w, s_w, acc, leds, nleds, true);
             snprintf(resp, resp_cap, "{\"ok\":true}\n");
             break;
         }
@@ -2103,11 +2374,32 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
             _snwprintf(pn_w, KC_M7_PROFILE_NAME_CAP, L"Profile %u", (unsigned)cur_p + 1U);
         }
         pn_w[KC_M7_PROFILE_NAME_CAP - 1U] = L'\0';
-        wchar_t raw_telem[112];
-        _snwprintf(raw_telem, 112, L"P%u (%ls)  \x00B7  %u DPI  \x00B7  %u Hz",
-                   (unsigned)cur_p + 1U, pn_w,
-                   (unsigned)telem_snap.dpi_value, (unsigned)telem_snap.polling_hz);
-        raw_telem[111] = L'\0';
+        kc_m7_led_info_t dled;
+        kc_m7_dpi_stage_led(telem_snap.dpi_stage, &dled);
+        wchar_t dled_w[16] = L"";
+        kc_ascii_to_wide(dled.short_name, dled_w, 16U);
+        wchar_t raw_telem[120];
+        if (telem_snap.polling_hz > 0U) {
+            kc_m7_led_info_t pled;
+            kc_m7_polling_led_for_hz(telem_snap.polling_hz, &pled);
+            wchar_t pled_w[16] = L"";
+            kc_ascii_to_wide(pled.short_name, pled_w, 16U);
+            _snwprintf(raw_telem, 120, L"P%u (%ls)  \x00B7  %u DPI (%ls)  \x00B7  %u Hz (%ls)",
+                       (unsigned)cur_p + 1U, pn_w,
+                       (unsigned)telem_snap.dpi_value, dled_w,
+                       (unsigned)telem_snap.polling_hz, pled_w);
+        } else {
+            _snwprintf(raw_telem, 120, L"P%u (%ls)  \x00B7  %u DPI (%ls)",
+                       (unsigned)cur_p + 1U, pn_w,
+                       (unsigned)telem_snap.dpi_value, dled_w);
+        }
+        raw_telem[119] = L'\0';
+        if (telem_snap.fps20k) {
+            size_t rtlen = wcslen(raw_telem);
+            if (rtlen + 10U < 120U) {
+                wcsncat(raw_telem, L"  \x00B7  20K", 119U - rtlen);
+            }
+        }
         kc_escape_menu_amp(raw_telem, telem_line, 128U);
         _snwprintf(prof_menu_title, 64,
                    assist_en ? L"Profile (P%u \x00B7 Auto)" : L"Profile (P%u)",
@@ -2541,7 +2833,8 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_APP_OSD_NOTIFY: {
             kc_osd_msg_t *osd_msg = (kc_osd_msg_t *)lparam;
             if (osd_msg) {
-                kc_osd_show(&app->osd, osd_msg->title, osd_msg->subtitle, osd_msg->accent);
+                kc_osd_show_leds(&app->osd, osd_msg->title, osd_msg->subtitle,
+                                 osd_msg->accent, osd_msg->led_colors, osd_msg->led_count);
                 free(osd_msg);
             }
             return 0;
@@ -2857,6 +3150,10 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (app->fg_hook) {
                 UnhookWinEvent(app->fg_hook);
                 app->fg_hook = NULL;
+            }
+            if (app->scroll_hook) {
+                UnhookWindowsHookEx(app->scroll_hook);
+                app->scroll_hook = NULL;
             }
             kc_set_raw_mouse_watch(app, false);
             EnterCriticalSection(&app->state_lock);

@@ -653,16 +653,6 @@ bool kc_gui_keys_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     FillRect(mem, &lrc, bg_outer);
     DeleteObject(bg_outer);
 
-    HBRUSH bg_panel = CreateSolidBrush(th->bg_readonly);
-    HPEN p_panel = CreatePen(PS_SOLID, 1, th->border_card);
-    HGDIOBJ ob = SelectObject(mem, bg_panel);
-    HGDIOBJ op = SelectObject(mem, p_panel);
-    RoundRect(mem, 0, 0, w, h, kc_scale(app, 8), kc_scale(app, 8));
-    SelectObject(mem, ob);
-    SelectObject(mem, op);
-    DeleteObject(bg_panel);
-    DeleteObject(p_panel);
-
     /* Sculpted Keychron M7 8K silhouette centered vertically */
     int cx = w / 2 + kc_scale(app, 2);
     int top_y = kc_scale(app, 18);
@@ -690,94 +680,29 @@ bool kc_gui_keys_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
 
     COLORREF shell_fill = th->dark ? RGB(33, 41, 54) : RGB(229, 234, 242);
     COLORREF shell_bd = th->dark ? RGB(74, 88, 110) : RGB(148, 162, 180);
-    HBRUSH msh = CreateSolidBrush(shell_fill);
-    HPEN mpen = CreatePen(PS_SOLID, 2, shell_bd);
-    ob = SelectObject(mem, msh);
-    op = SelectObject(mem, mpen);
-    Polygon(mem, shell_pts, 14);
-    SelectObject(mem, ob);
-    SelectObject(mem, op);
-    DeleteObject(msh);
-    DeleteObject(mpen);
-
-    /* Subtle highlights for physical Left / Right click paddles (clipped to mouse shell) */
     COLORREF seam_col = th->dark ? RGB(54, 66, 86) : RGB(180, 192, 208);
-    if (app->selected_btn_slot == 0 || app->selected_btn_slot == 1) {
-        HRGN shell_rgn = CreatePolygonRgn(shell_pts, 14, WINDING);
-        if (shell_rgn) {
-            SelectClipRgn(mem, shell_rgn);
-            RECT p_hl = (app->selected_btn_slot == 0)
-                ? (RECT){cx - hw, top_y, cx - kc_scale(app, 7), top_y + (sh * 38) / 100}
-                : (RECT){cx + kc_scale(app, 7), top_y, cx + hw, top_y + (sh * 38) / 100};
-            HBRUSH hb = CreateSolidBrush(th->accent_soft);
-            FillRect(mem, &p_hl, hb);
-            DeleteObject(hb);
-            SelectClipRgn(mem, NULL);
-            DeleteObject(shell_rgn);
-            /* Re-stroke shell outline cleanly over paddle edge */
-            HPEN obp = CreatePen(PS_SOLID, 2, shell_bd);
-            HGDIOBJ nbr = SelectObject(mem, GetStockObject(NULL_BRUSH));
-            op = SelectObject(mem, obp);
-            Polygon(mem, shell_pts, 14);
-            SelectObject(mem, op);
-            SelectObject(mem, nbr);
-            DeleteObject(obp);
-        }
-    }
 
-    /* Split button curve seam + center ridge */
-    HPEN spen = CreatePen(PS_SOLID, 1, seam_col);
-    op = SelectObject(mem, spen);
-    MoveToEx(mem, cx - (hw * 82) / 100, top_y + (sh * 38) / 100, NULL);
-    LineTo(mem, cx - kc_scale(app, 9), top_y + (sh * 38) / 100);
-    MoveToEx(mem, cx + kc_scale(app, 9), top_y + (sh * 38) / 100, NULL);
-    LineTo(mem, cx + (hw * 84) / 100, top_y + (sh * 38) / 100);
-    MoveToEx(mem, cx, top_y + (sh * 2) / 100, NULL);
-    LineTo(mem, cx, top_y + (sh * 12) / 100);
-    MoveToEx(mem, cx, top_y + (sh * 35) / 100, NULL);
-    LineTo(mem, cx, top_y + (sh * 43) / 100);
-    SelectObject(mem, op);
-    DeleteObject(spen);
-
-    /* Scroll Wheel Assembly */
     int sw_w = kc_scale(app, 12);
     int sw_t = top_y + (sh * 12) / 100;
     int sw_b = top_y + (sh * 35) / 100;
     bool wheel_sel = (app->selected_btn_slot == 2 || app->selected_btn_slot == 6 || app->selected_btn_slot == 7);
-    HBRUSH wbr = CreateSolidBrush(wheel_sel ? th->accent : (th->dark ? RGB(52, 63, 82) : RGB(150, 164, 182)));
-    HPEN wpen = CreatePen(PS_SOLID, 1, wheel_sel ? th->accent_hover : shell_bd);
-    ob = SelectObject(mem, wbr);
-    op = SelectObject(mem, wpen);
-    RoundRect(mem, cx - sw_w / 2, sw_t, cx + sw_w / 2, sw_b, kc_scale(app, 6), kc_scale(app, 6));
-    SelectObject(mem, ob);
-    SelectObject(mem, op);
-    DeleteObject(wbr);
-    DeleteObject(wpen);
 
-    /* Side thumb wing button & Forward / Backward pads */
     RECT side_pads[3] = {
-        {cx - hw - kc_scale(app, 4), top_y + (sh * 41) / 100, cx - hw + kc_scale(app, 4), top_y + (sh * 51) / 100}, /* Thumb (slot 5) */
-        {cx - hw + kc_scale(app, 2), top_y + (sh * 35) / 100, cx - hw + kc_scale(app, 9), top_y + (sh * 49) / 100}, /* Forward (slot 3) */
-        {cx - hw + kc_scale(app, 2), top_y + (sh * 52) / 100, cx - hw + kc_scale(app, 9), top_y + (sh * 66) / 100}  /* Backward (slot 4) */
+        {cx - hw - kc_scale(app, 4), top_y + (sh * 41) / 100, cx - hw + kc_scale(app, 4), top_y + (sh * 51) / 100},
+        {cx - hw + kc_scale(app, 2), top_y + (sh * 35) / 100, cx - hw + kc_scale(app, 9), top_y + (sh * 49) / 100},
+        {cx - hw + kc_scale(app, 2), top_y + (sh * 52) / 100, cx - hw + kc_scale(app, 9), top_y + (sh * 66) / 100}
     };
     int pad_slots[3] = {5, 3, 4};
-    for (int k = 0; k < 3; ++k) {
-        bool psel = (app->selected_btn_slot == pad_slots[k]);
-        HBRUSH pbr = CreateSolidBrush(psel ? th->accent : (th->dark ? RGB(68, 82, 104) : RGB(140, 155, 174)));
-        FillRect(mem, &side_pads[k], pbr);
-        DeleteObject(pbr);
-    }
 
-    /* Callout anchors on M7 8K body */
     POINT anchors[KC_M7_BUTTON_COUNT] = {
-        {cx - (hw * 42) / 100, top_y + (sh * 22) / 100}, /* 0: Left */
-        {cx + (hw * 42) / 100, top_y + (sh * 22) / 100}, /* 1: Right */
-        {cx,                   (sw_t + sw_b) / 2},       /* 2: Middle */
-        {cx - hw + kc_scale(app, 5), top_y + (sh * 42) / 100}, /* 3: Forward */
-        {cx - hw + kc_scale(app, 5), top_y + (sh * 59) / 100}, /* 4: Backward */
-        {cx - hw,              top_y + (sh * 46) / 100}, /* 5: Thumb */
-        {cx,                   sw_t + kc_scale(app, 4)}, /* 6: Scroll Up */
-        {cx,                   sw_b - kc_scale(app, 4)}  /* 7: Scroll Down */
+        {cx - (hw * 42) / 100, top_y + (sh * 22) / 100},
+        {cx + (hw * 42) / 100, top_y + (sh * 22) / 100},
+        {cx,                   (sw_t + sw_b) / 2},
+        {cx - hw + kc_scale(app, 5), top_y + (sh * 42) / 100},
+        {cx - hw + kc_scale(app, 5), top_y + (sh * 59) / 100},
+        {cx - hw,              top_y + (sh * 46) / 100},
+        {cx,                   sw_t + kc_scale(app, 4)},
+        {cx,                   sw_b - kc_scale(app, 4)}
     };
 
     size_t bcnt = 0U;
@@ -785,33 +710,146 @@ bool kc_gui_keys_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     RECT rects[KC_M7_BUTTON_COUNT];
     kc_m7_callout_rects(app, &lrc, rects);
 
-    /* Leader lines + dots from callout pills to anchors */
+    /* Render smooth 2x anti-aliased panel, mouse shell, wheel, pads, and leaders */
+    kc_aa2x_t aa;
+    if (kc_theme_aa2x_begin(&aa, dis->hDC, w, h, th->bg_card)) {
+        int s = 2;
+        HBRUSH bg_panel = CreateSolidBrush(th->bg_readonly);
+        HPEN p_panel = CreatePen(PS_SOLID, 2, th->border_card);
+        HGDIOBJ ob = SelectObject(aa.dc, bg_panel);
+        HGDIOBJ op = SelectObject(aa.dc, p_panel);
+        RoundRect(aa.dc, 1, 1, w * s - 1, h * s - 1, kc_scale(app, 8) * s, kc_scale(app, 8) * s);
+        SelectObject(aa.dc, ob);
+        SelectObject(aa.dc, op);
+        DeleteObject(bg_panel);
+        DeleteObject(p_panel);
+
+        POINT sh2[14];
+        for (int k = 0; k < 14; ++k) {
+            sh2[k].x = shell_pts[k].x * s;
+            sh2[k].y = shell_pts[k].y * s;
+        }
+        /* Soft drop shadow under mouse body */
+        POINT sh_off[14];
+        for (int k = 0; k < 14; ++k) {
+            sh_off[k].x = sh2[k].x;
+            sh_off[k].y = sh2[k].y + kc_scale(app, 6);
+        }
+        COLORREF sh_col = kc_theme_blend(RGB(0, 0, 0), th->bg_readonly, th->dark ? 40 : 12);
+        HBRUSH sbr = CreateSolidBrush(sh_col);
+        HPEN sp_sh = CreatePen(PS_NULL, 0, sh_col);
+        ob = SelectObject(aa.dc, sbr);
+        op = SelectObject(aa.dc, sp_sh);
+        Polygon(aa.dc, sh_off, 14);
+        SelectObject(aa.dc, ob);
+        SelectObject(aa.dc, op);
+        DeleteObject(sbr);
+        DeleteObject(sp_sh);
+
+        HBRUSH msh = CreateSolidBrush(shell_fill);
+        HPEN mpen = CreatePen(PS_SOLID | PS_JOIN_ROUND, 4, shell_bd);
+        ob = SelectObject(aa.dc, msh);
+        op = SelectObject(aa.dc, mpen);
+        Polygon(aa.dc, sh2, 14);
+        SelectObject(aa.dc, ob);
+        SelectObject(aa.dc, op);
+        DeleteObject(msh);
+        DeleteObject(mpen);
+
+        if (app->selected_btn_slot == 0 || app->selected_btn_slot == 1) {
+            HRGN shell_rgn = CreatePolygonRgn(sh2, 14, WINDING);
+            if (shell_rgn) {
+                SelectClipRgn(aa.dc, shell_rgn);
+                RECT p_hl = (app->selected_btn_slot == 0)
+                    ? (RECT){(cx - hw) * s, top_y * s, (cx - kc_scale(app, 7)) * s, (top_y + (sh * 38) / 100) * s}
+                    : (RECT){(cx + kc_scale(app, 7)) * s, top_y * s, (cx + hw) * s, (top_y + (sh * 38) / 100) * s};
+                HBRUSH hb = CreateSolidBrush(th->accent_soft);
+                FillRect(aa.dc, &p_hl, hb);
+                DeleteObject(hb);
+                SelectClipRgn(aa.dc, NULL);
+                DeleteObject(shell_rgn);
+                HPEN obp = CreatePen(PS_SOLID | PS_JOIN_ROUND, 4, shell_bd);
+                HGDIOBJ nbr = SelectObject(aa.dc, GetStockObject(NULL_BRUSH));
+                op = SelectObject(aa.dc, obp);
+                Polygon(aa.dc, sh2, 14);
+                SelectObject(aa.dc, op);
+                SelectObject(aa.dc, nbr);
+                DeleteObject(obp);
+            }
+        }
+
+        HPEN spen = CreatePen(PS_SOLID, 2, seam_col);
+        op = SelectObject(aa.dc, spen);
+        MoveToEx(aa.dc, (cx - (hw * 82) / 100) * s, (top_y + (sh * 38) / 100) * s, NULL);
+        LineTo(aa.dc, (cx - kc_scale(app, 9)) * s, (top_y + (sh * 38) / 100) * s);
+        MoveToEx(aa.dc, (cx + kc_scale(app, 9)) * s, (top_y + (sh * 38) / 100) * s, NULL);
+        LineTo(aa.dc, (cx + (hw * 84) / 100) * s, (top_y + (sh * 38) / 100) * s);
+        MoveToEx(aa.dc, cx * s, (top_y + (sh * 2) / 100) * s, NULL);
+        LineTo(aa.dc, cx * s, (top_y + (sh * 12) / 100) * s);
+        MoveToEx(aa.dc, cx * s, (top_y + (sh * 35) / 100) * s, NULL);
+        LineTo(aa.dc, cx * s, (top_y + (sh * 43) / 100) * s);
+        SelectObject(aa.dc, op);
+        DeleteObject(spen);
+
+        HBRUSH wbr = CreateSolidBrush(wheel_sel ? th->accent : (th->dark ? RGB(52, 63, 82) : RGB(150, 164, 182)));
+        HPEN wpen = CreatePen(PS_SOLID, 2, wheel_sel ? th->accent_hover : shell_bd);
+        ob = SelectObject(aa.dc, wbr);
+        op = SelectObject(aa.dc, wpen);
+        RoundRect(aa.dc, (cx - sw_w / 2) * s, sw_t * s, (cx + sw_w / 2) * s, sw_b * s,
+                  kc_scale(app, 6) * s, kc_scale(app, 6) * s);
+        SelectObject(aa.dc, ob);
+        SelectObject(aa.dc, op);
+        DeleteObject(wbr);
+        DeleteObject(wpen);
+
+        for (int k = 0; k < 3; ++k) {
+            bool psel = (app->selected_btn_slot == pad_slots[k]);
+            HBRUSH pbr = CreateSolidBrush(psel ? th->accent : (th->dark ? RGB(68, 82, 104) : RGB(140, 155, 174)));
+            HPEN ppen = CreatePen(PS_SOLID, 1, psel ? th->accent_hover : shell_bd);
+            ob = SelectObject(aa.dc, pbr);
+            op = SelectObject(aa.dc, ppen);
+            RoundRect(aa.dc, side_pads[k].left * s, side_pads[k].top * s,
+                      side_pads[k].right * s, side_pads[k].bottom * s, 4, 4);
+            SelectObject(aa.dc, ob);
+            SelectObject(aa.dc, op);
+            DeleteObject(pbr);
+            DeleteObject(ppen);
+        }
+
+        for (size_t i = 0U; i < bcnt; ++i) {
+            bool is_sel = (app->selected_btn_slot == (int)i);
+            bool is_hov = (app->hover_btn_slot == (int)i);
+            bool on_left = (rects[i].right < cx);
+            int px = (on_left ? rects[i].right : rects[i].left) * s;
+            int py = ((rects[i].top + rects[i].bottom) / 2) * s;
+            int ax = anchors[i].x * s;
+            int ay = anchors[i].y * s;
+            COLORREF lcol = is_sel ? th->accent : (is_hov ? th->text_secondary : th->border_ctrl);
+
+            HPEN lpen = CreatePen(PS_SOLID | PS_ENDCAP_ROUND, is_sel ? 4 : 2, lcol);
+            op = SelectObject(aa.dc, lpen);
+            MoveToEx(aa.dc, px, py, NULL);
+            LineTo(aa.dc, ax, ay);
+            SelectObject(aa.dc, op);
+            DeleteObject(lpen);
+
+            int dr = kc_scale(app, 3) * s + (is_sel ? 2 : 0);
+            HBRUSH dbr = CreateSolidBrush(is_sel ? th->accent : th->text_secondary);
+            HPEN dpen = CreatePen(PS_SOLID, 2, shell_fill);
+            ob = SelectObject(aa.dc, dbr);
+            op = SelectObject(aa.dc, dpen);
+            Ellipse(aa.dc, ax - dr, ay - dr, ax + dr, ay + dr);
+            SelectObject(aa.dc, ob);
+            SelectObject(aa.dc, op);
+            DeleteObject(dbr);
+            DeleteObject(dpen);
+        }
+        kc_theme_aa2x_end(&aa, mem, 0, 0);
+    }
+
     for (size_t i = 0U; i < bcnt; ++i) {
         bool is_sel = (app->selected_btn_slot == (int)i);
         bool is_hov = (app->hover_btn_slot == (int)i);
-        bool on_left = (rects[i].right < cx);
-        int px = on_left ? rects[i].right : rects[i].left;
-        int py = (rects[i].top + rects[i].bottom) / 2;
-        COLORREF lcol = is_sel ? th->accent : (is_hov ? th->text_secondary : th->border_ctrl);
-
-        HPEN lpen = CreatePen(PS_SOLID, is_sel ? 2 : 1, lcol);
-        op = SelectObject(mem, lpen);
-        MoveToEx(mem, px, py, NULL);
-        LineTo(mem, anchors[i].x, anchors[i].y);
-        SelectObject(mem, op);
-        DeleteObject(lpen);
-
-        int dr = kc_scale(app, 3);
-        HBRUSH dbr = CreateSolidBrush(is_sel ? th->accent : th->text_secondary);
-        HPEN dpen = CreatePen(PS_SOLID, 1, is_sel ? th->accent : th->text_secondary);
-        ob = SelectObject(mem, dbr);
-        op = SelectObject(mem, dpen);
-        Ellipse(mem, anchors[i].x - dr, anchors[i].y - dr, anchors[i].x + dr, anchors[i].y + dr);
-        SelectObject(mem, ob);
-        SelectObject(mem, op);
-        DeleteObject(dbr);
-        DeleteObject(dpen);
-
         kc_draw_callout(app, mem, &rects[i], btns[i].label,
                         is_sel, is_hov, app->dev.snap.keys[i].fun_type == KC_M7_FUN_MACRO);
     }

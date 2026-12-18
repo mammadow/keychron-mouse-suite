@@ -229,6 +229,9 @@ static void kc_bh_paint(HWND hwnd, kc_bh_state_t *st, HDC hdc) {
 
         HPEN d_pen = CreatePen(PS_SOLID, kc_scale(app, 2), th->accent);
         HPEN c_pen = CreatePen(PS_SOLID, kc_scale(app, 2), th->info);
+        COLORREF fill_col = kc_theme_blend(th->accent, th->bg_card, 16);
+        HBRUSH fbr = CreateSolidBrush(fill_col);
+        HPEN npen = CreatePen(PS_NULL, 0, fill_col);
         for (size_t i = 0U; i < st->sample_count; ++i) {
             uint64_t dt = (st->samples[i].unix_sec >= t0) ? (st->samples[i].unix_sec - t0) : 0ULL;
             int px = (t1 > t0)
@@ -241,6 +244,12 @@ static void kc_bh_paint(HWND hwnd, kc_bh_state_t *st, HDC hdc) {
                     ? (plot.left + (int)(((double)dt0 / (double)span) * (double)pw))
                     : (plot.left + (int)(((i - 1U) * (size_t)pw) / (st->sample_count - 1U)));
                 int py0 = plot.bottom - (int)(((int)st->samples[i - 1U].pct * ph) / 100);
+                POINT quad[4] = {{px0, py0}, {px, py}, {px, plot.bottom}, {px0, plot.bottom}};
+                HGDIOBJ ob_q = SelectObject(mem, fbr);
+                HGDIOBJ op_q = SelectObject(mem, npen);
+                Polygon(mem, quad, 4);
+                SelectObject(mem, ob_q);
+                SelectObject(mem, op_q);
                 HPEN prev_p = (HPEN)SelectObject(mem, st->samples[i].charging ? c_pen : d_pen);
                 MoveToEx(mem, px0, py0, NULL);
                 LineTo(mem, px, py);
@@ -248,12 +257,20 @@ static void kc_bh_paint(HWND hwnd, kc_bh_state_t *st, HDC hdc) {
             }
             if (st->sample_count <= 48U) {
                 int r = kc_scale(app, 3);
-                RECT dot = {px - r, py - r, px + r, py + r};
-                HBRUSH dbr = CreateSolidBrush(st->samples[i].charging ? th->info : th->accent);
-                FillRect(mem, &dot, dbr);
+                COLORREF dc = st->samples[i].charging ? th->info : th->accent;
+                HBRUSH dbr = CreateSolidBrush(dc);
+                HPEN dpn = CreatePen(PS_SOLID, 1, th->bg_card);
+                HGDIOBJ ob_d = SelectObject(mem, dbr);
+                HGDIOBJ op_d = SelectObject(mem, dpn);
+                Ellipse(mem, px - r, py - r, px + r + 1, py + r + 1);
+                SelectObject(mem, ob_d);
+                SelectObject(mem, op_d);
                 DeleteObject(dbr);
+                DeleteObject(dpn);
             }
         }
+        DeleteObject(fbr);
+        DeleteObject(npen);
         DeleteObject(d_pen);
         DeleteObject(c_pen);
 
@@ -303,9 +320,19 @@ static void kc_bh_paint(HWND hwnd, kc_bh_state_t *st, HDC hdc) {
         int ry = row_y0 + (int)i * row_h;
         wchar_t blbl[48];
         kc_gui_utf8_to_wide(b->label, blbl, 48);
+        uint8_t wm = app->dev.snap.base.active_work_mode < 3U ? app->dev.snap.base.active_work_mode : 0U;
+        bool sep = app->dev.features.report_rate_separate_support;
+        uint8_t p_act = sep ? (wm == 1U ? app->dev.snap.base.polling.wireless_active
+                                        : app->dev.snap.base.polling.wired_active)
+                            : app->dev.snap.base.polling.active_stage[wm];
+        uint8_t p_code = (p_act < KC_M7_MAX_POLL_STAGES)
+            ? (sep ? (wm == 1U ? app->dev.snap.base.polling.wireless_codes[p_act]
+                                : app->dev.snap.base.polling.wired_codes[p_act])
+                   : app->dev.snap.base.polling.stage_codes[p_act])
+            : 255U;
         bool is_active = app->dev.online &&
-                         app->dev.snap.base.polling.stage_codes[app->dev.snap.base.polling.active_stage[app->dev.snap.base.active_work_mode < 3U ? app->dev.snap.base.active_work_mode : 0U]] < 7U &&
-                         kc_m7_polling_hz_for_code(app->dev.snap.base.polling.stage_codes[app->dev.snap.base.polling.active_stage[app->dev.snap.base.active_work_mode < 3U ? app->dev.snap.base.active_work_mode : 0U]]) == (uint32_t)b->ref_hz &&
+                         p_code < 7U &&
+                         kc_m7_polling_hz_for_code(p_code) == (uint32_t)b->ref_hz &&
                          (app->dev.snap.base.sensor.fps20k == b->ref_fps20k);
 
         RECT lrc = {end_card.left + kc_scale(app, 16), ry, bar_x - kc_scale(app, 8), ry + row_h - kc_scale(app, 2)};
@@ -313,19 +340,31 @@ static void kc_bh_paint(HWND hwnd, kc_bh_state_t *st, HDC hdc) {
         DrawTextW(mem, blbl, -1, &lrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
         RECT track = {bar_x, ry + kc_scale(app, 5), bar_x + bar_w, ry + row_h - kc_scale(app, 7)};
+        int bar_rad = track.bottom - track.top;
         HBRUSH tbr = CreateSolidBrush(th->bg_input);
-        FillRect(mem, &track, tbr);
+        HPEN tpen = CreatePen(PS_SOLID, 1, th->border_card);
+        HGDIOBJ ob_t = SelectObject(mem, tbr);
+        HGDIOBJ op_t = SelectObject(mem, tpen);
+        RoundRect(mem, track.left, track.top, track.right, track.bottom, bar_rad, bar_rad);
+        SelectObject(mem, ob_t);
+        SelectObject(mem, op_t);
         DeleteObject(tbr);
+        DeleteObject(tpen);
 
         if (b->full_hours > 0.0) {
             int fw = (int)((b->full_hours / max_full) * (double)bar_w);
-            if (fw < kc_scale(app, 4)) fw = kc_scale(app, 4);
+            if (fw < bar_rad) fw = bar_rad;
             if (fw > bar_w) fw = bar_w;
-            RECT fill = {track.left, track.top, track.left + fw, track.bottom};
             COLORREF fcol = b->measured ? (is_active ? th->accent : th->success) : th->text_muted;
             HBRUSH fbr = CreateSolidBrush(fcol);
-            FillRect(mem, &fill, fbr);
+            HPEN fpen = CreatePen(PS_SOLID, 1, fcol);
+            ob_t = SelectObject(mem, fbr);
+            op_t = SelectObject(mem, fpen);
+            RoundRect(mem, track.left, track.top, track.left + fw, track.bottom, bar_rad, bar_rad);
+            SelectObject(mem, ob_t);
+            SelectObject(mem, op_t);
             DeleteObject(fbr);
+            DeleteObject(fpen);
         }
 
         wchar_t val_w[64];

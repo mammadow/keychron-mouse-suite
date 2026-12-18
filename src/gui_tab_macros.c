@@ -362,7 +362,7 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
     MoveWindow(lv, rx, steps_y, rw, steps_h, TRUE);
     RECT lcrc;
     GetClientRect(lv, &lcrc);
-    int lcw = lcrc.right - lcrc.left - GetSystemMetrics(SM_CXVSCROLL);
+    int lcw = lcrc.right - lcrc.left;
     int c0 = kc_scale(app, 42), c1 = kc_scale(app, 92), c2 = kc_scale(app, 84);
     int c3 = lcw - c0 - c1 - c2;
     if (c3 < kc_scale(app, 96)) c3 = kc_scale(app, 96);
