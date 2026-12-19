@@ -565,7 +565,9 @@ void kc_aim_flick_tracker_feed(kc_aim_flick_tracker_t *tr,
         return;
     }
     if (!isfinite(raw_dx) || !isfinite(raw_dy) || !isfinite(cur_x) || !isfinite(cur_y) ||
-        !isfinite(now_ms) || !isfinite(spawn_ms) || target_dist_px <= 1.0) {
+        !isfinite(center_x) || !isfinite(center_y) || !isfinite(target_angle_deg) ||
+        !isfinite(target_dist_px) || !isfinite(now_ms) || !isfinite(spawn_ms) ||
+        target_dist_px <= 1.0) {
         return;
     }
 
@@ -661,15 +663,22 @@ static void kc_ajb_fmt(kc_ajbuf_t *jb, const char *fmt, ...) {
 }
 
 static void kc_ajb_str(kc_ajbuf_t *jb, const char *s) {
-    char esc[512];
-    size_t needed = kc_json_escape(s ? s : "", esc, sizeof(esc));
-    if (needed >= sizeof(esc)) {
+    if (!jb || jb->overflow) return;
+    if (jb->len + 2U >= jb->cap) {
         jb->overflow = true;
         return;
     }
-    kc_ajb_raw(jb, "\"");
-    kc_ajb_raw(jb, esc);
-    kc_ajb_raw(jb, "\"");
+    size_t rem = jb->cap - jb->len - 2U;
+    jb->buf[jb->len++] = '"';
+    size_t needed = kc_json_escape(s ? s : "", jb->buf + jb->len, rem);
+    if (needed >= rem) {
+        jb->overflow = true;
+        jb->buf[jb->len] = '\0';
+        return;
+    }
+    jb->len += needed;
+    jb->buf[jb->len++] = '"';
+    jb->buf[jb->len] = '\0';
 }
 
 static void kc_ajb_write_accel_args(kc_ajbuf_t *jb) {
@@ -928,20 +937,64 @@ static bool kc_ajs_string(kc_ajscan_t *js, char *out, size_t cap) {
                 case 'r': c = '\r'; break;
                 case 't': c = '\t'; break;
                 case 'u': {
-                    if (js->p + 4 > js->end) return false;
-                    unsigned code = 0U;
+                    if ((size_t)(js->end - js->p) < 4U) return false;
+                    uint32_t code = 0U;
                     for (int k = 0; k < 4; ++k) {
                         char h = js->p[k];
                         code <<= 4;
-                        if (h >= '0' && h <= '9') code |= (unsigned)(h - '0');
-                        else if (h >= 'a' && h <= 'f') code |= (unsigned)(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') code |= (unsigned)(h - 'A' + 10);
+                        if (h >= '0' && h <= '9') code |= (uint32_t)(h - '0');
+                        else if (h >= 'a' && h <= 'f') code |= (uint32_t)(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') code |= (uint32_t)(h - 'A' + 10);
                         else return false;
                     }
                     js->p += 4;
+                    if (code >= 0xD800U && code <= 0xDBFFU) {
+                        if ((size_t)(js->end - js->p) >= 6U && js->p[0] == '\\' && js->p[1] == 'u') {
+                            uint32_t low = 0U;
+                            bool ok_low = true;
+                            for (int k = 0; k < 4; ++k) {
+                                char h = js->p[2 + k];
+                                low <<= 4;
+                                if (h >= '0' && h <= '9') low |= (uint32_t)(h - '0');
+                                else if (h >= 'a' && h <= 'f') low |= (uint32_t)(h - 'a' + 10);
+                                else if (h >= 'A' && h <= 'F') low |= (uint32_t)(h - 'A' + 10);
+                                else { ok_low = false; break; }
+                            }
+                            if (ok_low && low >= 0xDC00U && low <= 0xDFFFU) {
+                                js->p += 6;
+                                code = 0x10000U + (((code - 0xD800U) << 10) | (low - 0xDC00U));
+                            } else {
+                                code = 0xFFFDU;
+                            }
+                        } else {
+                            code = 0xFFFDU;
+                        }
+                    } else if (code >= 0xDC00U && code <= 0xDFFFU) {
+                        code = 0xFFFDU;
+                    }
                     if (code == 0U) return false;
-                    c = (code < 0x80U) ? (char)code : '?';
-                    break;
+                    char u8[4];
+                    size_t ulen = 0U;
+                    if (code < 0x80U) {
+                        u8[0] = (char)code; ulen = 1U;
+                    } else if (code < 0x800U) {
+                        u8[0] = (char)(0xC0U | (code >> 6));
+                        u8[1] = (char)(0x80U | (code & 0x3FU)); ulen = 2U;
+                    } else if (code < 0x10000U) {
+                        u8[0] = (char)(0xE0U | (code >> 12));
+                        u8[1] = (char)(0x80U | ((code >> 6) & 0x3FU));
+                        u8[2] = (char)(0x80U | (code & 0x3FU)); ulen = 3U;
+                    } else {
+                        u8[0] = (char)(0xF0U | (code >> 18));
+                        u8[1] = (char)(0x80U | ((code >> 12) & 0x3FU));
+                        u8[2] = (char)(0x80U | ((code >> 6) & 0x3FU));
+                        u8[3] = (char)(0x80U | (code & 0x3FU)); ulen = 4U;
+                    }
+                    if (out && pos + ulen < cap) {
+                        memcpy(out + pos, u8, ulen);
+                        pos += ulen;
+                    }
+                    continue;
                 }
                 default: return false;
             }

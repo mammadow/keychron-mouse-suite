@@ -2,6 +2,27 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.6.0] - 2026-12-20
+
+### Security
+- **Cross-Screen LAN KVM v2 Protocol (`src/cross_proto.h/.c`, `src/cross_win.c`)**: upgraded pairing to PBKDF2-HMAC-SHA256 (`20,000` iterations) with fail-closed `BCryptGenRandom` entropy and unbiased 6-digit PINs; enforced a strict mutual challenge-response state machine with 5-attempt lockout, `peer_id`-keyed trusted peers, and `1 KiB` pre-auth payload cap; added post-auth Encrypt-then-MAC (`tx_seq`/`rx_seq`) framing; wiped sensitive buffers via `kc_secure_zero()`; replaced raw `token_hex` in UI snapshots with SHA-256 fingerprints; sanitized UDP beacon fields and filenames (blocking device names including `CLOCK$`, `CONIN$`, `CONOUT$`, `COM0–9`/`LPT0–9`, superscripts); added reparse-point checks and `:Zone.Identifier` MotW streams on received files; and fixed `rx_file`/`peer_sock` thread ownership and safe teardown.
+- **IPC, Updater, Storage & RawAccel Hardening (`src/tray_main.c`, `src/cli_main.c`, `src/updater_win.c`, `src/settings_win.c`, `src/aim_rawaccel_win.c`, `src/protocol.c`)**:
+  - Replaced blocking `FlushFileBuffers(pipe)` with overlapped cumulative-deadline I/O on both tray server and CLI client, tightened the Named Pipe DACL to `FILE_GENERIC_READ | FILE_GENERIC_WRITE`, and attached a Medium-Integrity mandatory label SACL (`NO_WRITE_UP`). Removed `MSGFLT_ALLOW` for `WM_APP_REMOTE_REFRESH` / `WM_APP_RELOAD_CONFIG`.
+  - Fixed WinHTTP cancel handle UAF in `updater_win.c` (request-only cancel under lock), enforced `System32` CWD and allowlisted archive extraction (`keychron-battery-tray.exe`, `keychron-battery.exe`, `keychron-mouse-gui.exe`, `README.md`, `LICENSE`), tightened `.kc_upd_*` hex validation, verified self-path in `--apply-update`, avoided `SetFileAttributesW` on reparse points, and restricted `kc_validate_release_url` to `[A-Za-z0-9._/-]`.
+  - Validated local drive `%APPDATA%` paths, switched atomic writes to `PID+TID+seq` + `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT` with partial-write loops, failed closed on history mutex acquisition failure, and hardened `writer.exe` command invocation.
+  - Fixed `cap == 1` OOB NUL writes in UTF conversion helpers (`gui_storage_win.c`, `aim_rawaccel_win.c`), past-the-end pointer UB and `\uXXXX` + UTF-16 surrogate pair decoding across JSON scanners (`protocol.c`, `m7_protocol.c`, `aim_calib.c`, `cross_proto.c`).
+- **Build, Manifest & CI Hardening (`CMakeLists.txt`, `assets/cli.manifest`, `assets/cli.rc`, `.github/workflows/{ci,release}.yml`)**: added UTF-8 `cli.manifest`, MinGW `-fstack-protector-strong` (statically linked `-lssp` for zero external DLLs), `-ftrivial-auto-var-init=zero`, `-D_FORTIFY_SOURCE=2`, `-Wnull-dereference -Winit-self -Wold-style-definition -Wvla`, MSVC `/GS /sdl /TSAWARE /DEPENDENTLOADFLAG:0x800 /OPT:REF /OPT:ICF`, CI PE `0x8160` + zero-external-DLL gate, release tag-vs-CMake version assertion, and Scoop/manifest XML checks. Removed unused `windowscodecs` link library.
+
+### Fixed
+- **4K / Nordic Protocol & HID Fixes (`src/m7_protocol.c`, `src/hid_win.c`, `src/m7_hid_win.c`)**: fixed `kc_4k_build_recv_req` / `kc_match_n4k` packet matching, remapped all 3 `active_stage[0..2]` entries in `kc_m7_sort_polling_stages`, indexed `wm` in 4K/Nordic packet builders, clamped signed `kc_nordic_parse_sensor_resp` angle (`>= 128U` to `[-90, 90]`), guarded `kc_m7_dyn_dpi_eval` denominators + `isfinite`, staged `next` base config before 4K/Nordic writes, auto-probed protocol in `kc_m7_hid_set_profile`, invalidated cached sessions on target mismatch, propagated `KC_HID_CANCELLED`, and rejected unsupported 4K/Nordic ops cleanly.
+- **GUI GDI, Modal Safety, Worker Race & Game Presets (`src/gui_*.c`, `src/osd_win.c`)**: restored pens before `DeleteObject` in Dynamic DPI canvas and fixed stuck mouse capture; added `modal_depth` reentrancy guard and `WM_QUIT` propagation across all 5 modals (re-enabling owner before `DestroyWindow`); cleared `app->busy` inside `WM_APP_JOB_DONE` after applying state; implemented `KC_JOB_APPLY_PRESET` so Game Presets write DPI, polling rate, LOD, and Motion Sync to hardware; reverted Tab 2 toggles if job enqueue fails; fixed `WM_DPICHANGED` redraw; stopped Sound Lab playback on destroy and ignored key auto-repeat; added `CreateCompatibleBitmap` NULL checks; fixed `SetWindowRgn` / `aa2x` leaks and DPI lookup in `osd_win.c`.
+
+### Performance
+- **Lazy Cross-Screen & Startup Optimization (`src/gui_main.c`, `src/gui_tab_*.c`, `src/gui_theme.c`, `src/osd_win.c`)**: started Cross-Screen LAN discovery/timers lazily when opening Tab 7 (eliminating idle background threads/sockets/wakeups at startup), moved `CreateMutexW` before COM/PNG initialization, dropped eager startup app enumeration and WAV generation, skipped redundant polar radar repaints during `TB_THUMBTRACK`, used a single one-shot hold timer in `osd_win.c`, replaced `aa2x` DIB blits in `osd_win.c` with `SetDIBitsToDevice`, reused `th->br_card` in card rendering, and switched CLI `--list` to single-pass discovery.
+
+### Tests
+- Expanded `tests/test_core.c` and `tests/test_win.c` for Cross-Screen v2 crypto/auth/framing/sanitization, URL validation, 4K/Nordic protocol fixes, Dynamic DPI duplicate knots, CSV NULL guard, `\uXXXX` surrogate pairs, `cap == 1` UTF canary, GUI CLI flags, and 64-render GDI handle stability.
+
 ## [2.5.0] - 2026-12-20
 
 ### Changed

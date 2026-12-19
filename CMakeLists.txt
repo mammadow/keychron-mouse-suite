@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_mouse_suite VERSION 2.5.0 LANGUAGES C)
+project(keychron_mouse_suite VERSION 2.6.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -31,7 +31,7 @@ set_source_files_properties(
 )
 set_source_files_properties(
     assets/cli.rc
-    PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h;${CMAKE_CURRENT_SOURCE_DIR}/assets/version_info.rc;${CMAKE_CURRENT_SOURCE_DIR}/assets/app.ico"
+    PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h;${CMAKE_CURRENT_SOURCE_DIR}/assets/version_info.rc;${CMAKE_CURRENT_SOURCE_DIR}/assets/cli.manifest;${CMAKE_CURRENT_SOURCE_DIR}/assets/app.ico"
 )
 set_source_files_properties(
     assets/gui.rc
@@ -41,20 +41,42 @@ set_source_files_properties(
 if(MSVC)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
     set(KC_WARN_FLAGS /W4 /WX /utf-8)
-    set(KC_OPT_FLAGS $<$<CONFIG:Release>:/O2> /guard:cf)
-    set(KC_LINK_OPT_FLAGS /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /GUARD:CF)
+    set(KC_OPT_FLAGS
+        $<$<CONFIG:Release>:/O2>
+        /GS
+        /sdl
+        /guard:cf
+    )
+    set(KC_LINK_OPT_FLAGS
+        /DYNAMICBASE
+        /NXCOMPAT
+        /HIGHENTROPYVA
+        /GUARD:CF
+        /TSAWARE
+        /DEPENDENTLOADFLAG:0x800
+        $<$<CONFIG:Release>:/OPT:REF>
+        $<$<CONFIG:Release>:/OPT:ICF>
+    )
 else()
-    set(KC_WARN_FLAGS -Wall -Wextra -Wpedantic -Wshadow -Wundef -Wstrict-prototypes -Wformat -Wformat-security -Werror)
+    set(KC_WARN_FLAGS
+        -Wall -Wextra -Wpedantic -Wshadow -Wundef -Wstrict-prototypes
+        -Wformat -Wformat-security -Wnull-dereference -Winit-self
+        -Wold-style-definition -Wvla -Werror
+    )
     set(KC_OPT_FLAGS
         $<$<CONFIG:Release>:-Os>
+        $<$<CONFIG:Release>:-D_FORTIFY_SOURCE=2>
         $<$<CONFIG:Release>:-ffunction-sections>
         $<$<CONFIG:Release>:-fdata-sections>
+        -fstack-protector-strong
+        -ftrivial-auto-var-init=zero
     )
     set(KC_LINK_OPT_FLAGS
         -Wl,--nxcompat
         -Wl,--dynamicbase
         -Wl,--high-entropy-va
         -Wl,--tsaware
+        -Wl,-Bstatic -lssp -Wl,-Bdynamic
         $<$<CONFIG:Release>:-Wl,--gc-sections>
         $<$<CONFIG:Release>:-s>
     )
@@ -104,7 +126,7 @@ add_executable(keychron-battery
 )
 target_compile_options(keychron-battery PRIVATE ${KC_WARN_FLAGS} ${KC_OPT_FLAGS})
 if(MSVC)
-    target_link_options(keychron-battery PRIVATE /ENTRY:wmainCRTStartup ${KC_LINK_OPT_FLAGS})
+    target_link_options(keychron-battery PRIVATE /MANIFEST:NO /ENTRY:wmainCRTStartup ${KC_LINK_OPT_FLAGS})
 else()
     target_link_options(keychron-battery PRIVATE -municode ${KC_LINK_OPT_FLAGS})
 endif()
@@ -133,7 +155,7 @@ if(MSVC)
 else()
     target_link_options(keychron-mouse-gui PRIVATE -municode -mwindows ${KC_LINK_OPT_FLAGS})
 endif()
-target_link_libraries(keychron-mouse-gui PRIVATE keychron_win comctl32 comdlg32 shell32 user32 gdi32 advapi32 hid ws2_32 winmm ole32 windowscodecs)
+target_link_libraries(keychron-mouse-gui PRIVATE keychron_win comctl32 comdlg32 shell32 user32 gdi32 advapi32 hid ws2_32 winmm ole32)
 
 install(TARGETS keychron-battery-tray keychron-battery keychron-mouse-gui RUNTIME DESTINATION bin)
 
@@ -150,7 +172,10 @@ add_executable(keychron_win_tests
     src/gui_storage_win.c
 )
 target_compile_options(keychron_win_tests PRIVATE ${KC_WARN_FLAGS})
-target_compile_definitions(keychron_win_tests PRIVATE KC_TEST_CLI_EXE="$<TARGET_FILE:keychron-battery>")
+target_compile_definitions(keychron_win_tests PRIVATE
+    KC_TEST_CLI_EXE="$<TARGET_FILE:keychron-battery>"
+    KC_TEST_GUI_EXE="$<TARGET_FILE:keychron-mouse-gui>"
+)
 target_link_libraries(keychron_win_tests PRIVATE keychron_win comdlg32)
-add_dependencies(keychron_win_tests keychron-battery)
+add_dependencies(keychron_win_tests keychron-battery keychron-mouse-gui)
 add_test(NAME win_icon_tests COMMAND keychron_win_tests)

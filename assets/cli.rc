@@ -2,3 +2,4 @@
 #define KC_INTERNAL_NAME "keychron-battery"
 #define KC_ORIG_FILENAME "keychron-battery.exe"
 #include "version_info.rc"
+1 24 "cli.manifest"

@@ -414,14 +414,14 @@ void kc_theme_draw_card(HDC hdc, const kc_gui_app_t *app, const kc_gui_card_t *c
     DeleteObject(sh_br);
     DeleteObject(sh_pen);
 
-    HBRUSH br = CreateSolidBrush(th->bg_card);
+    HBRUSH br = th->br_card ? th->br_card : CreateSolidBrush(th->bg_card);
     HPEN pen = CreatePen(PS_SOLID, 1, th->border_card);
     ob = SelectObject(hdc, br);
     op = SelectObject(hdc, pen);
     RoundRect(hdc, rc->left, rc->top, rc->right, rc->bottom, radius, radius);
     SelectObject(hdc, ob);
     SelectObject(hdc, op);
-    DeleteObject(br);
+    if (!th->br_card) DeleteObject(br);
     DeleteObject(pen);
 
     /* Subtle tinted header band inside rounded card top */
@@ -2256,11 +2256,14 @@ static LRESULT CALLBACK kc_slider_subclass_proc(HWND hwnd, UINT msg, WPARAM wpar
         case WM_LBUTTONUP:
             if (st && st->dragging) {
                 st->dragging = false;
-                ReleaseCapture();
+                if (GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
                 int pos = (int)SendMessageW(hwnd, TBM_GETPOS, 0, 0);
                 kc_sl_apply_and_notify(hwnd, pos, TB_ENDTRACK);
             }
             return 0;
+        case WM_CANCELMODE:
         case WM_CAPTURECHANGED:
             if (st && st->dragging) {
                 st->dragging = false;
@@ -2343,7 +2346,12 @@ void kc_theme_attach_slider(HWND sl, kc_gui_app_t *app) {
             SetPropW(sl, KC_SL_PROP, (HANDLE)st);
         }
     }
-    SetWindowSubclass(sl, kc_slider_subclass_proc, KC_SL_SUBCLASS_ID, (DWORD_PTR)app);
+    if (!SetWindowSubclass(sl, kc_slider_subclass_proc, KC_SL_SUBCLASS_ID, (DWORD_PTR)app)) {
+        if (st) {
+            RemovePropW(sl, KC_SL_PROP);
+            free(st);
+        }
+    }
     InvalidateRect(sl, NULL, FALSE);
 }
 

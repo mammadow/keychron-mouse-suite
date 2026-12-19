@@ -1847,10 +1847,8 @@ static void test_v240_launcher_parity(void) {
         KC_CHECK(!kc_cross_sanitize_filename("a\x01""b.txt", clean, sizeof(clean)));
         KC_CHECK(!kc_cross_sanitize_filename("CON.txt", clean, sizeof(clean)));
         KC_CHECK(!kc_cross_sanitize_filename("nul", clean, sizeof(clean)));
-        KC_CHECK(kc_cross_sanitize_filename("../../evil.exe", clean, sizeof(clean)) &&
-                 strcmp(clean, "evil.exe") == 0);
-        KC_CHECK(kc_cross_sanitize_filename("C:\\dir\\file.txt", clean, sizeof(clean)) &&
-                 strcmp(clean, "file.txt") == 0);
+        KC_CHECK(!kc_cross_sanitize_filename("../../evil.exe", clean, sizeof(clean)));
+        KC_CHECK(!kc_cross_sanitize_filename("C:\\dir\\file.txt", clean, sizeof(clean)));
         KC_CHECK(kc_cross_sanitize_filename("report_2026.pdf", clean, sizeof(clean)) &&
                  strcmp(clean, "report_2026.pdf") == 0);
 
@@ -1980,6 +1978,208 @@ static void test_dpi_30k_and_fps20k_contracts(void) {
     KC_CHECK(base.sensor.fps20k == false);
 }
 
+static void test_v260_hardening_regressions(void) {
+    /* 1. Cross-Screen v2 PBKDF2, mutual auth tags, Encrypt-then-MAC, tamper & replay rejection */
+    {
+        uint8_t n_init[32], n_resp[32], k_a[32], k_b[32];
+        memset(n_init, 0x11U, sizeof(n_init));
+        memset(n_resp, 0x22U, sizeof(n_resp));
+        kc_cross_derive_pin_key("123456", n_resp, k_a);
+        kc_cross_derive_pin_key("123457", n_resp, k_b);
+        KC_CHECK(!kc_ct_memeq(k_a, k_b, 32U));
+
+        uint8_t t_c2s[32], t_s2c[32], t_swap[32];
+        kc_cross_compute_mutual_tag(k_a, "KC-CROSS-C2S-V2", "peerA", "peerB", n_init, n_resp, t_c2s);
+        kc_cross_compute_mutual_tag(k_a, "KC-CROSS-S2C-V2", "peerA", "peerB", n_init, n_resp, t_s2c);
+        kc_cross_compute_mutual_tag(k_a, "KC-CROSS-C2S-V2", "peerB", "peerA", n_init, n_resp, t_swap);
+        KC_CHECK(!kc_ct_memeq(t_c2s, t_s2c, 32U));
+        KC_CHECK(!kc_ct_memeq(t_c2s, t_swap, 32U));
+
+        uint8_t i_tx_e[32], i_tx_m[32], i_rx_e[32], i_rx_m[32];
+        uint8_t r_tx_e[32], r_tx_m[32], r_rx_e[32], r_rx_m[32];
+        kc_cross_derive_session_keys(k_a, n_init, n_resp, true, i_tx_e, i_tx_m, i_rx_e, i_rx_m);
+        kc_cross_derive_session_keys(k_a, n_init, n_resp, false, r_tx_e, r_tx_m, r_rx_e, r_rx_m);
+        KC_CHECK(kc_ct_memeq(i_tx_e, r_rx_e, 32U) && kc_ct_memeq(i_tx_m, r_rx_m, 32U));
+        KC_CHECK(kc_ct_memeq(r_tx_e, i_rx_e, 32U) && kc_ct_memeq(r_tx_m, i_rx_m, 32U));
+        KC_CHECK(!kc_ct_memeq(i_tx_e, i_rx_e, 32U));
+
+        uint8_t plain[] = "hello-cross-v2";
+        uint8_t buf[sizeof(plain)];
+        memcpy(buf, plain, sizeof(plain));
+        kc_cross_xor_stream(i_tx_e, 7ULL, KC_CROSS_MSG_CLIPBOARD_SYNC, buf, sizeof(buf));
+        KC_CHECK(!kc_ct_memeq(buf, plain, sizeof(buf)));
+        uint8_t mac_ok[KC_CROSS_MAC_LEN], mac_replay[KC_CROSS_MAC_LEN], mac_bad[KC_CROSS_MAC_LEN];
+        kc_cross_frame_mac(i_tx_m, 7ULL, KC_CROSS_MSG_CLIPBOARD_SYNC, buf, sizeof(buf), mac_ok);
+        kc_cross_frame_mac(r_rx_m, 7ULL, KC_CROSS_MSG_CLIPBOARD_SYNC, buf, sizeof(buf), mac_bad);
+        KC_CHECK(kc_ct_memeq(mac_ok, mac_bad, KC_CROSS_MAC_LEN));
+        /* Replay with wrong sequence number fails MAC */
+        kc_cross_frame_mac(r_rx_m, 8ULL, KC_CROSS_MSG_CLIPBOARD_SYNC, buf, sizeof(buf), mac_replay);
+        KC_CHECK(!kc_ct_memeq(mac_ok, mac_replay, KC_CROSS_MAC_LEN));
+        /* Tampered ciphertext fails MAC */
+        buf[0] ^= 0x01U;
+        kc_cross_frame_mac(r_rx_m, 7ULL, KC_CROSS_MSG_CLIPBOARD_SYNC, buf, sizeof(buf), mac_bad);
+        KC_CHECK(!kc_ct_memeq(mac_ok, mac_bad, KC_CROSS_MAC_LEN));
+        buf[0] ^= 0x01U;
+        kc_cross_xor_stream(r_rx_e, 7ULL, KC_CROSS_MSG_CLIPBOARD_SYNC, buf, sizeof(buf));
+        KC_CHECK(kc_ct_memeq(buf, plain, sizeof(buf)));
+
+        char tok_hex[65], fp1[16], fp2[16];
+        memset(tok_hex, 'a', 64U);
+        tok_hex[64] = '\0';
+        kc_cross_token_fingerprint(tok_hex, fp1);
+        tok_hex[0] = 'b';
+        kc_cross_token_fingerprint(tok_hex, fp2);
+        KC_CHECK(strlen(fp1) > 0U && strcmp(fp1, fp2) != 0);
+
+        /* Header max payload allows clipboard+MAC only for CLIPBOARD_SYNC */
+        uint8_t hdr[KC_CROSS_HEADER_SIZE];
+        uint8_t mt = 0U;
+        uint32_t pl = 0U;
+        KC_CHECK(kc_cross_encode_header(hdr, KC_CROSS_MSG_CLIPBOARD_SYNC,
+                                        KC_CROSS_MAX_CLIPBOARD + KC_CROSS_MAC_LEN) == 8U);
+        KC_CHECK(kc_cross_decode_header(hdr, &mt, &pl));
+        KC_CHECK(kc_cross_encode_header(hdr, KC_CROSS_MSG_KEY_EVENT,
+                                        KC_CROSS_MAX_FRAME_PAYLOAD + KC_CROSS_MAC_LEN + 1U) == 0U);
+    }
+
+    /* 2. Strict Cross-Screen filename sanitization */
+    {
+        char clean[128];
+        KC_CHECK(!kc_cross_sanitize_filename("CLOCK$", clean, sizeof(clean)));
+        KC_CHECK(!kc_cross_sanitize_filename("CONIN$.txt", clean, sizeof(clean)));
+        KC_CHECK(!kc_cross_sanitize_filename("CONOUT$", clean, sizeof(clean)));
+        KC_CHECK(!kc_cross_sanitize_filename("COM0.txt", clean, sizeof(clean)));
+        KC_CHECK(!kc_cross_sanitize_filename("LPT0", clean, sizeof(clean)));
+        KC_CHECK(!kc_cross_sanitize_filename("COM1 .txt", clean, sizeof(clean)));
+        KC_CHECK(!kc_cross_sanitize_filename("COM\xC2\xB2.txt", clean, sizeof(clean)));
+        KC_CHECK(!kc_cross_sanitize_filename("LPT\xC2\xB9", clean, sizeof(clean)));
+        KC_CHECK(kc_cross_sanitize_filename("notes.txt", clean, sizeof(clean)) &&
+                 strcmp(clean, "notes.txt") == 0);
+    }
+
+    /* 3. Strict release URL validation (rejects percent-encoding, spaces, traversal, non-ASCII) */
+    {
+        KC_CHECK(kc_validate_release_url(
+            KC_RELEASE_URL_PREFIX "v2.6.0/keychron-mouse-suite-win64-v2.6.0.zip"));
+        KC_CHECK(!kc_validate_release_url(
+            KC_RELEASE_URL_PREFIX "v2.6.0/%2e%2e/evil.zip"));
+        KC_CHECK(!kc_validate_release_url(
+            KC_RELEASE_URL_PREFIX "v2.6.0/a b.zip"));
+        KC_CHECK(!kc_validate_release_url(
+            KC_RELEASE_URL_PREFIX "v2.6.0/../evil.zip"));
+        KC_CHECK(!kc_validate_release_url(
+            KC_RELEASE_URL_PREFIX "v2.6.0/\xC3\xA9.zip"));
+    }
+
+    /* 4. 4K / Nordic protocol fixes: recv req byte 0, sort polling remap, signed angle clamp */
+    {
+        uint8_t pkt[64];
+        KC_CHECK(kc_4k_build_recv_req(pkt) == 64U);
+        KC_CHECK(pkt[0] == 64U && pkt[2] == 0x81U && pkt[3] == 0U);
+
+        kc_m7_polling_config_t poll;
+        memset(&poll, 0, sizeof(poll));
+        poll.stage_count = 4U;
+        poll.stage_codes[0] = 3U; /* 2000 */
+        poll.stage_codes[1] = 0U; /* 125 */
+        poll.stage_codes[2] = 5U; /* 8000 */
+        poll.stage_codes[3] = 2U; /* 1000 */
+        poll.active_stage[0] = 0U; /* 2000 Hz */
+        poll.active_stage[1] = 2U; /* 8000 Hz */
+        poll.active_stage[2] = 1U; /* 125 Hz */
+        kc_m7_sort_polling_stages(&poll, 1U, false);
+        KC_CHECK(poll.stage_codes[0] == 0U && poll.stage_codes[1] == 2U &&
+                 poll.stage_codes[2] == 3U && poll.stage_codes[3] == 5U);
+        KC_CHECK(poll.active_stage[0] == 2U); /* still 2000 Hz */
+        KC_CHECK(poll.active_stage[1] == 3U); /* still 8000 Hz */
+        KC_CHECK(poll.active_stage[2] == 0U); /* still 125 Hz */
+
+        /* Nordic sensor angle clamp: 120 -> +90, 140 -> -90, 246 -> -10 */
+        uint8_t npkt[64];
+        memset(npkt, 0, sizeof(npkt));
+        npkt[0] = 4U; npkt[3] = 1U;
+        npkt[4 + 8] = 120U;
+        uint32_t sum = 0U;
+        for (size_t i = 0U; i < 63U; ++i) sum += npkt[i];
+        npkt[63] = (uint8_t)((0xA1U - sum) & 0xFFU);
+        kc_m7_base_config_t bc;
+        memset(&bc, 0, sizeof(bc));
+        KC_CHECK(kc_nordic_parse_sensor_resp(npkt, &bc) && bc.sensor.angle == 90);
+
+        npkt[4 + 8] = 140U;
+        sum = 0U;
+        for (size_t i = 0U; i < 63U; ++i) sum += npkt[i];
+        npkt[63] = (uint8_t)((0xA1U - sum) & 0xFFU);
+        KC_CHECK(kc_nordic_parse_sensor_resp(npkt, &bc) && bc.sensor.angle == -90);
+
+        npkt[4 + 8] = 246U;
+        sum = 0U;
+        for (size_t i = 0U; i < 63U; ++i) sum += npkt[i];
+        npkt[63] = (uint8_t)((0xA1U - sum) & 0xFFU);
+        KC_CHECK(kc_nordic_parse_sensor_resp(npkt, &bc) && bc.sensor.angle == -10);
+    }
+
+    /* 5. Dynamic DPI duplicate knots never yield NaN/Inf */
+    {
+        kc_m7_dyn_dpi_t dd;
+        kc_m7_dyn_dpi_preset(KC_M7_DYN_NATURAL, &dd);
+        dd.points[0].speed = 0U;
+        dd.points[1].speed = 0U;
+        dd.points[2].speed = 50U;
+        dd.points[3].speed = 100U;
+        dd.points[4].speed = 100U;
+        for (int s = 0; s <= 200; s += 25) {
+            double v = kc_m7_dyn_dpi_eval(&dd, (double)s);
+            KC_CHECK(v == v && v >= 0.0 && v <= 3.5);
+        }
+    }
+
+    /* 6. kc_batt_history_format_csv NULL guard with count > 0 */
+    {
+        char csv[128];
+        size_t out_len = 0U;
+        KC_CHECK(!kc_batt_history_format_csv(NULL, 2U, csv, sizeof(csv), &out_len));
+        KC_CHECK(kc_batt_history_format_csv(NULL, 0U, csv, sizeof(csv), &out_len));
+    }
+
+    /* 7. \uXXXX + UTF-16 surrogate pair decoding & 700-char Aim Lab writer_path escaping */
+    {
+        kc_m7_macro_library_t lib;
+        const char *j = "{\"format\":\"keychron-m7-8k-library\",\"version\":1,"
+                        "\"profile_names\":[\"Caf\\u00E9 \\uD83D\\uDE00\"]}";
+        KC_CHECK(kc_m7_library_from_json(j, strlen(j), &lib));
+        KC_CHECK(strcmp(lib.profile_names[0], "Caf\xC3\xA9 \xF0\x9F\x98\x80") == 0);
+
+        kc_aim_persist_t ap, ap_rt;
+        kc_aim_persist_init(&ap);
+        memset(ap.writer_path, '\\', sizeof(ap.writer_path) - 1U);
+        ap.writer_path[sizeof(ap.writer_path) - 1U] = '\0';
+        char abuf[8192];
+        size_t alen = 0U;
+        KC_CHECK(kc_aim_persist_to_json(&ap, abuf, sizeof(abuf), &alen));
+        KC_CHECK(kc_aim_persist_from_json(abuf, alen, &ap_rt));
+        KC_CHECK(strcmp(ap.writer_path, ap_rt.writer_path) == 0);
+    }
+
+    /* 8. Cross-Screen config v2 JSON roundtrip with peer_id */
+    {
+        kc_cross_config_t cc, cc_rt;
+        kc_cross_config_init(&cc);
+        cc.trusted_count = 1U;
+        snprintf(cc.trusted[0].name, sizeof(cc.trusted[0].name), "Rig2");
+        snprintf(cc.trusted[0].addr, sizeof(cc.trusted[0].addr), "10.0.0.5");
+        snprintf(cc.trusted[0].peer_id, sizeof(cc.trusted[0].peer_id), "deadbeef0123");
+        memset(cc.trusted[0].token_hex, 'c', 64U);
+        cc.trusted[0].token_hex[64] = '\0';
+        char cjson[4096];
+        size_t cjlen = 0U;
+        KC_CHECK(kc_cross_config_to_json(&cc, cjson, sizeof(cjson), &cjlen));
+        KC_CHECK(kc_cross_config_from_json(cjson, cjlen, &cc_rt));
+        KC_CHECK(cc_rt.trusted_count == 1U &&
+                 strcmp(cc_rt.trusted[0].peer_id, "deadbeef0123") == 0);
+    }
+}
+
 int main(void) {
     test_build_and_parse_report();
     test_recv_state_and_model_lookup();
@@ -2003,6 +2203,7 @@ int main(void) {
     test_v240_launcher_parity();
     test_dpi_slider_mapping();
     test_dpi_30k_and_fps20k_contracts();
+    test_v260_hardening_regressions();
     printf("All keychron core tests passed.\n");
     return 0;
 }

@@ -508,6 +508,28 @@ int main(void) {
         kc_gui_wide_to_utf8(L"HelloWorld", small_u, 5U);
         KC_CHECK(strcmp(small_u, "Hell") == 0);
 
+        /* cap == 1 canary (must NOT write past index 0) */
+        wchar_t one_w[2] = {L'X', L'Z'};
+        kc_gui_utf8_to_wide("Hello", one_w, 1U);
+        KC_CHECK(one_w[0] == L'\0' && one_w[1] == L'Z');
+        char one_u[2] = {'X', 'Z'};
+        kc_gui_wide_to_utf8(L"Hello", one_u, 1U);
+        KC_CHECK(one_u[0] == '\0' && one_u[1] == 'Z');
+
+        /* 64-render GDI handle stability */
+        kc_icon_cache_t gcache;
+        kc_icon_cache_init(&gcache);
+        DWORD gdi_before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        for (int iter = 0; iter < 64; ++iter) {
+            char lbl[8];
+            snprintf(lbl, sizeof(lbl), "%d", iter % 100);
+            KC_CHECK(kc_icon_cache_get(&gcache, lbl, 24, (iter & 1) != 0,
+                                       (kc_icon_tone_t)(iter % 3)) != NULL);
+        }
+        kc_icon_cache_destroy(&gcache);
+        DWORD gdi_after = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        KC_CHECK(gdi_after <= gdi_before + 2U);
+
         kc_m7_full_state_t st_dump;
         memset(&st_dump, 0, sizeof(st_dump));
         kc_m7_profile_snapshot_init(&st_dump.snap);
@@ -646,6 +668,33 @@ int main(void) {
             if (k_cli_cases[ci].expect_substr) {
                 KC_CHECK(strstr(outbuf, k_cli_cases[ci].expect_substr) != NULL);
             }
+        }
+    }
+#endif
+
+#ifdef KC_TEST_GUI_EXE
+    /* Verify keychron-mouse-gui --version and --help exit cleanly. */
+    {
+        wchar_t gexe_w[MAX_PATH];
+        int gn = MultiByteToWideChar(CP_UTF8, 0, KC_TEST_GUI_EXE, -1, gexe_w, MAX_PATH);
+        KC_CHECK(gn > 0);
+        static const wchar_t *k_gui_args[2] = {L"--version", L"--help"};
+        for (size_t gi = 0U; gi < 2U; ++gi) {
+            STARTUPINFOW si;
+            PROCESS_INFORMATION pi;
+            memset(&si, 0, sizeof(si));
+            memset(&pi, 0, sizeof(pi));
+            si.cb = sizeof(si);
+            wchar_t cmd[MAX_PATH + 32];
+            _snwprintf(cmd, MAX_PATH + 32, L"\"%ls\" %ls", gexe_w, k_gui_args[gi]);
+            cmd[MAX_PATH + 31] = L'\0';
+            BOOL ok_g = CreateProcessW(gexe_w, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+            KC_CHECK(ok_g != FALSE);
+            KC_CHECK(WaitForSingleObject(pi.hProcess, 5000U) == WAIT_OBJECT_0);
+            DWORD ec = 999U;
+            KC_CHECK(GetExitCodeProcess(pi.hProcess, &ec) != FALSE && ec == 0U);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
         }
     }
 #endif

@@ -1,5 +1,6 @@
 #include "osd_win.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define KC_OSD_CLASS_NAME     L"KeychronMouseSuiteOsdClass"
@@ -70,54 +71,52 @@ static bool kc_osd_aa2x_begin(kc_osd_aa2x_t *aa, HDC ref_hdc, int w, int h, COLO
 }
 
 static void kc_osd_aa2x_end(kc_osd_aa2x_t *aa, HDC dst_hdc, int dst_x, int dst_y) {
-    if (!aa || !aa->dc || !aa->px || !dst_hdc) {
+    if (!aa) {
         return;
     }
-    GdiFlush();
-    int dw = aa->w / 2;
-    int dh = aa->h / 2;
-    BITMAPINFO bi;
-    memset(&bi, 0, sizeof(bi));
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = dw;
-    bi.bmiHeader.biHeight = -dh;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-
-    void *dbits = NULL;
-    HBITMAP dbmp = CreateDIBSection(dst_hdc, &bi, DIB_RGB_COLORS, &dbits, NULL, 0);
-    HDC ddc = CreateCompatibleDC(dst_hdc);
-    if (dbmp && dbits && ddc) {
-        HGDIOBJ old_d = SelectObject(ddc, dbmp);
-        uint32_t *out = (uint32_t *)dbits;
-        int sw = aa->w;
-        for (int y = 0; y < dh; ++y) {
-            const uint32_t *r0 = aa->px + (size_t)(y * 2) * (size_t)sw;
-            const uint32_t *r1 = r0 + sw;
-            uint32_t *drow = out + (size_t)y * (size_t)dw;
-            for (int x = 0; x < dw; ++x) {
-                uint32_t p00 = r0[x * 2];
-                uint32_t p01 = r0[x * 2 + 1];
-                uint32_t p10 = r1[x * 2];
-                uint32_t p11 = r1[x * 2 + 1];
-                uint32_t r = (((p00 >> 16) & 0xFFU) + ((p01 >> 16) & 0xFFU) +
-                              ((p10 >> 16) & 0xFFU) + ((p11 >> 16) & 0xFFU) + 2U) >> 2;
-                uint32_t g = (((p00 >> 8) & 0xFFU) + ((p01 >> 8) & 0xFFU) +
-                              ((p10 >> 8) & 0xFFU) + ((p11 >> 8) & 0xFFU) + 2U) >> 2;
-                uint32_t b = ((p00 & 0xFFU) + (p01 & 0xFFU) +
-                              (p10 & 0xFFU) + (p11 & 0xFFU) + 2U) >> 2;
-                drow[x] = 0xFF000000U | (r << 16) | (g << 8) | b;
+    if (aa->dc && aa->px && dst_hdc) {
+        GdiFlush();
+        int dw = aa->w / 2;
+        int dh = aa->h / 2;
+        uint32_t *out = (uint32_t *)malloc((size_t)dw * (size_t)dh * sizeof(uint32_t));
+        if (out) {
+            int sw = aa->w;
+            for (int y = 0; y < dh; ++y) {
+                const uint32_t *r0 = aa->px + (size_t)(y * 2) * (size_t)sw;
+                const uint32_t *r1 = r0 + sw;
+                uint32_t *drow = out + (size_t)y * (size_t)dw;
+                for (int x = 0; x < dw; ++x) {
+                    uint32_t p00 = r0[x * 2];
+                    uint32_t p01 = r0[x * 2 + 1];
+                    uint32_t p10 = r1[x * 2];
+                    uint32_t p11 = r1[x * 2 + 1];
+                    uint32_t r = (((p00 >> 16) & 0xFFU) + ((p01 >> 16) & 0xFFU) +
+                                  ((p10 >> 16) & 0xFFU) + ((p11 >> 16) & 0xFFU) + 2U) >> 2;
+                    uint32_t g = (((p00 >> 8) & 0xFFU) + ((p01 >> 8) & 0xFFU) +
+                                  ((p10 >> 8) & 0xFFU) + ((p11 >> 8) & 0xFFU) + 2U) >> 2;
+                    uint32_t b = ((p00 & 0xFFU) + (p01 & 0xFFU) +
+                                  (p10 & 0xFFU) + (p11 & 0xFFU) + 2U) >> 2;
+                    drow[x] = 0xFF000000U | (r << 16) | (g << 8) | b;
+                }
             }
+            BITMAPINFO bi;
+            memset(&bi, 0, sizeof(bi));
+            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bi.bmiHeader.biWidth = dw;
+            bi.bmiHeader.biHeight = -dh;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            SetDIBitsToDevice(dst_hdc, dst_x, dst_y, (DWORD)dw, (DWORD)dh,
+                              0, 0, 0, (UINT)dh, out, &bi, DIB_RGB_COLORS);
+            free(out);
         }
-        BitBlt(dst_hdc, dst_x, dst_y, dw, dh, ddc, 0, 0, SRCCOPY);
-        SelectObject(ddc, old_d);
     }
-    if (ddc) DeleteDC(ddc);
-    if (dbmp) DeleteObject(dbmp);
-    SelectObject(aa->dc, aa->old_bmp);
-    DeleteObject(aa->bmp);
-    DeleteDC(aa->dc);
+    if (aa->dc) {
+        if (aa->old_bmp) SelectObject(aa->dc, aa->old_bmp);
+        DeleteDC(aa->dc);
+    }
+    if (aa->bmp) DeleteObject(aa->bmp);
     memset(aa, 0, sizeof(*aa));
 }
 
@@ -184,7 +183,9 @@ static void kc_osd_apply_rounded_corners(HWND hwnd, int w, int h, int radius) {
     }
     HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius);
     if (rgn) {
-        SetWindowRgn(hwnd, rgn, TRUE);
+        if (SetWindowRgn(hwnd, rgn, TRUE) == 0) {
+            DeleteObject(rgn);
+        }
     }
 }
 
@@ -223,7 +224,31 @@ static void kc_osd_measure_and_place(kc_osd_t *osd) {
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &mi.rcWork, 0);
     }
 
-    UINT new_dpi = GetDpiForWindow(osd->hwnd);
+    UINT new_dpi = 0U;
+    {
+        typedef HRESULT (WINAPI *pfn_get_dpi_mon_t)(HMONITOR, int, UINT *, UINT *);
+        static bool s_shcore_loaded = false;
+        static pfn_get_dpi_mon_t s_get_dpi_mon = NULL;
+        if (!s_shcore_loaded) {
+            s_shcore_loaded = true;
+            HMODULE mod = LoadLibraryExW(L"shcore.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (mod) {
+                FARPROC p = GetProcAddress(mod, "GetDpiForMonitor");
+                if (p) {
+                    memcpy(&s_get_dpi_mon, &p, sizeof(s_get_dpi_mon));
+                }
+            }
+        }
+        if (s_get_dpi_mon) {
+            UINT dx = 0U, dy = 0U;
+            if (SUCCEEDED(s_get_dpi_mon(mon, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx >= 96U) {
+                new_dpi = dx;
+            }
+        }
+    }
+    if (new_dpi < 96U) {
+        new_dpi = GetDpiForWindow(osd->hwnd);
+    }
     if (new_dpi < 96U) {
         new_dpi = 96U;
     }
@@ -438,7 +463,12 @@ static LRESULT CALLBACK kc_osd_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                         osd->alpha = (BYTE)KC_OSD_TARGET_ALPHA;
                         SetLayeredWindowAttributes(hwnd, 0, osd->alpha, LWA_ALPHA);
                     }
+                    ULONGLONG hold_rem = (KC_OSD_FADE_IN_MS + KC_OSD_HOLD_MS) - elapsed;
+                    if (hold_rem > 0ULL) {
+                        SetTimer(hwnd, KC_OSD_TIMER_ID, (UINT)hold_rem, NULL);
+                    }
                 } else if (elapsed < KC_OSD_FADE_IN_MS + KC_OSD_HOLD_MS + KC_OSD_FADE_OUT_MS) {
+                    SetTimer(hwnd, KC_OSD_TIMER_ID, KC_OSD_TICK_MS, NULL);
                     ULONGLONG f = elapsed - (KC_OSD_FADE_IN_MS + KC_OSD_HOLD_MS);
                     ULONGLONG rem = KC_OSD_FADE_OUT_MS - f;
                     BYTE a = (BYTE)((rem * KC_OSD_TARGET_ALPHA) / KC_OSD_FADE_OUT_MS);

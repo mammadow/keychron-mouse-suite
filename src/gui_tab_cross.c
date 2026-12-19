@@ -20,19 +20,11 @@ static HWND kc_mk7(HWND parent, HINSTANCE hi, HFONT font,
 }
 
 static void kc_t7_utf8_to_wide(const char *s, wchar_t *out, size_t cap) {
-    if (!out || cap == 0U) return;
-    out[0] = L'\0';
-    if (!s || !s[0]) return;
-    MultiByteToWideChar(CP_UTF8, 0U, s, -1, out, (int)cap);
-    out[cap - 1U] = L'\0';
+    kc_gui_utf8_to_wide(s, out, cap);
 }
 
 static void kc_t7_wide_to_utf8(const wchar_t *ws, char *out, size_t cap) {
-    if (!out || cap == 0U) return;
-    out[0] = '\0';
-    if (!ws || !ws[0]) return;
-    WideCharToMultiByte(CP_UTF8, 0U, ws, -1, out, (int)cap, NULL, NULL);
-    out[cap - 1U] = '\0';
+    kc_gui_wide_to_utf8(ws, out, cap);
 }
 
 bool kc_gui_cross_create_page(kc_gui_app_t *app) {
@@ -267,6 +259,19 @@ void kc_gui_cross_layout(kc_gui_app_t *app, const RECT *page_rc) {
 
 void kc_gui_cross_sync(kc_gui_app_t *app) {
     if (!app->tab_pages[6]) return;
+    if (!app->cross) {
+        SetWindowTextW(kc_t7(app, IDC_XSCR_STATUS_LBL),
+                       L"Standby \x00B7 Open Cross-Screen tab to start LAN discovery.");
+        SetWindowTextW(kc_t7(app, IDC_XSCR_PAIR_LBL), L"6-Digit PIN (optional or when prompted):");
+        EnableWindow(kc_t7(app, IDC_XSCR_PAIR_OK), FALSE);
+        EnableWindow(kc_t7(app, IDC_XSCR_PAIR_NO), FALSE);
+        EnableWindow(kc_t7(app, IDC_XSCR_TOGGLE_REM), FALSE);
+        EnableWindow(kc_t7(app, IDC_XSCR_DISCONN_BTN), FALSE);
+        EnableWindow(kc_t7(app, IDC_XSCR_SEND_CLIP), FALSE);
+        EnableWindow(kc_t7(app, IDC_XSCR_SEND_FILE), FALSE);
+        InvalidateRect(kc_t7(app, IDC_XSCR_DIAGRAM), NULL, FALSE);
+        return;
+    }
     kc_cross_ui_snapshot_t st;
     kc_cross_engine_get_snapshot(app->cross, &st);
 
@@ -378,6 +383,7 @@ void kc_gui_cross_sync(kc_gui_app_t *app) {
 }
 
 static void kc_t7_save_cfg_from_ui(kc_gui_app_t *app) {
+    if (!app->cross) return;
     kc_cross_ui_snapshot_t st;
     kc_cross_engine_get_snapshot(app->cross, &st);
     kc_cross_config_t cfg = st.cfg;
@@ -394,7 +400,7 @@ static void kc_t7_save_cfg_from_ui(kc_gui_app_t *app) {
 
 bool kc_gui_cross_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl) {
     (void)ctrl;
-    if (app->suppressing_sync) return false;
+    if (app->suppressing_sync || !app->cross) return false;
     if (code != BN_CLICKED && code != CBN_SELCHANGE) return false;
 
     if (id == IDC_XSCR_CONNECT_BTN && code == BN_CLICKED) {
@@ -486,7 +492,7 @@ bool kc_gui_cross_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctr
 }
 
 bool kc_gui_cross_handle_notify(kc_gui_app_t *app, const NMHDR *nm) {
-    if (!nm) return false;
+    if (!nm || !app->cross) return false;
     if (nm->idFrom == IDC_XSCR_PEERS_LV && (nm->code == NM_CLICK || nm->code == NM_DBLCLK)) {
         const NMITEMACTIVATE *ia = (const NMITEMACTIVATE *)nm;
         if (ia->iItem >= 0) {
@@ -507,17 +513,18 @@ bool kc_gui_cross_handle_notify(kc_gui_app_t *app, const NMHDR *nm) {
     return false;
 }
 
-static void kc_t7_draw_screen_text(HDC hdc, const kc_gui_theme_t *th, const RECT *rc,
-                                   const wchar_t *title, const wchar_t *sub,
+static void kc_t7_draw_screen_text(HDC hdc, const kc_gui_app_t *app, const kc_gui_theme_t *th,
+                                   const RECT *rc, const wchar_t *title, const wchar_t *sub,
                                    HFONT fbold, HFONT fsmall) {
+    int px = kc_scale(app, 12);
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ of = SelectObject(hdc, fbold);
     SetTextColor(hdc, th->text_primary);
-    RECT r1 = {rc->left + 12, rc->top + 10, rc->right - 12, rc->top + 32};
+    RECT r1 = {rc->left + px, rc->top + kc_scale(app, 10), rc->right - px, rc->top + kc_scale(app, 32)};
     DrawTextW(hdc, title, -1, &r1, DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(hdc, fsmall);
     SetTextColor(hdc, th->text_muted);
-    RECT r2 = {rc->left + 12, rc->top + 34, rc->right - 12, rc->bottom - 6};
+    RECT r2 = {rc->left + px, rc->top + kc_scale(app, 34), rc->right - px, rc->bottom - kc_scale(app, 6)};
     DrawTextW(hdc, sub, -1, &r2, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
     SelectObject(hdc, of);
 }
@@ -545,10 +552,17 @@ bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) 
     FillRect(mem, &local_rc, th->br_card);
 
     kc_cross_ui_snapshot_t st;
-    kc_cross_engine_get_snapshot(app->cross, &st);
+    memset(&st, 0, sizeof(st));
+    if (app->cross) {
+        kc_cross_engine_get_snapshot(app->cross, &st);
+    } else {
+        snprintf(st.local_host, sizeof(st.local_host), "Standby");
+        snprintf(st.local_ip, sizeof(st.local_ip), "Open Cross-Screen");
+    }
 
     int box_w = (w * 34) / 100;
-    if (box_w < 180) box_w = 180;
+    int min_bw = kc_scale(app, 180);
+    if (box_w < min_bw) box_w = min_bw;
     int pad_x = kc_scale(app, 18);
     RECT r_left = {pad_x, 4, pad_x + box_w, h - 4};
     RECT r_right = {w - pad_x - box_w, 4, w - pad_x, h - 4};
@@ -656,7 +670,7 @@ bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) 
         kc_theme_aa2x_end(&aa, mem, 0, 0);
     }
 
-    kc_t7_draw_screen_text(mem, th, &r_left, lh, lsub, app->font_bold, app->font_small);
+    kc_t7_draw_screen_text(mem, app, th, &r_left, lh, lsub, app->font_bold, app->font_small);
 
     wchar_t rh[64] = L"Waiting for Peer", rsub[128] = L"Select a discovered host below\nor enter LAN IP";
     if (conn || st.state == KC_CROSS_PAIR_PENDING) {
@@ -668,7 +682,7 @@ bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) 
                    rip, (unsigned)st.connected_peer_w, (unsigned)st.connected_peer_h);
     }
     rsub[127] = L'\0';
-    kc_t7_draw_screen_text(mem, th, &r_right, rh, rsub, app->font_bold, app->font_small);
+    kc_t7_draw_screen_text(mem, app, th, &r_right, rh, rsub, app->font_bold, app->font_small);
 
     SetBkMode(mem, TRANSPARENT);
     SetTextColor(mem, conn ? th->text_primary : th->text_secondary);
@@ -684,13 +698,15 @@ bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) 
 }
 
 void kc_gui_cross_handle_drop(kc_gui_app_t *app, HDROP hdrop) {
-    if (!app || !hdrop) return;
-    UINT cnt = DragQueryFileW(hdrop, 0xFFFFFFFFU, NULL, 0U);
-    if (cnt > 0U) {
-        wchar_t path[MAX_PATH] = L"";
-        if (DragQueryFileW(hdrop, 0U, path, MAX_PATH) > 0U) {
-            if (!kc_cross_engine_send_file(app->cross, path)) {
-                kc_gui_set_status(app, L"Connect to a peer with File Transfer enabled before dropping files.");
+    if (!hdrop) return;
+    if (app && app->cross) {
+        UINT cnt = DragQueryFileW(hdrop, 0xFFFFFFFFU, NULL, 0U);
+        if (cnt > 0U) {
+            wchar_t path[MAX_PATH] = L"";
+            if (DragQueryFileW(hdrop, 0U, path, MAX_PATH) > 0U) {
+                if (!kc_cross_engine_send_file(app->cross, path)) {
+                    kc_gui_set_status(app, L"Connect to a peer with File Transfer enabled before dropping files.");
+                }
             }
         }
     }

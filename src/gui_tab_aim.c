@@ -655,6 +655,7 @@ static LRESULT CALLBACK kc_arena_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
 }
 
 static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
+    if (!app || !app->hwnd || app->modal_depth > 0) return false;
     static const wchar_t *k_cls = L"KeychronAimArenaWnd";
     WNDCLASSEXW wc;
     memset(&wc, 0, sizeof(wc));
@@ -668,9 +669,12 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
     }
 
     MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
     mi.cbSize = sizeof(mi);
     HMONITOR mon = MonitorFromWindow(app->hwnd, MONITOR_DEFAULTTONEAREST);
-    GetMonitorInfoW(mon, &mi);
+    if (!GetMonitorInfoW(mon, &mi)) {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mi.rcWork, 0);
+    }
     int mw = mi.rcWork.right - mi.rcWork.left;
     int mh = mi.rcWork.bottom - mi.rcWork.top;
     int aw = (mw * 88) / 100;
@@ -708,15 +712,16 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
         kc_aim_transform_init(&st->tf, &cfg);
     }
 
+    const wchar_t *ui_font = kc_theme_ui_font_name();
     st->font_big = CreateFontW(-kc_scale(app, 22), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, ui_font);
     st->font_med = CreateFontW(-kc_scale(app, 15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, ui_font);
     st->font_small = CreateFontW(-kc_scale(app, 13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, ui_font);
 
     HWND w = CreateWindowExW(
         WS_EX_TOPMOST, k_cls,
@@ -731,6 +736,7 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
         return false;
     }
 
+    app->modal_depth++;
     EnableWindow(app->hwnd, FALSE);
     SetForegroundWindow(w);
     SetFocus(w);
@@ -752,11 +758,12 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
 
     HWND leftover = st->hwnd;
     kc_arena_release_cursor(st);
+    EnableWindow(app->hwnd, TRUE);
+    SetForegroundWindow(app->hwnd);
     if (leftover && IsWindow(leftover)) {
         DestroyWindow(leftover);
     }
-    EnableWindow(app->hwnd, TRUE);
-    SetForegroundWindow(app->hwnd);
+    app->modal_depth--;
 
     if (st->raw_failed) {
         MessageBoxW(app->hwnd,
@@ -1256,9 +1263,25 @@ bool kc_gui_aim_handle_scroll(kc_gui_app_t *app, HWND bar, WORD sb_code) {
         if (pos < 0) pos = 0;
         if (pos > 100) pos = 100;
         app->aim.strength_pct = (uint8_t)pos;
-        kc_gui_aim_sync(app);
-        if (sb_code == TB_ENDTRACK) {
-            kc_aim_save_persist(&app->aim);
+        if (sb_code == TB_THUMBTRACK) {
+            wchar_t pct_w[16];
+            _snwprintf(pct_w, 16, L"%u%%", (unsigned)app->aim.strength_pct);
+            SetWindowTextW(kc_t5(app, IDC_AIM_STRENGTH_VAL), pct_w);
+            kc_ra_profile_fields_t cfg;
+            kc_t5_active_cfg(app, &cfg);
+            wchar_t par_w[256];
+            _snwprintf(par_w, 256,
+                       L"Rotation: %+.2f deg   |   Output DPI: %.1f (NoAccel 1:1)\r\n"
+                       L"Y/X ratio: %.4f   |   L/R ratio: %.4f   |   U/D ratio: %.4f",
+                       cfg.rotation_deg, cfg.output_dpi,
+                       cfg.yx_ratio, cfg.lr_ratio, cfg.ud_ratio);
+            par_w[255] = L'\0';
+            SetWindowTextW(kc_t5(app, IDC_AIM_PARAMS_ED), par_w);
+        } else {
+            kc_gui_aim_sync(app);
+            if (sb_code == TB_ENDTRACK) {
+                kc_aim_save_persist(&app->aim);
+            }
         }
         return true;
     }

@@ -437,7 +437,7 @@ bool kc_autostart_set_at(const wchar_t *run_subkey,
         return false;
     }
     size_t exe_len = wcslen(exe_path);
-    if (exe_len == 0U || exe_len >= KC_MAX_LONG_PATH_CHARS - 96U) {
+    if (exe_len == 0U || exe_len >= KC_MAX_LONG_PATH_CHARS - 96U || exe_path[exe_len - 1U] == L'\\') {
         return false;
     }
 
@@ -473,7 +473,6 @@ bool kc_autostart_set_at(const wchar_t *run_subkey,
             free(cmd);
             return false;
         }
-        pos += n;
     }
     cmd[cap - 1U] = L'\0';
 
@@ -659,10 +658,20 @@ void kc_protector_save(const kc_protector_persist_t *p) {
 static bool kc_cfg_get_named_dir(const wchar_t *folder, wchar_t out_dir[MAX_PATH], bool create_dir) {
     wchar_t appdata[MAX_PATH];
     DWORD n = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
-    if (n == 0U || n >= MAX_PATH - 64U) {
+    if (n < 3U || n >= MAX_PATH - 64U) {
         return false;
     }
-    _snwprintf(out_dir, MAX_PATH, L"%ls\\%ls", appdata, folder);
+    bool drive_ok = ((appdata[0] >= L'A' && appdata[0] <= L'Z') ||
+                     (appdata[0] >= L'a' && appdata[0] <= L'z')) &&
+                    appdata[1] == L':' && appdata[2] == L'\\';
+    if (!drive_ok || wcsstr(appdata, L"..") != NULL) {
+        return false;
+    }
+    int dn = _snwprintf(out_dir, MAX_PATH, L"%ls\\%ls", appdata, folder);
+    if (dn <= 0 || dn >= MAX_PATH) {
+        out_dir[0] = L'\0';
+        return false;
+    }
     out_dir[MAX_PATH - 1U] = L'\0';
     if (create_dir) {
         CreateDirectoryW(out_dir, NULL);
@@ -704,28 +713,46 @@ static bool kc_cfg_read_file_utf8(const wchar_t *path, char **out_buf, size_t *o
     return true;
 }
 
-bool kc_write_file_atomic_w(const wchar_t *path, const char *data, size_t len) {
-    if (!path || !path[0] || !data || len == 0U) {
-        return false;
-    }
-    wchar_t tmp[MAX_PATH + 32];
-    int tn = _snwprintf(tmp, MAX_PATH + 32, L"%ls.%lu.tmp", path, (unsigned long)GetCurrentProcessId());
-    if (tn <= 0 || tn >= MAX_PATH + 32) {
-        return false;
-    }
-    tmp[MAX_PATH + 31] = L'\0';
+static volatile LONG g_kc_cfg_tmp_seq = 0;
 
-    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0U, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+bool kc_write_file_atomic_w(const wchar_t *path, const char *data, size_t len) {
+    if (!path || !path[0] || !data || len == 0U || len > 0x7FFFFFFFU) {
+        return false;
+    }
+    wchar_t tmp[MAX_PATH + 64];
+    LONG seq = InterlockedIncrement(&g_kc_cfg_tmp_seq);
+    int tn = _snwprintf(tmp, MAX_PATH + 64, L"%ls.%lu.%lu.%ld.tmp",
+                        path,
+                        (unsigned long)GetCurrentProcessId(),
+                        (unsigned long)GetCurrentThreadId(),
+                        (long)seq);
+    if (tn <= 0 || tn >= MAX_PATH + 64) {
+        return false;
+    }
+    tmp[MAX_PATH + 63] = L'\0';
+
+    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0U, NULL, CREATE_NEW,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         return false;
     }
-    DWORD wr = 0U;
-    BOOL ok = WriteFile(h, data, (DWORD)len, &wr, NULL);
-    if (ok && wr == (DWORD)len) {
+    size_t written = 0U;
+    BOOL ok = TRUE;
+    while (written < len) {
+        size_t rem = len - written;
+        DWORD want = (rem > 0x40000000U) ? 0x40000000U : (DWORD)rem;
+        DWORD wr = 0U;
+        if (!WriteFile(h, data + written, want, &wr, NULL) || wr == 0U) {
+            ok = FALSE;
+            break;
+        }
+        written += (size_t)wr;
+    }
+    if (ok && written == len) {
         FlushFileBuffers(h);
     }
     CloseHandle(h);
-    if (!ok || wr != (DWORD)len) {
+    if (!ok || written != len) {
         DeleteFileW(tmp);
         return false;
     }
@@ -843,6 +870,9 @@ size_t kc_batt_history_load_win(kc_batt_sample_t *out_samples, size_t cap) {
         return 0U;
     }
     HANDLE mtx = kc_batt_history_lock();
+    if (!mtx) {
+        return 0U;
+    }
     char *csv = NULL;
     size_t len = 0U;
     bool got = kc_cfg_read_file_utf8(path, &csv, &len);
@@ -864,6 +894,9 @@ bool kc_batt_history_record_win(const kc_batt_sample_t *sample) {
         return false;
     }
     HANDLE mtx = kc_batt_history_lock();
+    if (!mtx) {
+        return false;
+    }
     kc_batt_sample_t *ring = (kc_batt_sample_t *)calloc(KC_BATT_HIST_MAX, sizeof(kc_batt_sample_t));
     size_t csv_cap = 65536U;
     char *csv_out = (char *)malloc(csv_cap);
@@ -904,6 +937,9 @@ bool kc_batt_history_clear_win(void) {
         return true;
     }
     HANDLE mtx = kc_batt_history_lock();
+    if (!mtx) {
+        return false;
+    }
     BOOL ok = DeleteFileW(path);
     DWORD err = GetLastError();
     kc_batt_history_unlock(mtx);

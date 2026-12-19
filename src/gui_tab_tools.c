@@ -93,6 +93,10 @@ static void kc_t8_build_wav_samples(void) {
     }
 }
 
+void kc_gui_tools_stop_sound(void) {
+    PlaySoundW(NULL, NULL, 0);
+}
+
 void kc_gui_tools_on_global_key(kc_gui_app_t *app, WPARAM vk) {
     (void)vk;
     if (!app || !app->tools_sound_enabled) return;
@@ -130,7 +134,7 @@ static void kc_t8_recompute_typing(kc_gui_app_t *app) {
         }
         if (n_typed > n_target) errs += (int)(n_typed - n_target);
         s_typ_errs = errs;
-        s_typ_acc = (n_typed > 0U) ? (int)((ok_cnt * 100) / (int)n_typed) : 100;
+        s_typ_acc = (int)((ok_cnt * 100) / (int)n_typed);
         ULONGLONG elapsed = GetTickCount64() - s_typ_start_ms;
         if (elapsed < 400ULL) elapsed = 400ULL;
         double mins = (double)elapsed / 60000.0;
@@ -150,7 +154,6 @@ bool kc_gui_tools_create_page(kc_gui_app_t *app) {
     HINSTANCE hi = app->hinst;
     HFONT fui = app->font_ui;
     HFONT fb = app->font_bold;
-    kc_t8_build_wav_samples();
 
     app->page_card_count[7] = 3;
     wcsncpy(app->page_cards[7][0].title, L"Key & Mouse Sound Lab", 95);
@@ -307,7 +310,7 @@ void kc_gui_tools_sync(kc_gui_app_t *app) {
         const wchar_t *lname = (app->dev.link == KC_LINK_USB) ? L"Wired USB"
                              : ((app->dev.link == KC_LINK_24G) ? L"2.4G Wireless" : L"Bluetooth");
         wchar_t fw[24];
-        MultiByteToWideChar(CP_UTF8, 0U, app->dev.mouse_fw, -1, fw, 24);
+        kc_gui_utf8_to_wide(app->dev.mouse_fw, fw, 24U);
         wchar_t feats[160] = L"";
         if (f->fps20k_support) {
             wcsncat(feats, feats[0] ? L", 20K FPS" : L"20K FPS", 159U - wcslen(feats));

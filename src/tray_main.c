@@ -821,7 +821,10 @@ static void kc_launch_mouse_gui(kc_tray_app_t *app, const wchar_t *extra_args) {
     *slash = L'\0';
 
     wchar_t gui_exe[MAX_PATH];
-    _snwprintf(gui_exe, MAX_PATH, L"%ls\\keychron-mouse-gui.exe", exe_dir);
+    int gn = _snwprintf(gui_exe, MAX_PATH, L"%ls\\keychron-mouse-gui.exe", exe_dir);
+    if (gn <= 0 || gn >= MAX_PATH) {
+        return;
+    }
     gui_exe[MAX_PATH - 1U] = L'\0';
 
     DWORD attrs = GetFileAttributesW(gui_exe);
@@ -834,10 +837,14 @@ static void kc_launch_mouse_gui(kc_tray_app_t *app, const wchar_t *extra_args) {
     }
 
     wchar_t cmd[MAX_PATH + 64];
+    int cn = 0;
     if (extra_args && extra_args[0] != L'\0') {
-        _snwprintf(cmd, MAX_PATH + 64, L"\"%ls\" %ls", gui_exe, extra_args);
+        cn = _snwprintf(cmd, MAX_PATH + 64, L"\"%ls\" %ls", gui_exe, extra_args);
     } else {
-        _snwprintf(cmd, MAX_PATH + 64, L"\"%ls\"", gui_exe);
+        cn = _snwprintf(cmd, MAX_PATH + 64, L"\"%ls\"", gui_exe);
+    }
+    if (cn <= 0 || cn >= MAX_PATH + 64) {
+        return;
     }
     cmd[MAX_PATH + 63U] = L'\0';
 
@@ -1004,7 +1011,9 @@ static void kc_tray_reload_m7_config(kc_tray_app_t *app) {
     app->scroll_enhance = lib->scroll_enhance;
     LeaveCriticalSection(&app->state_lock);
     free(lib);
+    EnterCriticalSection(&app->state_lock);
     app->assist_last_target = -1;
+    LeaveCriticalSection(&app->state_lock);
     app->last_fg_exe[0] = '\0';
     kc_tray_update_fg_hook(app);
     kc_tray_update_scroll_hook(app);
@@ -1023,7 +1032,9 @@ static void kc_tray_save_assist_enabled(kc_tray_app_t *app, bool enabled) {
     LeaveCriticalSection(&app->state_lock);
     free(lib);
 
+    EnterCriticalSection(&app->state_lock);
     app->assist_last_target = -1;
+    LeaveCriticalSection(&app->state_lock);
     app->last_fg_exe[0] = '\0';
     kc_tray_update_fg_hook(app);
 
@@ -1043,8 +1054,13 @@ static void kc_tray_post_osd_leds(kc_tray_app_t *app,
     if (!app || !app->hwnd || !title || title[0] == L'\0') {
         return;
     }
-    if (!force && !app->settings.osd_enabled) {
-        return;
+    if (!force) {
+        EnterCriticalSection(&app->state_lock);
+        bool osd_en = app->settings.osd_enabled;
+        LeaveCriticalSection(&app->state_lock);
+        if (!osd_en) {
+            return;
+        }
     }
     kc_osd_msg_t *msg = (kc_osd_msg_t *)calloc(1U, sizeof(kc_osd_msg_t));
     if (!msg) {
@@ -1638,37 +1654,61 @@ static DWORD WINAPI kc_monitor_proc(LPVOID param) {
     return 0;
 }
 
-static PACL kc_ipc_create_user_acl(SECURITY_DESCRIPTOR *sd) {
+static bool kc_ipc_create_user_acl(SECURITY_DESCRIPTOR *sd, PACL *out_dacl, PACL *out_sacl) {
+    *out_dacl = NULL;
+    *out_sacl = NULL;
     if (!InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION)) {
-        return NULL;
+        return false;
     }
     HANDLE tok = NULL;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
-        return NULL;
+        return false;
     }
     uint8_t tbuf[128];
     DWORD tsz = 0U;
     BOOL ok = GetTokenInformation(tok, TokenUser, tbuf, sizeof(tbuf), &tsz);
     CloseHandle(tok);
     if (!ok) {
-        return NULL;
+        return false;
     }
     const TOKEN_USER *tu = (const TOKEN_USER *)tbuf;
     if (!tu->User.Sid || !IsValidSid(tu->User.Sid)) {
-        return NULL;
+        return false;
     }
-    DWORD acl_sz = (DWORD)(sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(tu->User.Sid));
-    PACL acl = (PACL)LocalAlloc(LPTR, acl_sz);
-    if (!acl) {
-        return NULL;
+    DWORD dacl_sz = (DWORD)(sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(tu->User.Sid));
+    PACL dacl = (PACL)LocalAlloc(LPTR, dacl_sz);
+    if (!dacl) {
+        return false;
     }
-    if (!InitializeAcl(acl, acl_sz, ACL_REVISION) ||
-        !AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, tu->User.Sid) ||
-        !SetSecurityDescriptorDacl(sd, TRUE, acl, FALSE)) {
-        LocalFree(acl);
-        return NULL;
+    if (!InitializeAcl(dacl, dacl_sz, ACL_REVISION) ||
+        !AddAccessAllowedAce(dacl, ACL_REVISION, FILE_GENERIC_READ | FILE_GENERIC_WRITE, tu->User.Sid) ||
+        !SetSecurityDescriptorDacl(sd, TRUE, dacl, FALSE)) {
+        LocalFree(dacl);
+        return false;
     }
-    return acl;
+
+    SID_IDENTIFIER_AUTHORITY ml_auth = { {0, 0, 0, 0, 0, 16} }; /* SECURITY_MANDATORY_LABEL_AUTHORITY */
+    PSID med_sid = NULL;
+    if (!AllocateAndInitializeSid(&ml_auth, 1, 0x00002000U /* SECURITY_MANDATORY_MEDIUM_RID */,
+                                  0, 0, 0, 0, 0, 0, 0, &med_sid)) {
+        LocalFree(dacl);
+        return false;
+    }
+    DWORD sacl_sz = (DWORD)(sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) - sizeof(DWORD) + GetLengthSid(med_sid));
+    PACL sacl = (PACL)LocalAlloc(LPTR, sacl_sz);
+    if (!sacl ||
+        !InitializeAcl(sacl, sacl_sz, ACL_REVISION) ||
+        !AddMandatoryAce(sacl, ACL_REVISION, 0, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, med_sid) ||
+        !SetSecurityDescriptorSacl(sd, TRUE, sacl, FALSE)) {
+        FreeSid(med_sid);
+        if (sacl) LocalFree(sacl);
+        LocalFree(dacl);
+        return false;
+    }
+    FreeSid(med_sid);
+    *out_dacl = dacl;
+    *out_sacl = sacl;
+    return true;
 }
 
 static void kc_ipc_handle_line(kc_tray_app_t *app, const char *req_line, char *resp, size_t resp_cap) {
@@ -1731,7 +1771,9 @@ static void kc_ipc_handle_line(kc_tray_app_t *app, const char *req_line, char *r
             snprintf(resp, resp_cap, "{\"ok\":true,\"queued\":\"refresh\"}\n");
             break;
         case KC_IPC_PROFILE:
+            EnterCriticalSection(&app->state_lock);
             app->assist_last_target = cmd.int_arg - 1;
+            LeaveCriticalSection(&app->state_lock);
             kc_tray_queue_profile_switch(app, cmd.int_arg - 1, true, true);
             snprintf(resp, resp_cap, "{\"ok\":true,\"profile\":%d}\n", cmd.int_arg);
             break;
@@ -1788,8 +1830,9 @@ static void kc_ipc_handle_line(kc_tray_app_t *app, const char *req_line, char *r
 static DWORD WINAPI kc_ipc_proc(LPVOID param) {
     kc_tray_app_t *app = (kc_tray_app_t *)param;
     SECURITY_DESCRIPTOR sd;
-    PACL acl = kc_ipc_create_user_acl(&sd);
-    if (!acl) {
+    PACL dacl = NULL;
+    PACL sacl = NULL;
+    if (!kc_ipc_create_user_acl(&sd, &dacl, &sacl)) {
         return 1;
     }
     SECURITY_ATTRIBUTES sa;
@@ -1806,7 +1849,8 @@ static DWORD WINAPI kc_ipc_proc(LPVOID param) {
         512U,
         0U,
         &sa);
-    LocalFree(acl);
+    LocalFree(dacl);
+    LocalFree(sacl);
     if (pipe == INVALID_HANDLE_VALUE) {
         return 1;
     }
@@ -1842,29 +1886,57 @@ static DWORD WINAPI kc_ipc_proc(LPVOID param) {
             }
         }
         if (!connected) {
+            DisconnectNamedPipe(pipe);
+            WaitForSingleObject(app->stop_event, 50U);
             continue;
         }
 
         char req[512];
         memset(req, 0, sizeof(req));
-        OVERLAPPED rov;
-        memset(&rov, 0, sizeof(rov));
-        ResetEvent(io_ev);
-        rov.hEvent = io_ev;
-        DWORD rd = 0U;
-        BOOL rok = ReadFile(pipe, req, sizeof(req) - 1U, &rd, &rov);
-        if (!rok && GetLastError() == ERROR_IO_PENDING) {
-            HANDLE w[2] = {app->stop_event, io_ev};
-            if (WaitForMultipleObjects(2, w, FALSE, 2000U) == WAIT_OBJECT_0 + 1U) {
-                rok = GetOverlappedResult(pipe, &rov, &rd, FALSE);
-            } else {
-                CancelIoEx(pipe, &rov);
-                GetOverlappedResult(pipe, &rov, &rd, TRUE);
+        size_t total_rd = 0U;
+        bool rok = true;
+        ULONGLONG deadline = GetTickCount64() + 2000ULL;
+        while (total_rd < sizeof(req) - 1U) {
+            ULONGLONG now = GetTickCount64();
+            if (now >= deadline) {
+                rok = false;
+                break;
+            }
+            DWORD rem_ms = (DWORD)(deadline - now);
+            OVERLAPPED rov;
+            memset(&rov, 0, sizeof(rov));
+            ResetEvent(io_ev);
+            rov.hEvent = io_ev;
+            DWORD rd = 0U;
+            BOOL ok_chunk = ReadFile(pipe, req + total_rd, (DWORD)(sizeof(req) - 1U - total_rd), &rd, &rov);
+            if (!ok_chunk && GetLastError() == ERROR_IO_PENDING) {
+                HANDLE w[2] = {app->stop_event, io_ev};
+                if (WaitForMultipleObjects(2, w, FALSE, rem_ms) == WAIT_OBJECT_0 + 1U) {
+                    ok_chunk = GetOverlappedResult(pipe, &rov, &rd, FALSE);
+                } else {
+                    CancelIoEx(pipe, &rov);
+                    GetOverlappedResult(pipe, &rov, &rd, TRUE);
+                    ok_chunk = FALSE;
+                }
+            }
+            if (!ok_chunk) {
+                DWORD rerr = GetLastError();
+                if (rerr == ERROR_BROKEN_PIPE && total_rd > 0U) {
+                    break;
+                }
+                rok = false;
+                break;
+            }
+            if (rd == 0U) {
+                break;
+            }
+            total_rd += (size_t)rd;
+            if (memchr(req, '\n', total_rd) != NULL) {
+                break;
             }
         }
-        if (rok && rd > 0U) {
-            if (rd >= sizeof(req)) rd = sizeof(req) - 1U;
-            req[rd] = '\0';
+        if (rok && total_rd > 0U) {
+            req[total_rd] = '\0';
             char resp[512];
             kc_ipc_handle_line(app, req, resp, sizeof(resp));
             DWORD rlen = (DWORD)strlen(resp);
@@ -1883,7 +1955,6 @@ static DWORD WINAPI kc_ipc_proc(LPVOID param) {
                     GetOverlappedResult(pipe, &wov, &wr_bytes, TRUE);
                 }
             }
-            FlushFileBuffers(pipe);
         }
         DisconnectNamedPipe(pipe);
     }
@@ -2507,7 +2578,9 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
 
     if (cmd >= IDM_PROF_0 && cmd < IDM_PROF_0 + KC_M7_MAX_PROFILES) {
         int p = (int)(cmd - IDM_PROF_0);
+        EnterCriticalSection(&app->state_lock);
         app->assist_last_target = p;
+        LeaveCriticalSection(&app->state_lock);
         kc_tray_queue_profile_switch(app, p, true, true);
         return;
     }
@@ -2519,17 +2592,20 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
         case IDM_ASSIST_MANAGE:
             kc_launch_mouse_gui(app, L"--tab assist");
             break;
-        case IDM_OSD_TOGGLE:
+        case IDM_OSD_TOGGLE: {
             EnterCriticalSection(&app->state_lock);
             app->settings.osd_enabled = !app->settings.osd_enabled;
-            kc_settings_save(&app->settings);
+            kc_tray_settings_t snap = app->settings;
+            bool now_osd = snap.osd_enabled;
             LeaveCriticalSection(&app->state_lock);
-            if (app->settings.osd_enabled) {
+            kc_settings_save(&snap);
+            if (now_osd) {
                 kc_tray_post_osd(app, L"On-Screen Display Enabled",
                                  L"Shows brief toast on profile/DPI/rate switches",
                                  RGB(255, 106, 43), true);
             }
             break;
+        }
         case IDM_PROT_HISTORY:
             kc_launch_mouse_gui(app, L"--history");
             break;
@@ -2789,7 +2865,9 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             return 0;
 
         case WM_APP_ASSIST_FAIL:
+            EnterCriticalSection(&app->state_lock);
             app->assist_last_target = -1;
+            LeaveCriticalSection(&app->state_lock);
             app->last_fg_exe[0] = '\0';
             return 0;
 
@@ -3021,6 +3099,22 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 LeaveCriticalSection(&app->state_lock);
             } else if (wparam == TIMER_ASSIST_SWITCH) {
                 KillTimer(hwnd, TIMER_ASSIST_SWITCH);
+            {
+                MSG qmsg;
+                while (PeekMessageW(&qmsg, hwnd, WM_APP_UPDATE_CHECK_DONE, WM_APP_OSD_NOTIFY, PM_REMOVE)) {
+                    if (qmsg.message == WM_APP_UPDATE_CHECK_DONE && qmsg.lParam) {
+                        free((void *)qmsg.lParam);
+                    } else if (qmsg.message == WM_APP_UPDATE_INSTALL_DONE && qmsg.lParam) {
+                        kc_update_install_result_t *res = (kc_update_install_result_t *)qmsg.lParam;
+                        if (res->ok) {
+                            kc_updater_cleanup_dir(res->work_dir);
+                        }
+                        free(res);
+                    } else if (qmsg.message == WM_APP_OSD_NOTIFY && qmsg.lParam) {
+                        free((void *)qmsg.lParam);
+                    }
+                }
+            }
                 if (!app->assist.enabled || app->pending_fg_exe[0] == L'\0') {
                     return 0;
                 }
@@ -3035,32 +3129,36 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (fg_norm[0] == '\0' || kc_m7_assist_is_ignored_exe(fg_norm)) {
                     return 0;
                 }
-                if (app->last_fg_exe[0] != '\0' && _stricmp(app->last_fg_exe, fg_norm) == 0 &&
-                    app->assist_last_target >= 0) {
-                    return 0;
-                }
-                snprintf(app->last_fg_exe, sizeof(app->last_fg_exe), "%s", fg_norm);
-
                 EnterCriticalSection(&app->state_lock);
+                int prev_target = app->assist_last_target;
                 bool is_ble = (app->hid_session.active_link == KC_LINK_BLE);
                 bool telem_valid = app->hid_session.telemetry.valid;
                 uint8_t cur_prof = app->hid_session.telemetry.profile_current;
                 kc_m7_assist_config_t cfg_copy = app->assist;
                 LeaveCriticalSection(&app->state_lock);
+                if (app->last_fg_exe[0] != '\0' && _stricmp(app->last_fg_exe, fg_norm) == 0 &&
+                    prev_target >= 0) {
+                    return 0;
+                }
+                snprintf(app->last_fg_exe, sizeof(app->last_fg_exe), "%s", fg_norm);
                 if (is_ble) {
                     return 0;
                 }
 
                 uint8_t target_prof = 0U;
                 if (kc_m7_assist_match_exe(&cfg_copy, fg_norm, &target_prof)) {
-                    bool already_active = (app->assist_last_target == (int)target_prof) ||
+                    bool already_active = (prev_target == (int)target_prof) ||
                                           (telem_valid && cur_prof == target_prof &&
-                                           app->assist_last_target < 0);
+                                           prev_target < 0);
                     if (!already_active) {
+                        EnterCriticalSection(&app->state_lock);
                         app->assist_last_target = (int)target_prof;
+                        LeaveCriticalSection(&app->state_lock);
                         kc_tray_queue_profile_switch(app, (int)target_prof, false, true);
-                    } else if (app->assist_last_target < 0) {
+                    } else if (prev_target < 0) {
+                        EnterCriticalSection(&app->state_lock);
                         app->assist_last_target = (int)target_prof;
+                        LeaveCriticalSection(&app->state_lock);
                     }
                 }
             }
@@ -3110,6 +3208,22 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             KillTimer(hwnd, TIMER_INPUT_WAKE);
             KillTimer(hwnd, TIMER_TRAY_RETRY);
             KillTimer(hwnd, TIMER_ASSIST_SWITCH);
+            {
+                MSG qmsg;
+                while (PeekMessageW(&qmsg, hwnd, WM_APP_UPDATE_CHECK_DONE, WM_APP_OSD_NOTIFY, PM_REMOVE)) {
+                    if (qmsg.message == WM_APP_UPDATE_CHECK_DONE && qmsg.lParam) {
+                        free((void *)qmsg.lParam);
+                    } else if (qmsg.message == WM_APP_UPDATE_INSTALL_DONE && qmsg.lParam) {
+                        kc_update_install_result_t *res = (kc_update_install_result_t *)qmsg.lParam;
+                        if (res->ok) {
+                            kc_updater_cleanup_dir(res->work_dir);
+                        }
+                        free(res);
+                    } else if (qmsg.message == WM_APP_OSD_NOTIFY && qmsg.lParam) {
+                        free((void *)qmsg.lParam);
+                    }
+                }
+            }
             if (app->fg_hook) {
                 UnhookWinEvent(app->fg_hook);
                 app->fg_hook = NULL;
@@ -3259,6 +3373,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     if (!RegisterClassExW(&wc)) {
         CloseHandle(g_app.wake_event);
         CloseHandle(g_app.stop_event);
+        CloseHandle(g_app.monitor_rearm_event);
         DeleteCriticalSection(&g_app.state_lock);
         CloseHandle(g_app.mutex);
         return 1;
@@ -3287,8 +3402,6 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     (void)kc_osd_create(&g_app.osd, hinst);
 
     ChangeWindowMessageFilterEx(g_app.hwnd, g_app.wm_taskbar_created, MSGFLT_ALLOW, NULL);
-    ChangeWindowMessageFilterEx(g_app.hwnd, WM_APP_REMOTE_REFRESH, MSGFLT_ALLOW, NULL);
-    ChangeWindowMessageFilterEx(g_app.hwnd, WM_APP_RELOAD_CONFIG, MSGFLT_ALLOW, NULL);
 
     kc_tray_reload_m7_config(&g_app);
 

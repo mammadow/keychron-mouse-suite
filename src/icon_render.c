@@ -279,7 +279,11 @@ HICON kc_icon_cache_get(kc_icon_cache_t *cache,
                         int icon_size,
                         bool light_taskbar,
                         kc_icon_tone_t tone) {
-    if (!cache || !text) {
+    if (!cache || !text || icon_size <= 0) {
+        return NULL;
+    }
+    size_t tlen = strlen(text);
+    if (tlen >= sizeof(cache->entries[0].key)) {
         return NULL;
     }
     if (cache->icon_size != icon_size || cache->light_taskbar != light_taskbar) {
@@ -290,7 +294,7 @@ HICON kc_icon_cache_get(kc_icon_cache_t *cache,
 
     for (size_t i = 0; i < cache->count; ++i) {
         if (cache->entries[i].tone == tone &&
-            strncmp(cache->entries[i].key, text, sizeof(cache->entries[i].key) - 1) == 0) {
+            strcmp(cache->entries[i].key, text) == 0) {
             kc_icon_entry_t hit = cache->entries[i];
             if (i > 0U) {
                 memmove(&cache->entries[1], &cache->entries[0], i * sizeof(kc_icon_entry_t));

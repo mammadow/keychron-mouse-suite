@@ -491,7 +491,7 @@ static LRESULT CALLBACK kc_hz_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
 }
 
 void kc_gui_open_hz_tester(kc_gui_app_t *app) {
-    if (!app || !app->hwnd) {
+    if (!app || !app->hwnd || app->modal_depth > 0) {
         return;
     }
     WNDCLASSEXW wc;
@@ -573,6 +573,7 @@ void kc_gui_open_hz_tester(kc_gui_app_t *app) {
     GetClientRect(dlg, &crc);
     kc_hz_layout(st, crc.right - crc.left, crc.bottom - crc.top);
 
+    app->modal_depth++;
     EnableWindow(app->hwnd, FALSE);
     ShowWindow(dlg, SW_SHOW);
     SetForegroundWindow(dlg);
@@ -594,11 +595,12 @@ void kc_gui_open_hz_tester(kc_gui_app_t *app) {
         }
     }
 
+    EnableWindow(app->hwnd, TRUE);
+    SetForegroundWindow(app->hwnd);
     if (IsWindow(dlg)) {
         DestroyWindow(dlg);
     }
-    EnableWindow(app->hwnd, TRUE);
-    SetForegroundWindow(app->hwnd);
+    app->modal_depth--;
     if (st->raw_failed) {
         MessageBoxW(app->hwnd,
                     L"Could not register Raw Input (WM_INPUT) for polling rate measurement.",

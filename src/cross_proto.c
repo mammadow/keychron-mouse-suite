@@ -28,6 +28,7 @@ static void kc_sha256_transform(kc_sha256_ctx_t *ctx, const uint8_t block[64]) {
         0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U
     };
     uint32_t w[64];
+    memset(w, 0, sizeof(w));
     for (size_t i = 0U; i < 16U; ++i) {
         w[i] = ((uint32_t)block[4U * i] << 24) |
                ((uint32_t)block[4U * i + 1U] << 16) |
@@ -125,6 +126,16 @@ static void kc_sha256_final(kc_sha256_ctx_t *ctx, uint8_t out_digest[32]) {
     }
 }
 
+void kc_secure_zero(void *ptr, size_t len) {
+    if (!ptr || len == 0U) {
+        return;
+    }
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+    while (len-- > 0U) {
+        *p++ = 0U;
+    }
+}
+
 void kc_sha256(const uint8_t *data, size_t len, uint8_t out_digest[32]) {
     if (!out_digest) {
         return;
@@ -135,6 +146,7 @@ void kc_sha256(const uint8_t *data, size_t len, uint8_t out_digest[32]) {
         kc_sha256_update(&ctx, data, len);
     }
     kc_sha256_final(&ctx, out_digest);
+    kc_secure_zero(&ctx, sizeof(ctx));
 }
 
 void kc_hmac_sha256(const uint8_t *key, size_t key_len,
@@ -169,15 +181,21 @@ void kc_hmac_sha256(const uint8_t *key, size_t key_len,
     kc_sha256_update(&ctx, opad, 64U);
     kc_sha256_update(&ctx, inner, 32U);
     kc_sha256_final(&ctx, out_mac);
+
+    kc_secure_zero(k0, sizeof(k0));
+    kc_secure_zero(ipad, sizeof(ipad));
+    kc_secure_zero(opad, sizeof(opad));
+    kc_secure_zero(inner, sizeof(inner));
+    kc_secure_zero(&ctx, sizeof(ctx));
 }
 
 bool kc_ct_memeq(const uint8_t *a, const uint8_t *b, size_t len) {
     if (!a || !b) {
         return false;
     }
-    uint8_t diff = 0U;
+    volatile uint8_t diff = 0U;
     for (size_t i = 0U; i < len; ++i) {
-        diff |= (uint8_t)(a[i] ^ b[i]);
+        diff = (uint8_t)(diff | (uint8_t)(a[i] ^ b[i]));
     }
     return diff == 0U;
 }
@@ -196,7 +214,7 @@ void kc_cross_hex_encode(const uint8_t *src, size_t len, char *out_hex, size_t c
 }
 
 bool kc_cross_hex_decode(const char *hex, uint8_t *out_bytes, size_t expected_len) {
-    if (!hex || !out_bytes) {
+    if (!hex || !out_bytes || expected_len > (SIZE_MAX / 2U)) {
         return false;
     }
     if (strlen(hex) != expected_len * 2U) {
@@ -216,12 +234,57 @@ bool kc_cross_hex_decode(const char *hex, uint8_t *out_bytes, size_t expected_le
     return true;
 }
 
+static void kc_be32(uint8_t out[4], uint32_t v) {
+    out[0] = (uint8_t)((v >> 24) & 0xFFU);
+    out[1] = (uint8_t)((v >> 16) & 0xFFU);
+    out[2] = (uint8_t)((v >> 8) & 0xFFU);
+    out[3] = (uint8_t)(v & 0xFFU);
+}
+
+static void kc_be64(uint8_t out[8], uint64_t v) {
+    for (int i = 0; i < 8; ++i) {
+        out[7 - i] = (uint8_t)((v >> (8 * i)) & 0xFFU);
+    }
+}
+
+/* PBKDF2-HMAC-SHA256 (single 32-byte block) with domain separation */
 void kc_cross_derive_pin_key(const char *pin6, const uint8_t nonce[32], uint8_t out_key[32]) {
     if (!out_key) {
         return;
     }
     const char *p = pin6 ? pin6 : "";
-    kc_hmac_sha256((const uint8_t *)p, strlen(p), nonce, nonce ? 32U : 0U, out_key);
+    size_t plen = strlen(p);
+    static const char k_dom[] = "KC-CROSS-PIN-V2";
+    uint8_t salt_blk[sizeof(k_dom) + 32U + 4U];
+    size_t sp = 0U;
+    memcpy(salt_blk + sp, k_dom, sizeof(k_dom) - 1U);
+    sp += sizeof(k_dom) - 1U;
+    if (nonce) {
+        memcpy(salt_blk + sp, nonce, 32U);
+    } else {
+        memset(salt_blk + sp, 0, 32U);
+    }
+    sp += 32U;
+    kc_be32(salt_blk + sp, 1U);
+    sp += 4U;
+
+    uint8_t u[32];
+    uint8_t acc[32];
+    kc_hmac_sha256((const uint8_t *)p, plen, salt_blk, sp, u);
+    memcpy(acc, u, 32U);
+    for (uint32_t it = 1U; it < KC_CROSS_PIN_PBKDF2_ITERS; ++it) {
+        uint8_t next[32];
+        kc_hmac_sha256((const uint8_t *)p, plen, u, 32U, next);
+        memcpy(u, next, 32U);
+        for (size_t j = 0U; j < 32U; ++j) {
+            acc[j] = (uint8_t)(acc[j] ^ next[j]);
+        }
+        kc_secure_zero(next, sizeof(next));
+    }
+    memcpy(out_key, acc, 32U);
+    kc_secure_zero(salt_blk, sizeof(salt_blk));
+    kc_secure_zero(u, sizeof(u));
+    kc_secure_zero(acc, sizeof(acc));
 }
 
 void kc_cross_compute_auth_tag(const uint8_t key[32], const uint8_t challenge[32], uint8_t out_tag[32]) {
@@ -231,8 +294,174 @@ void kc_cross_compute_auth_tag(const uint8_t key[32], const uint8_t challenge[32
     kc_hmac_sha256(key, key ? 32U : 0U, challenge, challenge ? 32U : 0U, out_tag);
 }
 
+void kc_cross_compute_mutual_tag(const uint8_t key[32],
+                                 const char *label,
+                                 const char *init_id,
+                                 const char *resp_id,
+                                 const uint8_t init_nonce[32],
+                                 const uint8_t resp_nonce[32],
+                                 uint8_t out_tag[32]) {
+    if (!out_tag) {
+        return;
+    }
+    uint8_t msg[256];
+    size_t pos = 0U;
+    const char *parts[3] = {label ? label : "", init_id ? init_id : "", resp_id ? resp_id : ""};
+    for (int k = 0; k < 3; ++k) {
+        size_t sl = strlen(parts[k]);
+        if (sl > 48U) sl = 48U;
+        if (pos + sl + 1U <= sizeof(msg)) {
+            memcpy(msg + pos, parts[k], sl);
+            pos += sl;
+            msg[pos++] = 0U;
+        }
+    }
+    if (pos + 64U <= sizeof(msg)) {
+        if (init_nonce) memcpy(msg + pos, init_nonce, 32U);
+        else memset(msg + pos, 0, 32U);
+        pos += 32U;
+        if (resp_nonce) memcpy(msg + pos, resp_nonce, 32U);
+        else memset(msg + pos, 0, 32U);
+        pos += 32U;
+    }
+    kc_hmac_sha256(key, key ? 32U : 0U, msg, pos, out_tag);
+    kc_secure_zero(msg, sizeof(msg));
+}
+
+void kc_cross_derive_session_keys(const uint8_t master_key[32],
+                                  const uint8_t init_nonce[32],
+                                  const uint8_t resp_nonce[32],
+                                  bool is_initiator,
+                                  uint8_t tx_enc[32],
+                                  uint8_t tx_mac[32],
+                                  uint8_t rx_enc[32],
+                                  uint8_t rx_mac[32]) {
+    uint8_t c2s_enc[32], c2s_mac[32], s2c_enc[32], s2c_mac[32];
+    kc_cross_compute_mutual_tag(master_key, "KC-ENC-C2S-V2", "", "", init_nonce, resp_nonce, c2s_enc);
+    kc_cross_compute_mutual_tag(master_key, "KC-MAC-C2S-V2", "", "", init_nonce, resp_nonce, c2s_mac);
+    kc_cross_compute_mutual_tag(master_key, "KC-ENC-S2C-V2", "", "", init_nonce, resp_nonce, s2c_enc);
+    kc_cross_compute_mutual_tag(master_key, "KC-MAC-S2C-V2", "", "", init_nonce, resp_nonce, s2c_mac);
+    if (is_initiator) {
+        if (tx_enc) memcpy(tx_enc, c2s_enc, 32U);
+        if (tx_mac) memcpy(tx_mac, c2s_mac, 32U);
+        if (rx_enc) memcpy(rx_enc, s2c_enc, 32U);
+        if (rx_mac) memcpy(rx_mac, s2c_mac, 32U);
+    } else {
+        if (tx_enc) memcpy(tx_enc, s2c_enc, 32U);
+        if (tx_mac) memcpy(tx_mac, s2c_mac, 32U);
+        if (rx_enc) memcpy(rx_enc, c2s_enc, 32U);
+        if (rx_mac) memcpy(rx_mac, c2s_mac, 32U);
+    }
+    kc_secure_zero(c2s_enc, sizeof(c2s_enc));
+    kc_secure_zero(c2s_mac, sizeof(c2s_mac));
+    kc_secure_zero(s2c_enc, sizeof(s2c_enc));
+    kc_secure_zero(s2c_mac, sizeof(s2c_mac));
+}
+
+void kc_cross_xor_stream(const uint8_t enc_key[32],
+                         uint64_t seq,
+                         uint8_t msg_type,
+                         uint8_t *buf,
+                         size_t len) {
+    if (!enc_key || !buf || len == 0U) {
+        return;
+    }
+    uint8_t inp[32 + 8 + 1 + 4];
+    memcpy(inp, enc_key, 32U);
+    kc_be64(inp + 32U, seq);
+    inp[40] = msg_type;
+    uint32_t ctr = 0U;
+    size_t off = 0U;
+    uint8_t block[32];
+    while (off < len) {
+        kc_be32(inp + 41U, ctr++);
+        kc_sha256(inp, sizeof(inp), block);
+        size_t take = (len - off < 32U) ? (len - off) : 32U;
+        for (size_t i = 0U; i < take; ++i) {
+            buf[off + i] = (uint8_t)(buf[off + i] ^ block[i]);
+        }
+        off += take;
+    }
+    kc_secure_zero(inp, sizeof(inp));
+    kc_secure_zero(block, sizeof(block));
+}
+
+void kc_cross_frame_mac(const uint8_t mac_key[32],
+                        uint64_t seq,
+                        uint8_t msg_type,
+                        const uint8_t *ciphertext,
+                        size_t len,
+                        uint8_t out_mac[KC_CROSS_MAC_LEN]) {
+    if (!out_mac) {
+        return;
+    }
+    /* Compute HMAC-SHA256(mac_key, seq_be64 || msg_type || len_be32 || ciphertext) via streaming context */
+    uint8_t k0[64];
+    memset(k0, 0, sizeof(k0));
+    if (mac_key) {
+        memcpy(k0, mac_key, 32U);
+    }
+    uint8_t ipad[64], opad[64];
+    for (size_t i = 0U; i < 64U; ++i) {
+        ipad[i] = (uint8_t)(k0[i] ^ 0x36U);
+        opad[i] = (uint8_t)(k0[i] ^ 0x5CU);
+    }
+    uint8_t hdr[8 + 1 + 4];
+    kc_be64(hdr, seq);
+    hdr[8] = msg_type;
+    kc_be32(hdr + 9U, (uint32_t)len);
+
+    uint8_t inner[32], full[32];
+    kc_sha256_ctx_t ctx;
+    kc_sha256_init(&ctx);
+    kc_sha256_update(&ctx, ipad, 64U);
+    kc_sha256_update(&ctx, hdr, sizeof(hdr));
+    if (ciphertext && len > 0U) {
+        kc_sha256_update(&ctx, ciphertext, len);
+    }
+    kc_sha256_final(&ctx, inner);
+
+    kc_sha256_init(&ctx);
+    kc_sha256_update(&ctx, opad, 64U);
+    kc_sha256_update(&ctx, inner, 32U);
+    kc_sha256_final(&ctx, full);
+
+    memcpy(out_mac, full, KC_CROSS_MAC_LEN);
+    kc_secure_zero(k0, sizeof(k0));
+    kc_secure_zero(ipad, sizeof(ipad));
+    kc_secure_zero(opad, sizeof(opad));
+    kc_secure_zero(inner, sizeof(inner));
+    kc_secure_zero(full, sizeof(full));
+    kc_secure_zero(&ctx, sizeof(ctx));
+}
+
+void kc_cross_token_fingerprint(const char *token_hex, char out_fp[16]) {
+    if (!out_fp) {
+        return;
+    }
+    out_fp[0] = '\0';
+    if (!token_hex || token_hex[0] == '\0') {
+        return;
+    }
+    uint8_t raw[32];
+    uint8_t dig[32];
+    if (kc_cross_hex_decode(token_hex, raw, 32U)) {
+        kc_sha256(raw, 32U, dig);
+        kc_cross_hex_encode(dig, 6U, out_fp, 16U);
+        kc_secure_zero(raw, sizeof(raw));
+        kc_secure_zero(dig, sizeof(dig));
+    }
+}
+
+static uint32_t kc_cross_max_payload_for_type(uint8_t msg_type) {
+    if (msg_type == KC_CROSS_MSG_CLIPBOARD_SYNC) {
+        return (uint32_t)(KC_CROSS_MAX_CLIPBOARD + KC_CROSS_MAC_LEN);
+    }
+    return (uint32_t)(KC_CROSS_MAX_FRAME_PAYLOAD + KC_CROSS_MAC_LEN);
+}
+
 size_t kc_cross_encode_header(uint8_t out[KC_CROSS_HEADER_SIZE], uint8_t msg_type, uint32_t payload_len) {
-    if (!out || payload_len > KC_CROSS_MAX_FRAME_PAYLOAD) {
+    if (!out || payload_len > kc_cross_max_payload_for_type(msg_type)) {
         return 0U;
     }
     out[0] = (uint8_t)'K';
@@ -250,14 +479,15 @@ bool kc_cross_decode_header(const uint8_t in[KC_CROSS_HEADER_SIZE], uint8_t *out
     if (!in || in[0] != (uint8_t)'K' || in[1] != (uint8_t)'C' || in[2] != (uint8_t)KC_CROSS_PROTO_VER) {
         return false;
     }
+    uint8_t mtype = in[3];
     uint32_t plen = ((uint32_t)in[4]) |
                     ((uint32_t)in[5] << 8) |
                     ((uint32_t)in[6] << 16) |
                     ((uint32_t)in[7] << 24);
-    if (plen > KC_CROSS_MAX_FRAME_PAYLOAD) {
+    if (plen > kc_cross_max_payload_for_type(mtype)) {
         return false;
     }
-    if (out_msg_type) *out_msg_type = in[3];
+    if (out_msg_type) *out_msg_type = mtype;
     if (out_payload_len) *out_payload_len = plen;
     return true;
 }
@@ -310,10 +540,12 @@ bool kc_cross_parse_beacon(const char *pkt, size_t len, kc_cross_beacon_t *out) 
         size_t tlen = sep ? (size_t)(sep - p) : strlen(p);
         if (tlen > 0U) {
             if (tlen > 5U && strncmp(p, "host=", 5U) == 0) {
+                char raw_tok[64];
                 size_t cp = tlen - 5U;
-                if (cp >= sizeof(out->host)) cp = sizeof(out->host) - 1U;
-                memcpy(out->host, p + 5, cp);
-                out->host[cp] = '\0';
+                if (cp >= sizeof(raw_tok)) cp = sizeof(raw_tok) - 1U;
+                memcpy(raw_tok, p + 5, cp);
+                raw_tok[cp] = '\0';
+                kc_clean_beacon_token(raw_tok, out->host, sizeof(out->host));
             } else if (tlen > 5U && strncmp(p, "port=", 5U) == 0) {
                 char pbuf[16];
                 size_t cp = tlen - 5U;
@@ -325,15 +557,19 @@ bool kc_cross_parse_beacon(const char *pkt, size_t len, kc_cross_beacon_t *out) 
                     out->tcp_port = (uint16_t)pv;
                 }
             } else if (tlen > 3U && strncmp(p, "os=", 3U) == 0) {
+                char raw_tok[24];
                 size_t cp = tlen - 3U;
-                if (cp >= sizeof(out->os)) cp = sizeof(out->os) - 1U;
-                memcpy(out->os, p + 3, cp);
-                out->os[cp] = '\0';
+                if (cp >= sizeof(raw_tok)) cp = sizeof(raw_tok) - 1U;
+                memcpy(raw_tok, p + 3, cp);
+                raw_tok[cp] = '\0';
+                kc_clean_beacon_token(raw_tok, out->os, sizeof(out->os));
             } else if (tlen > 3U && strncmp(p, "id=", 3U) == 0) {
+                char raw_tok[24];
                 size_t cp = tlen - 3U;
-                if (cp >= sizeof(out->peer_id)) cp = sizeof(out->peer_id) - 1U;
-                memcpy(out->peer_id, p + 3, cp);
-                out->peer_id[cp] = '\0';
+                if (cp >= sizeof(raw_tok)) cp = sizeof(raw_tok) - 1U;
+                memcpy(raw_tok, p + 3, cp);
+                raw_tok[cp] = '\0';
+                kc_clean_beacon_token(raw_tok, out->peer_id, sizeof(out->peer_id));
             }
         }
         if (!sep) {
@@ -392,19 +628,14 @@ bool kc_cross_sanitize_filename(const char *raw_name, char *out_name, size_t cap
     if (!raw_name || !out_name || cap < 4U) {
         return false;
     }
-    const char *base = raw_name;
-    for (const char *p = raw_name; *p != '\0'; ++p) {
-        if (*p == '/' || *p == '\\') {
-            base = p + 1;
-        }
-    }
-    if (base[0] == '\0' || strcmp(base, ".") == 0 || strcmp(base, "..") == 0) {
+    if (raw_name[0] == '\0' || strcmp(raw_name, ".") == 0 || strcmp(raw_name, "..") == 0) {
         return false;
     }
     size_t pos = 0U;
-    for (size_t i = 0U; base[i] != '\0'; ++i) {
-        unsigned char uc = (unsigned char)base[i];
-        if (uc < 0x20U || uc == '<' || uc == '>' || uc == ':' || uc == '"' ||
+    for (size_t i = 0U; raw_name[i] != '\0'; ++i) {
+        unsigned char uc = (unsigned char)raw_name[i];
+        /* Reject path separators, ADS colons, control chars, DEL, and Windows reserved chars outright */
+        if (uc < 0x20U || uc == 0x7FU || uc == '<' || uc == '>' || uc == ':' || uc == '"' ||
             uc == '/' || uc == '\\' || uc == '|' || uc == '?' || uc == '*') {
             return false;
         }
@@ -420,6 +651,9 @@ bool kc_cross_sanitize_filename(const char *raw_name, char *out_name, size_t cap
         return false;
     }
     out_name[pos] = '\0';
+    if (strcmp(out_name, ".") == 0 || strcmp(out_name, "..") == 0) {
+        return false;
+    }
     {
         char stem[16];
         size_t slen = 0U;
@@ -427,11 +661,20 @@ bool kc_cross_sanitize_filename(const char *raw_name, char *out_name, size_t cap
             char ch = out_name[slen];
             stem[slen++] = (ch >= 'a' && ch <= 'z') ? (char)(ch - 'a' + 'A') : ch;
         }
+        /* Strip trailing spaces before '.' (Windows treats "CON .txt" as device CON) */
+        while (slen > 0U && stem[slen - 1U] == ' ') {
+            slen--;
+        }
         stem[slen] = '\0';
         if (strcmp(stem, "CON") == 0 || strcmp(stem, "PRN") == 0 ||
             strcmp(stem, "AUX") == 0 || strcmp(stem, "NUL") == 0 ||
+            strcmp(stem, "CLOCK$") == 0 || strcmp(stem, "CONIN$") == 0 ||
+            strcmp(stem, "CONOUT$") == 0 ||
             (slen == 4U && (strncmp(stem, "COM", 3U) == 0 || strncmp(stem, "LPT", 3U) == 0) &&
-             stem[3] >= '1' && stem[3] <= '9')) {
+             stem[3] >= '0' && stem[3] <= '9') ||
+            (slen == 5U && (strncmp(stem, "COM", 3U) == 0 || strncmp(stem, "LPT", 3U) == 0) &&
+             (unsigned char)stem[3] == 0xC2U &&
+             ((unsigned char)stem[4] == 0xB2U || (unsigned char)stem[4] == 0xB3U || (unsigned char)stem[4] == 0xB9U))) {
             return false;
         }
     }
@@ -495,7 +738,7 @@ bool kc_cross_config_to_json(const kc_cross_config_t *cfg, char *out, size_t cap
     }
     kc_cjb_t jb = {out, cap, 0U, false};
     out[0] = '\0';
-    kc_cjb_raw(&jb, "{\"format\":\"keychron-cross-config\",\"version\":1");
+    kc_cjb_raw(&jb, "{\"format\":\"keychron-cross-config\",\"version\":2");
     kc_cjb_u(&jb, ",\"kb_mouse\":%u", cfg->kb_mouse_enabled ? 1U : 0U);
     kc_cjb_u(&jb, ",\"direction\":%u", (unsigned)cfg->direction);
     kc_cjb_u(&jb, ",\"hold_ctrl\":%u", cfg->hold_ctrl_to_cross ? 1U : 0U);
@@ -510,7 +753,9 @@ bool kc_cross_config_to_json(const kc_cross_config_t *cfg, char *out, size_t cap
     uint8_t n = (cfg->trusted_count <= KC_CROSS_MAX_TRUSTED) ? cfg->trusted_count : KC_CROSS_MAX_TRUSTED;
     for (uint8_t i = 0U; i < n; ++i) {
         if (i > 0U) kc_cjb_raw(&jb, ",");
-        kc_cjb_raw(&jb, "{\"name\":");
+        kc_cjb_raw(&jb, "{\"peer_id\":");
+        kc_cjb_str(&jb, cfg->trusted[i].peer_id);
+        kc_cjb_raw(&jb, ",\"name\":");
         kc_cjb_str(&jb, cfg->trusted[i].name);
         kc_cjb_raw(&jb, ",\"addr\":");
         kc_cjb_str(&jb, cfg->trusted[i].addr);
@@ -546,6 +791,48 @@ static bool kc_cjs_consume(kc_cjs_t *js, char ch) {
     return false;
 }
 
+static int kc_cjs_hex4(const char *s, uint32_t *out) {
+    uint32_t v = 0U;
+    for (int i = 0; i < 4; ++i) {
+        char c = s[i];
+        uint32_t d = 0U;
+        if (c >= '0' && c <= '9') d = (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (uint32_t)(10 + (c - 'a'));
+        else if (c >= 'A' && c <= 'F') d = (uint32_t)(10 + (c - 'A'));
+        else return 0;
+        v = (v << 4) | d;
+    }
+    *out = v;
+    return 1;
+}
+
+static void kc_cjs_append_utf8(char *out, size_t cap, size_t *pos, uint32_t cp) {
+    if (!out || cap == 0U) {
+        return;
+    }
+    if (cp <= 0x7FU) {
+        if (*pos + 1U < cap) out[(*pos)++] = (char)cp;
+    } else if (cp <= 0x7FFU) {
+        if (*pos + 2U < cap) {
+            out[(*pos)++] = (char)(0xC0U | (cp >> 6));
+            out[(*pos)++] = (char)(0x80U | (cp & 0x3FU));
+        }
+    } else if (cp <= 0xFFFFU) {
+        if (*pos + 3U < cap) {
+            out[(*pos)++] = (char)(0xE0U | (cp >> 12));
+            out[(*pos)++] = (char)(0x80U | ((cp >> 6) & 0x3FU));
+            out[(*pos)++] = (char)(0x80U | (cp & 0x3FU));
+        }
+    } else if (cp <= 0x10FFFFU) {
+        if (*pos + 4U < cap) {
+            out[(*pos)++] = (char)(0xF0U | (cp >> 18));
+            out[(*pos)++] = (char)(0x80U | ((cp >> 12) & 0x3FU));
+            out[(*pos)++] = (char)(0x80U | ((cp >> 6) & 0x3FU));
+            out[(*pos)++] = (char)(0x80U | (cp & 0x3FU));
+        }
+    }
+}
+
 static bool kc_cjs_str(kc_cjs_t *js, char *out, size_t cap) {
     if (!kc_cjs_consume(js, '"')) return false;
     size_t pos = 0U;
@@ -562,10 +849,28 @@ static bool kc_cjs_str(kc_cjs_t *js, char *out, size_t cap) {
                 case '"':  ch = '"'; break;
                 case '\\': ch = '\\'; break;
                 case '/':  ch = '/'; break;
+                case 'b':  ch = '\b'; break;
+                case 'f':  ch = '\f'; break;
                 case 'n':  ch = '\n'; break;
                 case 'r':  ch = '\r'; break;
                 case 't':  ch = '\t'; break;
-                default:   ch = esc; break;
+                case 'u': {
+                    if ((size_t)(js->end - js->p) < 4U) return false;
+                    uint32_t cp = 0U;
+                    if (!kc_cjs_hex4(js->p, &cp)) return false;
+                    js->p += 4;
+                    if (cp >= 0xD800U && cp <= 0xDBFFU &&
+                        (size_t)(js->end - js->p) >= 6U && js->p[0] == '\\' && js->p[1] == 'u') {
+                        uint32_t lo = 0U;
+                        if (kc_cjs_hex4(js->p + 2, &lo) && lo >= 0xDC00U && lo <= 0xDFFFU) {
+                            js->p += 6;
+                            cp = 0x10000U + (((cp - 0xD800U) << 10) | (lo - 0xDC00U));
+                        }
+                    }
+                    kc_cjs_append_utf8(out, cap, &pos, cp);
+                    continue;
+                }
+                default: ch = esc; break;
             }
         }
         if (out && pos + 1U < cap) {
@@ -654,7 +959,9 @@ bool kc_cross_config_from_json(const char *json, size_t len, kc_cross_config_t *
                         for (;;) {
                             char pk[24];
                             if (!kc_cjs_str(&js, pk, sizeof(pk)) || !kc_cjs_consume(&js, ':')) return false;
-                            if (strcmp(pk, "name") == 0) {
+                            if (strcmp(pk, "peer_id") == 0) {
+                                if (!kc_cjs_str(&js, tp.peer_id, sizeof(tp.peer_id))) return false;
+                            } else if (strcmp(pk, "name") == 0) {
                                 if (!kc_cjs_str(&js, tp.name, sizeof(tp.name))) return false;
                             } else if (strcmp(pk, "addr") == 0) {
                                 if (!kc_cjs_str(&js, tp.addr, sizeof(tp.addr))) return false;

@@ -6,15 +6,15 @@
 
 Native C17/Win32 Windows utilities for Keychron wireless mice using the vendor HID protocol (verified with the Keychron Ultra-Link 8K receiver `VID 0x3434 / PID 0xD028` and Keychron M7 8K `0xD056`, USB interface `4`, Usage Page `0xFFC1`), with fallbacks for standard HID Battery Strength (`0x06`/`0x20`) and Bluetooth LE Battery Service (`0x180F`/`0x2A19`).
 
-Built directly against Win32, ComCtl32 v6, Windows HID, Raw Input, and CfgMgr32 APIs (`hid.dll`, `cfgmgr32.dll`, `shell32.dll`, `gdi32.dll`, `advapi32.dll`, plus `ws2_32.dll`, `winmm.dll`, `ole32.dll`, and `windowscodecs.dll` in `keychron-mouse-gui.exe` for Cross-Screen, Sound Lab, and embedded WIC device visuals, lazy-loading `BluetoothApis.dll`, `winhttp.dll`, and `bcrypt.dll` on demand) with zero external runtime dependencies.
+Built directly against Win32, ComCtl32 v6, Windows HID, Raw Input, and CfgMgr32 APIs (`hid.dll`, `cfgmgr32.dll`, `shell32.dll`, `gdi32.dll`, `advapi32.dll`, plus `ws2_32.dll`, `winmm.dll`, and `ole32.dll` in `keychron-mouse-gui.exe` for Cross-Screen, Sound Lab, and embedded WIC device visuals, lazy-loading `BluetoothApis.dll`, `winhttp.dll`, `bcrypt.dll`, `shcore.dll`, and `dwmapi.dll` on demand) with zero external runtime dependencies.
 
 ## Suite Components
 
 | Binary | Size (Release x64) | Role |
 |---|---|---|
-| `keychron-battery-tray.exe` | `200.0 KB` | System tray battery monitor, OSD toast, hardware push monitor, Named Pipe IPC, Battery Protector, Assist |
-| `keychron-mouse-gui.exe` | `705.5 KB` | Native 8-tab Keychron configurator, Dynamic DPI, Battery History, Macro Packs, 8000 Hz Tester, Aim Lab, Cross-Screen & Tools |
-| `keychron-battery.exe` | `122.0 KB` | Console/scripting CLI (`--raw`, `--json`, `--profile`, `--set-dpi`, `--set-rate`, `--pipe-cmd`, `--watch`, `--list`) |
+| `keychron-battery-tray.exe` | `214.0 KB` | System tray battery monitor, OSD toast, hardware push monitor, Named Pipe IPC, Battery Protector, Assist |
+| `keychron-mouse-gui.exe` | `746.0 KB` | Native 8-tab Keychron configurator, Dynamic DPI, Battery History, Macro Packs, 8000 Hz Tester, Aim Lab, Cross-Screen & Tools |
+| `keychron-battery.exe` | `133.0 KB` | Console/scripting CLI (`--raw`, `--json`, `--profile`, `--set-dpi`, `--set-rate`, `--pipe-cmd`, `--watch`, `--list`) |
 
 ## Mouse Configurator & Aim Lab (`keychron-mouse-gui.exe`)
 
@@ -28,7 +28,7 @@ Launch `keychron-mouse-gui.exe` directly or right-click the tray icon and choose
 - **Macros & Packs**: live keyboard/mouse recorder, step editor, Fixed Interval vs Recorded Delay transmission handling, short (`0x54`) and multi-chunk long (`0x71`/`0x72`) macro upload/readback (`0x64`), local macro library persistence, and shareable `keychron-macro-pack` JSON **Export Pack...** / **Import Pack...** workflows.
 - **Aim Lab**: 8,000 Hz `WM_INPUT` 360-degree horizontal & directional sweep trainer that measures wrist-tilt angle, polar bias/skew, speed curve fit, blind A/B testing, and asynchronous signed RawAccel v1.7.0 `settings.json` generation and `writer.exe` deployment scoped strictly to Keychron M7 8K / Ultra-Link 8K hardware IDs (`HID\VID_3434&PID_D028&MI_00`, `HID\VID_3434&PID_D056&MI_00`).
 - **Auto-Switch (Keychron Assist)**: bind up to 32 `.exe` applications (picked from live open windows or browsed) to specific onboard mouse profiles with optional fallback profile restoration and Quick Launch shortcuts; rules run in `keychron-battery-tray.exe` via `EVENT_SYSTEM_FOREGROUND` at `0%` idle CPU even after the GUI is closed.
-- **Cross-Screen (LAN KVM & Transfer)**: UDP `47470` peer discovery, TCP `47471` PIN pairing with HMAC-SHA256 authentication, edge-crossing mouse/keyboard forwarding (with optional `Ctrl` hold), clipboard sync (up to 4 MB), file transfer, and trusted-peer management.
+- **Cross-Screen (LAN KVM & Transfer)**: starts lazily when opening Tab 7 — UDP `47470` peer discovery, TCP `47471` PIN pairing with PBKDF2-HMAC-SHA256 (`20,000` iters) & mutual challenge-response authentication, post-auth Encrypt-then-MAC framing, edge-crossing mouse/keyboard forwarding (with optional `Ctrl` hold), clipboard sync (up to 4 MB), Mark-of-the-Web file transfer, and trusted-peer management.
 - **Tools Hub**: Key & Mouse Sound Lab (built-in acoustic schemes + custom `.wav`), Device Doctor & Capability Map, and a Typing Speed Test.
 - **Keyboard Shortcuts & Accessibility**: `Ctrl+1`–`Ctrl+8` and `Ctrl+Tab`/`Ctrl+Shift+Tab` switch tabs; `Tab`/`Shift+Tab` and arrow keys navigate all controls cleanly in Dark or Light mode with 2x supersampled anti-aliased controls.
 

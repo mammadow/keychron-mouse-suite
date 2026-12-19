@@ -5,13 +5,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KC_CROSS_UDP_PORT          47470U
-#define KC_CROSS_TCP_PORT          47471U
-#define KC_CROSS_PROTO_VER         1U
-#define KC_CROSS_HEADER_SIZE       8U
-#define KC_CROSS_MAX_FRAME_PAYLOAD 131072U
-#define KC_CROSS_MAX_CLIPBOARD     (4U * 1024U * 1024U)
-#define KC_CROSS_MAX_TRUSTED       8U
+#define KC_CROSS_UDP_PORT            47470U
+#define KC_CROSS_TCP_PORT            47471U
+#define KC_CROSS_PROTO_VER           2U
+#define KC_CROSS_HEADER_SIZE         8U
+#define KC_CROSS_PREAUTH_MAX_PAYLOAD 1024U
+#define KC_CROSS_MAC_LEN             16U
+#define KC_CROSS_MAX_FRAME_PAYLOAD   131072U
+#define KC_CROSS_MAX_CLIPBOARD       (4U * 1024U * 1024U)
+#define KC_CROSS_MAX_TRUSTED         8U
+#define KC_CROSS_PIN_PBKDF2_ITERS    20000U
 
 typedef enum kc_cross_dir {
     KC_CROSS_DIR_OFF = 0,
@@ -53,6 +56,7 @@ typedef struct kc_cross_beacon {
 } kc_cross_beacon_t;
 
 typedef struct kc_cross_trusted_peer {
+    char peer_id[24];
     char name[64];
     char addr[64];
     char token_hex[65];
@@ -72,6 +76,7 @@ typedef struct kc_cross_config {
 } kc_cross_config_t;
 
 /* FIPS 180-4 SHA-256 & RFC 2104 HMAC-SHA256 */
+void kc_secure_zero(void *ptr, size_t len);
 void kc_sha256(const uint8_t *data, size_t len, uint8_t out_digest[32]);
 void kc_hmac_sha256(const uint8_t *key, size_t key_len,
                     const uint8_t *msg, size_t msg_len,
@@ -81,8 +86,36 @@ bool kc_ct_memeq(const uint8_t *a, const uint8_t *b, size_t len);
 void kc_cross_hex_encode(const uint8_t *src, size_t len, char *out_hex, size_t cap);
 bool kc_cross_hex_decode(const char *hex, uint8_t *out_bytes, size_t expected_len);
 
+/* PBKDF2-HMAC-SHA256 PIN derivation, mutual auth tags, and Encrypt-then-MAC session framing */
 void kc_cross_derive_pin_key(const char *pin6, const uint8_t nonce[32], uint8_t out_key[32]);
 void kc_cross_compute_auth_tag(const uint8_t key[32], const uint8_t challenge[32], uint8_t out_tag[32]);
+void kc_cross_compute_mutual_tag(const uint8_t key[32],
+                                 const char *label,
+                                 const char *init_id,
+                                 const char *resp_id,
+                                 const uint8_t init_nonce[32],
+                                 const uint8_t resp_nonce[32],
+                                 uint8_t out_tag[32]);
+void kc_cross_derive_session_keys(const uint8_t master_key[32],
+                                  const uint8_t init_nonce[32],
+                                  const uint8_t resp_nonce[32],
+                                  bool is_initiator,
+                                  uint8_t tx_enc[32],
+                                  uint8_t tx_mac[32],
+                                  uint8_t rx_enc[32],
+                                  uint8_t rx_mac[32]);
+void kc_cross_xor_stream(const uint8_t enc_key[32],
+                         uint64_t seq,
+                         uint8_t msg_type,
+                         uint8_t *buf,
+                         size_t len);
+void kc_cross_frame_mac(const uint8_t mac_key[32],
+                        uint64_t seq,
+                        uint8_t msg_type,
+                        const uint8_t *ciphertext,
+                        size_t len,
+                        uint8_t out_mac[KC_CROSS_MAC_LEN]);
+void kc_cross_token_fingerprint(const char *token_hex, char out_fp[16]);
 
 /* Wire frame header (8 bytes): 'K','C', ver(1), type(1), len_le32 */
 size_t kc_cross_encode_header(uint8_t out[KC_CROSS_HEADER_SIZE], uint8_t msg_type, uint32_t payload_len);

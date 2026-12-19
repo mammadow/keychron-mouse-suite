@@ -12,7 +12,7 @@ void kc_gui_utf8_to_wide(const char *utf8, wchar_t *out, size_t out_chars) {
     if (!out || out_chars == 0U) {
         return;
     }
-    if (!utf8 || utf8[0] == '\0') {
+    if (out_chars == 1U || !utf8 || utf8[0] == '\0') {
         out[0] = L'\0';
         return;
     }
@@ -43,7 +43,7 @@ void kc_gui_wide_to_utf8(const wchar_t *wide, char *out, size_t out_bytes) {
     if (!out || out_bytes == 0U) {
         return;
     }
-    if (!wide || wide[0] == L'\0') {
+    if (out_bytes == 1U || !wide || wide[0] == L'\0') {
         out[0] = '\0';
         return;
     }
@@ -167,20 +167,26 @@ bool kc_gui_import_profile_dialog(HWND owner, kc_m7_profile_snapshot_t *out_snap
         MessageBoxW(owner, L"Could not read selected file.", L"Import Failed", MB_OK | MB_ICONERROR);
         return false;
     }
-    bool ok = kc_m7_profile_from_json(buf, len, out_snap);
+    kc_m7_profile_snapshot_t *tmp = (kc_m7_profile_snapshot_t *)calloc(1U, sizeof(kc_m7_profile_snapshot_t));
+    if (!tmp) {
+        free(buf);
+        return false;
+    }
+    bool ok = kc_m7_profile_from_json(buf, len, tmp);
     free(buf);
     if (!ok) {
+        free(tmp);
         MessageBoxW(owner, L"Selected file is not a valid Keychron M7 8K profile JSON.",
                     L"Import Failed", MB_OK | MB_ICONWARNING);
         return false;
     }
-    if (out_snap->meta_name[0] != '\0' || out_snap->meta_author[0] != '\0' ||
-        out_snap->meta_desc[0] != '\0' || out_snap->meta_tags[0] != '\0') {
+    if (tmp->meta_name[0] != '\0' || tmp->meta_author[0] != '\0' ||
+        tmp->meta_desc[0] != '\0' || tmp->meta_tags[0] != '\0') {
         wchar_t nm[64] = L"", au[48] = L"", ds[160] = L"", tg[64] = L"";
-        kc_gui_utf8_to_wide(out_snap->meta_name, nm, 64);
-        kc_gui_utf8_to_wide(out_snap->meta_author, au, 48);
-        kc_gui_utf8_to_wide(out_snap->meta_desc, ds, 160);
-        kc_gui_utf8_to_wide(out_snap->meta_tags, tg, 64);
+        kc_gui_utf8_to_wide(tmp->meta_name, nm, 64);
+        kc_gui_utf8_to_wide(tmp->meta_author, au, 48);
+        kc_gui_utf8_to_wide(tmp->meta_desc, ds, 160);
+        kc_gui_utf8_to_wide(tmp->meta_tags, tg, 64);
         wchar_t msg[512];
         _snwprintf(msg, 512,
                    L"Profile: %ls\nAuthor: %ls\nTags: %ls\nNotes: %ls\n\nDPI Stage %u (%u stages) · Sleep %u min\n\nApply this community profile to your active onboard slot?",
@@ -188,14 +194,17 @@ bool kc_gui_import_profile_dialog(HWND owner, kc_m7_profile_snapshot_t *out_snap
                    au[0] ? au : L"(unspecified)",
                    tg[0] ? tg : L"-",
                    ds[0] ? ds : L"-",
-                   (unsigned)out_snap->base.dpi.active_stage[0] + 1U,
-                   (unsigned)out_snap->base.dpi.stage_count,
-                   (unsigned)out_snap->base.sleep_minutes);
+                   (unsigned)tmp->base.dpi.active_stage[0] + 1U,
+                   (unsigned)tmp->base.dpi.stage_count,
+                   (unsigned)tmp->base.sleep_minutes);
         msg[511] = L'\0';
         if (MessageBoxW(owner, msg, L"Import Community Profile", MB_YESNO | MB_ICONINFORMATION) != IDYES) {
+            free(tmp);
             return false;
         }
     }
+    *out_snap = *tmp;
+    free(tmp);
     return true;
 }
 
@@ -268,26 +277,37 @@ bool kc_gui_import_macro_pack_dialog(HWND owner, kc_m7_macro_pack_t *out_pack) {
         MessageBoxW(owner, L"Could not read selected macro pack file.", L"Import Failed", MB_OK | MB_ICONERROR);
         return false;
     }
-    bool ok = kc_m7_macro_pack_from_json(buf, len, out_pack);
+    kc_m7_macro_pack_t *tmp = (kc_m7_macro_pack_t *)calloc(1U, sizeof(kc_m7_macro_pack_t));
+    if (!tmp) {
+        free(buf);
+        return false;
+    }
+    bool ok = kc_m7_macro_pack_from_json(buf, len, tmp);
     free(buf);
-    if (!ok || out_pack->count == 0U) {
+    if (!ok || tmp->count == 0U) {
+        free(tmp);
         MessageBoxW(owner, L"Selected file is not a valid Keychron Macro Pack JSON.",
                     L"Import Failed", MB_OK | MB_ICONWARNING);
         return false;
     }
     wchar_t nm[64] = L"", au[48] = L"", ds[160] = L"";
-    kc_gui_utf8_to_wide(out_pack->name, nm, 64);
-    kc_gui_utf8_to_wide(out_pack->author, au, 48);
-    kc_gui_utf8_to_wide(out_pack->description, ds, 160);
+    kc_gui_utf8_to_wide(tmp->name, nm, 64);
+    kc_gui_utf8_to_wide(tmp->author, au, 48);
+    kc_gui_utf8_to_wide(tmp->description, ds, 160);
     wchar_t msg[384];
     _snwprintf(msg, 384,
                L"Pack: %ls\nAuthor: %ls\nMacros: %u\nNotes: %ls\n\nMerge these macros into your local library?",
                nm[0] ? nm : L"Macro Pack",
                au[0] ? au : L"(unspecified)",
-               (unsigned)out_pack->count,
+               (unsigned)tmp->count,
                ds[0] ? ds : L"-");
     msg[383] = L'\0';
-    return MessageBoxW(owner, msg, L"Import Macro Pack", MB_YESNO | MB_ICONINFORMATION) == IDYES;
+    bool confirmed = (MessageBoxW(owner, msg, L"Import Macro Pack", MB_YESNO | MB_ICONINFORMATION) == IDYES);
+    if (confirmed) {
+        *out_pack = *tmp;
+    }
+    free(tmp);
+    return confirmed;
 }
 
 bool kc_gui_export_batt_csv_dialog(HWND owner, const kc_batt_sample_t *samples, size_t count) {
@@ -310,7 +330,13 @@ bool kc_gui_export_batt_csv_dialog(HWND owner, const kc_batt_sample_t *samples, 
         return false;
     }
 
-    size_t cap = 65536U;
+    if (count > (SIZE_MAX - 128U) / 96U) {
+        return false;
+    }
+    size_t cap = 128U + count * 96U;
+    if (cap < 4096U) {
+        cap = 4096U;
+    }
     char *csv = (char *)malloc(cap);
     if (!csv) {
         return false;

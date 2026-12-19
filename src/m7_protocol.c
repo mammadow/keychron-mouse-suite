@@ -906,13 +906,13 @@ void kc_m7_sort_polling_stages(kc_m7_polling_config_t *poll, uint8_t work_mode, 
     typedef struct {
         uint8_t code;
         uint32_t hz;
-        bool is_sel;
+        uint8_t orig_idx;
     } poll_slot_tmp_t;
     poll_slot_tmp_t slots[KC_M7_MAX_POLL_STAGES];
     for (uint8_t i = 0U; i < n; ++i) {
         slots[i].code = codes[i];
         slots[i].hz = kc_m7_polling_hz_for_code(codes[i]);
-        slots[i].is_sel = (i == active);
+        slots[i].orig_idx = i;
     }
     for (uint8_t i = 0U; i + 1U < n; ++i) {
         for (uint8_t j = 0U; j + 1U < (uint8_t)(n - i); ++j) {
@@ -923,10 +923,20 @@ void kc_m7_sort_polling_stages(kc_m7_polling_config_t *poll, uint8_t work_mode, 
             }
         }
     }
+    uint8_t remap[KC_M7_MAX_POLL_STAGES];
+    for (uint8_t i = 0U; i < KC_M7_MAX_POLL_STAGES; ++i) {
+        remap[i] = i;
+    }
     for (uint8_t i = 0U; i < n; ++i) {
         codes[i] = slots[i].code;
-        if (slots[i].is_sel) {
-            *lvl_ptr = i;
+        remap[slots[i].orig_idx] = i;
+    }
+    if (separate_tab) {
+        *lvl_ptr = remap[active];
+    } else {
+        for (size_t w = 0U; w < 3U; ++w) {
+            uint8_t old_idx = (poll->active_stage[w] < n) ? poll->active_stage[w] : 0U;
+            poll->active_stage[w] = remap[old_idx];
         }
     }
 }
@@ -1672,7 +1682,9 @@ double kc_m7_dyn_dpi_eval(const kc_m7_dyn_dpi_t *cfg, double speed) {
             tan[i] = (w1 + w2) / (w1 / a + w2 / b);
         }
     }
-    tan[0] = ((2.0 * dx[0] + dx[1]) * sec[0] - dx[0] * sec[1]) / (dx[0] + dx[1]);
+    tan[0] = (dx[0] + dx[1] > 1e-6)
+        ? (((2.0 * dx[0] + dx[1]) * sec[0] - dx[0] * sec[1]) / (dx[0] + dx[1]))
+        : sec[0];
     if ((tan[0] * sec[0]) <= 0.0) {
         tan[0] = 0.0;
     } else if (fabs(tan[0]) > 3.0 * fabs(sec[0])) {
@@ -1680,8 +1692,10 @@ double kc_m7_dyn_dpi_eval(const kc_m7_dyn_dpi_t *cfg, double speed) {
     }
 
     uint8_t last = n - 1U;
-    tan[last] = ((2.0 * dx[last - 1U] + dx[last - 2U]) * sec[last - 1U] -
-                 dx[last - 1U] * sec[last - 2U]) / (dx[last - 1U] + dx[last - 2U]);
+    tan[last] = (dx[last - 1U] + dx[last - 2U] > 1e-6)
+        ? (((2.0 * dx[last - 1U] + dx[last - 2U]) * sec[last - 1U] -
+            dx[last - 1U] * sec[last - 2U]) / (dx[last - 1U] + dx[last - 2U]))
+        : sec[last - 1U];
     if ((tan[last] * sec[last - 1U]) <= 0.0) {
         tan[last] = 0.0;
     } else if (fabs(tan[last]) > 3.0 * fabs(sec[last - 1U])) {
@@ -1695,6 +1709,7 @@ double kc_m7_dyn_dpi_eval(const kc_m7_dyn_dpi_t *cfg, double speed) {
     double h01 = -2.0 * t3 + 3.0 * t2;
     double h11 = t3 - t2;
     double val = h00 * ys[seg] + h10 * h * tan[seg] + h01 * ys[seg + 1U] + h11 * h * tan[seg + 1U];
+    if (!isfinite(val)) return ys[seg];
     if (val < 0.0) val = 0.0;
     if (val > 3.5) val = 3.5;
     return val;
@@ -1726,7 +1741,7 @@ bool kc_m7_parse_dyn_dpi_resp(const uint8_t *buf, size_t len, kc_m7_dyn_dpi_t *o
         cnt = (uint8_t)KC_M7_DYN_DPI_POINTS;
     }
     out->point_count = cnt;
-    for (uint8_t i = 0U; i < cnt && (9U + 4U * (size_t)i) <= len; ++i) {
+    for (uint8_t i = 0U; i < cnt && (10U + 4U * (size_t)i) <= len; ++i) {
         size_t off = 6U + 4U * (size_t)i;
         uint16_t sp = kc_read_le16(&r[off]);
         uint8_t gn = r[off + 2U];
@@ -2066,26 +2081,43 @@ static void kc_jb_raw(kc_jbuf_t *jb, const char *s) {
 }
 
 static void kc_jb_fmt(kc_jbuf_t *jb, const char *fmt, unsigned val) {
-    char tmp[32];
-    snprintf(tmp, sizeof(tmp), fmt, val);
+    char tmp[64];
+    int n = snprintf(tmp, sizeof(tmp), fmt, val);
+    if (n < 0 || (size_t)n >= sizeof(tmp)) {
+        jb->overflow = true;
+        return;
+    }
     kc_jb_raw(jb, tmp);
 }
 
 static void kc_jb_str(kc_jbuf_t *jb, const char *s) {
-    char esc[600];
-    size_t needed = kc_json_escape(s ? s : "", esc, sizeof(esc));
-    if (needed >= sizeof(esc)) {
+    if (!jb || jb->overflow) {
+        return;
+    }
+    if (jb->len + 2U >= jb->cap) {
         jb->overflow = true;
         return;
     }
-    kc_jb_raw(jb, "\"");
-    kc_jb_raw(jb, esc);
-    kc_jb_raw(jb, "\"");
+    size_t rem = jb->cap - jb->len - 2U;
+    jb->buf[jb->len++] = '"';
+    size_t needed = kc_json_escape(s ? s : "", jb->buf + jb->len, rem);
+    if (needed >= rem) {
+        jb->overflow = true;
+        jb->buf[jb->len] = '\0';
+        return;
+    }
+    jb->len += needed;
+    jb->buf[jb->len++] = '"';
+    jb->buf[jb->len] = '\0';
 }
 
 static void kc_jb_fmt_i(kc_jbuf_t *jb, const char *fmt, int val) {
-    char tmp[32];
-    snprintf(tmp, sizeof(tmp), fmt, val);
+    char tmp[64];
+    int n = snprintf(tmp, sizeof(tmp), fmt, val);
+    if (n < 0 || (size_t)n >= sizeof(tmp)) {
+        jb->overflow = true;
+        return;
+    }
     kc_jb_raw(jb, tmp);
 }
 
@@ -2362,20 +2394,64 @@ static bool kc_js_string(kc_jscan_t *js, char *out, size_t cap) {
                 case 'r': c = '\r'; break;
                 case 't': c = '\t'; break;
                 case 'u': {
-                    if (js->p + 4 > js->end) return false;
-                    unsigned code = 0U;
+                    if ((size_t)(js->end - js->p) < 4U) return false;
+                    uint32_t code = 0U;
                     for (int k = 0; k < 4; ++k) {
                         char h = js->p[k];
                         code <<= 4;
-                        if (h >= '0' && h <= '9') code |= (unsigned)(h - '0');
-                        else if (h >= 'a' && h <= 'f') code |= (unsigned)(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') code |= (unsigned)(h - 'A' + 10);
+                        if (h >= '0' && h <= '9') code |= (uint32_t)(h - '0');
+                        else if (h >= 'a' && h <= 'f') code |= (uint32_t)(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') code |= (uint32_t)(h - 'A' + 10);
                         else return false;
                     }
                     js->p += 4;
+                    if (code >= 0xD800U && code <= 0xDBFFU) {
+                        if ((size_t)(js->end - js->p) >= 6U && js->p[0] == '\\' && js->p[1] == 'u') {
+                            uint32_t low = 0U;
+                            bool ok_low = true;
+                            for (int k = 0; k < 4; ++k) {
+                                char h = js->p[2 + k];
+                                low <<= 4;
+                                if (h >= '0' && h <= '9') low |= (uint32_t)(h - '0');
+                                else if (h >= 'a' && h <= 'f') low |= (uint32_t)(h - 'a' + 10);
+                                else if (h >= 'A' && h <= 'F') low |= (uint32_t)(h - 'A' + 10);
+                                else { ok_low = false; break; }
+                            }
+                            if (ok_low && low >= 0xDC00U && low <= 0xDFFFU) {
+                                js->p += 6;
+                                code = 0x10000U + (((code - 0xD800U) << 10) | (low - 0xDC00U));
+                            } else {
+                                code = 0xFFFDU;
+                            }
+                        } else {
+                            code = 0xFFFDU;
+                        }
+                    } else if (code >= 0xDC00U && code <= 0xDFFFU) {
+                        code = 0xFFFDU;
+                    }
                     if (code == 0U) return false;
-                    c = (code < 0x80U) ? (char)code : '?';
-                    break;
+                    char u8[4];
+                    size_t ulen = 0U;
+                    if (code < 0x80U) {
+                        u8[0] = (char)code; ulen = 1U;
+                    } else if (code < 0x800U) {
+                        u8[0] = (char)(0xC0U | (code >> 6));
+                        u8[1] = (char)(0x80U | (code & 0x3FU)); ulen = 2U;
+                    } else if (code < 0x10000U) {
+                        u8[0] = (char)(0xE0U | (code >> 12));
+                        u8[1] = (char)(0x80U | ((code >> 6) & 0x3FU));
+                        u8[2] = (char)(0x80U | (code & 0x3FU)); ulen = 3U;
+                    } else {
+                        u8[0] = (char)(0xF0U | (code >> 18));
+                        u8[1] = (char)(0x80U | ((code >> 12) & 0x3FU));
+                        u8[2] = (char)(0x80U | ((code >> 6) & 0x3FU));
+                        u8[3] = (char)(0x80U | (code & 0x3FU)); ulen = 4U;
+                    }
+                    if (out && pos + ulen < cap) {
+                        memcpy(out + pos, u8, ulen);
+                        pos += ulen;
+                    }
+                    continue;
                 }
                 default: return false;
             }
@@ -2981,7 +3057,7 @@ size_t kc_4k_build_recv_req(uint8_t pkt[64]) {
     pkt[0] = 64U;
     pkt[2] = 0x81U;
     pkt[3] = 0U;
-    kc_n4k_finalize_pkt(pkt, 0U);
+    kc_n4k_finalize_pkt(pkt, 1U);
     return 64U;
 }
 
@@ -3101,7 +3177,7 @@ size_t kc_4k_build_base_set_req(uint8_t pkt[64], uint8_t work_mode, const kc_m7_
     pkt[2] = 0xB5U;
     pkt[3] = 2U;
     pkt[4] = feat;
-    uint8_t r = cfg->polling.active_stage[0];
+    uint8_t r = cfg->polling.active_stage[wm];
     pkt[5] = (r > 0U) ? (uint8_t)(r + 1U) : 0U;
     uint8_t dc = (cfg->dpi.stage_count >= 1U && cfg->dpi.stage_count <= 5U) ? cfg->dpi.stage_count : 5U;
     pkt[6] = (uint8_t)((1U << dc) - 1U);
@@ -3186,7 +3262,10 @@ bool kc_nordic_parse_sensor_resp(const uint8_t pkt[64], kc_m7_base_config_t *io_
     io_cfg->sensor.motion_sync = ut[2] != 0U;
     io_cfg->sensor.fps20k = ut[4] != 0U;
     io_cfg->sensor.lod = (ut[7] == 0U) ? (uint8_t)KC_M7_LOD_0_7_MM : ut[7];
-    io_cfg->sensor.angle = (ut[8] > 90U) ? (int8_t)((int)ut[8] - 256) : (int8_t)ut[8];
+    int ang = (ut[8] >= 128U) ? ((int)ut[8] - 256) : (int)ut[8];
+    if (ang < -90) ang = -90;
+    if (ang > 90) ang = 90;
+    io_cfg->sensor.angle = (int8_t)ang;
 
     size_t cnt = kc_m7_popcount_u8(ut[10]);
     if (cnt < 1U) cnt = 1U;
@@ -3313,6 +3392,7 @@ size_t kc_nordic_build_system_set_req(uint8_t pkt[64], uint8_t work_mode, bool s
         return 0U;
     }
     memset(pkt, 0, 64U);
+    uint8_t wm = (work_mode < 3U) ? work_mode : 0U;
     uint16_t sleep_sec = (uint16_t)((cfg->sleep_minutes ? (uint32_t)cfg->sleep_minutes : 10U) * 60U);
     uint8_t w_cnt = (cfg->polling.wired_count >= 1U && cfg->polling.wired_count <= 6U)
         ? cfg->polling.wired_count : cfg->polling.stage_count;
@@ -3327,7 +3407,7 @@ size_t kc_nordic_build_system_set_req(uint8_t pkt[64], uint8_t work_mode, bool s
     pkt[5] = (uint8_t)(sleep_sec >> 8U);
     pkt[6] = (uint8_t)(sleep_sec & 0xFFU);
     pkt[7] = (uint8_t)(sleep_sec >> 8U);
-    pkt[8] = sep_rates ? cfg->polling.wired_active : cfg->polling.active_stage[0];
+    pkt[8] = sep_rates ? cfg->polling.wired_active : cfg->polling.active_stage[wm];
     pkt[9] = cfg->debounce_ms;
     pkt[14] = cfg->sensor.scroll_reverse ? 1U : 0U;
     pkt[20] = (uint8_t)((1U << w_cnt) - 1U);
@@ -3687,6 +3767,7 @@ static size_t kc_dpi_build_knots(uint16_t min_dpi, uint16_t max_dpi, kc_dpi_knot
 
 uint16_t kc_m7_dpi_to_slider(uint16_t dpi, uint16_t min_dpi, uint16_t max_dpi) {
     if (min_dpi == 0U) min_dpi = 50U;
+    if (min_dpi > 65485U) min_dpi = 65485U;
     if (max_dpi < (uint16_t)(min_dpi + 50U)) max_dpi = (uint16_t)(min_dpi + 50U);
     if (dpi <= min_dpi) return 0U;
     if (dpi >= max_dpi) return (uint16_t)KC_M7_DPI_SLIDER_MAX;
@@ -3709,6 +3790,7 @@ uint16_t kc_m7_dpi_to_slider(uint16_t dpi, uint16_t min_dpi, uint16_t max_dpi) {
 
 uint16_t kc_m7_slider_to_dpi(uint16_t pos, uint16_t min_dpi, uint16_t max_dpi, uint16_t step_dpi) {
     if (min_dpi == 0U) min_dpi = 50U;
+    if (min_dpi > 65485U) min_dpi = 65485U;
     if (max_dpi < (uint16_t)(min_dpi + 50U)) max_dpi = (uint16_t)(min_dpi + 50U);
     if (step_dpi == 0U) step_dpi = 50U;
     if (pos == 0U) return min_dpi;

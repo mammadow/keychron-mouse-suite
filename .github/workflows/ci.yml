@@ -46,6 +46,26 @@ jobs:
       - name: Test
         run: ctest --preset ${{ matrix.preset }} --verbose
 
+      - name: Verify PE hardening & zero external DLLs
+        if: matrix.preset == 'release'
+        shell: msys2 {0}
+        run: |
+          for e in build/keychron-battery-tray.exe build/keychron-battery.exe build/keychron-mouse-gui.exe; do
+            objdump -p "$e" | grep -qE 'DllCharacteristics[[:space:]]+00008160' || { echo "$e missing DllCharacteristics 00008160"; exit 1; }
+            if objdump -p "$e" | grep -iE 'DLL Name:[[:space:]]+(libgcc|libssp|libwinpthread|libstdc\+\+|msvcrt1|ucrtbased)'; then
+              echo "$e has forbidden runtime DLL dependency"; exit 1
+            fi
+          done
+
+      - name: Validate Scoop & manifest metadata
+        if: matrix.preset == 'release'
+        shell: pwsh
+        run: |
+          $null = Get-Content -Raw packaging/scoop/keychron-mouse-suite.json | ConvertFrom-Json
+          foreach ($m in @('assets/app.manifest','assets/gui.manifest','assets/cli.manifest')) {
+            [void][xml](Get-Content -Raw $m)
+          }
+
       - name: Upload binaries
         if: matrix.preset == 'release'
         uses: actions/upload-artifact@v7
@@ -71,9 +91,9 @@ jobs:
           $vsPath = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $vsPath) { throw "Visual Studio C++ x64 build tools not found." }
           & "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-          cmake -B build-msvc -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --preset msvc-release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build-msvc --parallel
+          cmake --build --preset msvc-release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ctest --test-dir build-msvc --output-on-failure --verbose
+          ctest --preset msvc-release --output-on-failure --verbose
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

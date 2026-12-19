@@ -1201,8 +1201,9 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         if (st >= KC_M7_MAX_DPI_STAGES) return true;
         uint16_t step = app->dpi_draft.step_dpi ? app->dpi_draft.step_dpi : 50U;
         uint16_t max_d = app->dpi_draft.max_dpi >= 400U ? app->dpi_draft.max_dpi : 30000U;
+        int floor_d = (step >= 50U) ? (int)step : 50;
         int v = (int)app->dpi_draft.values[st] + ((id == IDC_DPI_ADD) ? (int)step : -(int)step);
-        if (v < (int)step) v = (int)step;
+        if (v < floor_d) v = floor_d;
         if (v > (int)max_d) v = (int)max_d;
         app->dpi_draft.values[st] = (uint16_t)v;
         if (!app->dpi_draft.xy_independent[st]) app->dpi_draft.values_y[st] = (uint16_t)v;
@@ -1353,13 +1354,15 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
                 kc_gui_perf_sync(app);
                 kc_gui_job_t job;
                 memset(&job, 0, sizeof(job));
-                job.kind = KC_JOB_SET_DPI;
+                job.kind = KC_JOB_APPLY_PRESET;
                 job.dpi = app->dpi_draft;
-                job.bool_arg = app->dev.features.dpi_separate_support;
+                job.poll = app->poll_draft;
+                job.sensor = app->sensor_draft;
+                job.features = app->dev.features;
                 job.fw_ver = app->dev.dev_info.version;
                 wchar_t msg[128], nw[48];
                 kc_gui_utf8_to_wide(gp->name, nw, 48U);
-                _snwprintf(msg, 128, L"Applying %ls DPI preset to mouse...", nw);
+                _snwprintf(msg, 128, L"Applying %ls preset (DPI, polling, LOD, Motion Sync)...", nw);
                 msg[127] = L'\0';
                 kc_gui_enqueue_job(app, &job, msg);
             }
@@ -1622,7 +1625,10 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
             job.u8_arg = app->dev.snap.base.profile_current;
             job.scroll_guard.enabled = SendMessageW(kc_t2(app, IDC_SCR_HW_GUARD), BM_GETCHECK, 0, 0) == BST_CHECKED;
             job.scroll_guard.window_ms = app->dev.scroll_guard.window_ms ? app->dev.scroll_guard.window_ms : 500U;
-            kc_gui_enqueue_job(app, &job, L"Saving Hardware Scroll Guard...");
+            if (!kc_gui_enqueue_job(app, &job, L"Saving Hardware Scroll Guard...")) {
+                SendMessageW(kc_t2(app, IDC_SCR_HW_GUARD), BM_SETCHECK,
+                             app->dev.scroll_guard.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+            }
         }
         return true;
     }
@@ -1632,7 +1638,10 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
             memset(&job, 0, sizeof(job));
             job.kind = KC_JOB_SET_WIRELESS_ENH;
             job.bool_arg = SendMessageW(kc_t2(app, IDC_SCR_WL_ENH), BM_GETCHECK, 0, 0) == BST_CHECKED;
-            kc_gui_enqueue_job(app, &job, L"Saving Wireless Enhancement...");
+            if (!kc_gui_enqueue_job(app, &job, L"Saving Wireless Enhancement...")) {
+                SendMessageW(kc_t2(app, IDC_SCR_WL_ENH), BM_SETCHECK,
+                             app->dev.wireless_enhance ? BST_CHECKED : BST_UNCHECKED, 0);
+            }
         }
         return true;
     }
@@ -1642,7 +1651,10 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
             memset(&job, 0, sizeof(job));
             job.kind = KC_JOB_SET_INDICATION;
             job.bool_arg = SendMessageW(kc_t2(app, IDC_SCR_BATT_LED), BM_GETCHECK, 0, 0) == BST_CHECKED;
-            kc_gui_enqueue_job(app, &job, L"Saving Battery Indicator LED...");
+            if (!kc_gui_enqueue_job(app, &job, L"Saving Battery Indicator LED...")) {
+                SendMessageW(kc_t2(app, IDC_SCR_BATT_LED), BM_SETCHECK,
+                             app->dev.batt_indication ? BST_CHECKED : BST_UNCHECKED, 0);
+            }
         }
         return true;
     }

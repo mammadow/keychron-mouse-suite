@@ -6,13 +6,24 @@ dist/
 build/
 build-debug/
 build-msvc/
+build-*/
+out/
+.vs/
 CMakeUserPresets.json
+compile_commands.json
 
 .venv/
 venv/
 env/
 
 *.exe
+*.pdb
+*.ilk
+*.obj
+*.lib
+*.exp
+*.res
+*.old
 *.log
 .cache/
 .vscode/

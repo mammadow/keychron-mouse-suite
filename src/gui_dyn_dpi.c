@@ -67,7 +67,6 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
             return 1;
 
         case WM_LBUTTONDOWN: {
-            SetCapture(hwnd);
             RECT rc, plot;
             GetClientRect(hwnd, &rc);
             kc_dd_plot_rect(&rc, st->app, &plot);
@@ -86,6 +85,9 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
                     best_d2 = d2;
                     best = i;
                 }
+            }
+            if (best >= 0) {
+                SetCapture(hwnd);
             }
             st->drag_idx = best;
             st->hover_idx = best;
@@ -159,7 +161,17 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
 
         case WM_LBUTTONUP:
             if (st->drag_idx >= 0) {
-                ReleaseCapture();
+                if (GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
+                st->drag_idx = -1;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+            if (st->drag_idx >= 0) {
                 st->drag_idx = -1;
                 InvalidateRect(hwnd, NULL, FALSE);
             }
@@ -256,9 +268,10 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
                 HBRUSH fbr = CreateSolidBrush(fill_col);
                 HPEN npen = CreatePen(PS_NULL, 0, fill_col);
                 HGDIOBJ ob = SelectObject(aa.dc, fbr);
-                SelectObject(aa.dc, npen);
+                HGDIOBJ onp = SelectObject(aa.dc, npen);
                 Polygon(aa.dc, poly, samples + 3);
                 SelectObject(aa.dc, ob);
+                SelectObject(aa.dc, onp);
                 DeleteObject(fbr);
                 DeleteObject(npen);
 
@@ -266,8 +279,9 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
                 int cpen_w = kc_scale(st->app, 3) * s;
                 if (cpen_w < 4) cpen_w = 4;
                 HPEN cpen = CreatePen(PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, cpen_w, accent_col);
-                SelectObject(aa.dc, cpen);
+                HGDIOBJ ocp = SelectObject(aa.dc, cpen);
                 Polyline(aa.dc, poly, samples + 1);
+                SelectObject(aa.dc, ocp);
                 DeleteObject(cpen);
 
                 /* Control point halos & crisp rings */
@@ -284,18 +298,20 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
                         HBRUSH hbr = CreateSolidBrush(halo);
                         HPEN hpen = CreatePen(PS_SOLID, 1, halo);
                         ob = SelectObject(aa.dc, hbr);
-                        SelectObject(aa.dc, hpen);
+                        HGDIOBJ ohp = SelectObject(aa.dc, hpen);
                         Ellipse(aa.dc, px * s - r - 6, py * s - r - 6, px * s + r + 6, py * s + r + 6);
                         SelectObject(aa.dc, ob);
+                        SelectObject(aa.dc, ohp);
                         DeleteObject(hbr);
                         DeleteObject(hpen);
                     }
                     HBRUSH dbr = CreateSolidBrush(dcol);
                     HPEN ppen = CreatePen(PS_SOLID, 4, th->bg_card);
                     ob = SelectObject(aa.dc, dbr);
-                    SelectObject(aa.dc, ppen);
+                    HGDIOBJ opp = SelectObject(aa.dc, ppen);
                     Ellipse(aa.dc, px * s - r, py * s - r, px * s + r, py * s + r);
                     SelectObject(aa.dc, ob);
+                    SelectObject(aa.dc, opp);
                     DeleteObject(dbr);
                     DeleteObject(ppen);
                 }
@@ -437,7 +453,7 @@ static LRESULT CALLBACK kc_dd_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 }
 
 bool kc_gui_open_dyn_dpi_dialog(kc_gui_app_t *app) {
-    if (!app || !app->hwnd) return false;
+    if (!app || !app->hwnd || app->modal_depth > 0) return false;
 
     static bool reg = false;
     if (!reg) {
@@ -564,9 +580,18 @@ bool kc_gui_open_dyn_dpi_dialog(kc_gui_app_t *app) {
     EnableWindow(b_app, app->dev.online && app->dev.features.dynamic_dpi_support);
     kc_dd_update_info(&st);
 
+    app->modal_depth++;
     EnableWindow(app->hwnd, FALSE);
     MSG mloop;
-    while (!st.done && GetMessageW(&mloop, NULL, 0, 0) > 0) {
+    while (!st.done) {
+        BOOL gm = GetMessageW(&mloop, NULL, 0, 0);
+        if (gm == 0) {
+            PostQuitMessage((int)mloop.wParam);
+            break;
+        }
+        if (gm < 0) {
+            break;
+        }
         if (!IsDialogMessageW(dlg, &mloop)) {
             TranslateMessage(&mloop);
             DispatchMessageW(&mloop);
@@ -574,6 +599,9 @@ bool kc_gui_open_dyn_dpi_dialog(kc_gui_app_t *app) {
     }
     EnableWindow(app->hwnd, TRUE);
     SetForegroundWindow(app->hwnd);
-    DestroyWindow(dlg);
+    if (IsWindow(dlg)) {
+        DestroyWindow(dlg);
+    }
+    app->modal_depth--;
     return true;
 }

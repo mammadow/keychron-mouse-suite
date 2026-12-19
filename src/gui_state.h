@@ -269,7 +269,8 @@ typedef enum kc_job_kind {
     KC_JOB_SET_DYN_DPI,
     KC_JOB_SET_SCROLL_GUARD,
     KC_JOB_SET_WIRELESS_ENH,
-    KC_JOB_SET_INDICATION
+    KC_JOB_SET_INDICATION,
+    KC_JOB_APPLY_PRESET
 } kc_job_kind_t;
 
 typedef struct kc_gui_job {
@@ -331,6 +332,7 @@ typedef struct kc_gui_app {
     kc_gui_card_t page_cards[KC_GUI_TAB_COUNT][8];
     int page_card_count[KC_GUI_TAB_COUNT];
     int active_tab;
+    int modal_depth;
     wchar_t status_text[256];
 
     /* Worker thread & queue */
@@ -477,5 +479,6 @@ void kc_gui_tools_sync(kc_gui_app_t *app);
 bool kc_gui_tools_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
 bool kc_gui_tools_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
 void kc_gui_tools_on_global_key(kc_gui_app_t *app, WPARAM vk);
+void kc_gui_tools_stop_sound(void);
 
 #endif /* KEYCHRON_GUI_STATE_H */

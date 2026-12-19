@@ -53,26 +53,49 @@ static void wide_to_utf8(const wchar_t *wstr, char *out, size_t out_cap) {
     if (!out || out_cap == 0U) {
         return;
     }
-    if (!wstr || !wstr[0]) {
+    if (out_cap == 1U || !wstr || !wstr[0]) {
         out[0] = '\0';
         return;
     }
     int n = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out, (int)out_cap, NULL, NULL);
-    if (n <= 0) {
-        out[0] = '\0';
+    if (n > 0) {
+        out[out_cap - 1U] = '\0';
+        return;
     }
+    if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+        size_t wlen = wcslen(wstr);
+        while (wlen > 0U) {
+            if (wstr[wlen - 1U] >= 0xD800U && wstr[wlen - 1U] <= 0xDBFFU) {
+                wlen--;
+                if (wlen == 0U) break;
+            }
+            int u = WideCharToMultiByte(CP_UTF8, 0, wstr, (int)wlen, out, (int)(out_cap - 1U), NULL, NULL);
+            if (u > 0) {
+                out[u] = '\0';
+                return;
+            }
+            wlen--;
+        }
+    }
+    out[0] = '\0';
 }
 
 static void list_interfaces(uint16_t vid, bool json_mode) {
-    size_t total = kc_hid_list_devices(vid, NULL, 0U);
-    kc_hid_device_info_t *list = NULL;
+    size_t cap = 64U;
+    kc_hid_device_info_t *list = (kc_hid_device_info_t *)calloc(cap, sizeof(kc_hid_device_info_t));
     size_t limit = 0U;
-    if (total > 0U) {
-        list = (kc_hid_device_info_t *)calloc(total, sizeof(kc_hid_device_info_t));
-        if (list) {
-            size_t found = kc_hid_list_devices(vid, list, total);
-            limit = (found < total) ? found : total;
+    if (list) {
+        size_t found = kc_hid_list_devices(vid, list, cap);
+        if (found > cap && found <= 1024U) {
+            kc_hid_device_info_t *bigger = (kc_hid_device_info_t *)calloc(found, sizeof(kc_hid_device_info_t));
+            if (bigger) {
+                free(list);
+                list = bigger;
+                cap = found;
+                found = kc_hid_list_devices(vid, list, cap);
+            }
         }
+        limit = (found < cap) ? found : cap;
     }
 
     if (json_mode) {
@@ -257,13 +280,24 @@ static int kc_cli_send_pipe_cmd(const wchar_t *wcmd, bool json_mode) {
         return 2;
     }
 
+    char tx[520];
+    int tlen = snprintf(tx, sizeof(tx), "%s\n", cmd_u8);
+    if (tlen <= 0 || (size_t)tlen >= sizeof(tx)) {
+        if (json_mode) {
+            printf("{\"ok\":false,\"error\":\"command too long\"}\n");
+        } else {
+            fwprintf(stderr, L"Error: pipe command too long.\n");
+        }
+        return 2;
+    }
+
     const wchar_t *pipe_name = L"\\\\.\\pipe\\KeychronMouseSuiteIPC";
     HANDLE pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0U, NULL,
-                              OPEN_EXISTING, 0U, NULL);
+                              OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
     if (pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) {
         if (WaitNamedPipeW(pipe_name, 2000U)) {
             pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0U, NULL,
-                               OPEN_EXISTING, 0U, NULL);
+                               OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
         }
     }
     if (pipe == INVALID_HANDLE_VALUE) {
@@ -275,20 +309,77 @@ static int kc_cli_send_pipe_cmd(const wchar_t *wcmd, bool json_mode) {
         return 1;
     }
 
-    char tx[520];
-    int tlen = snprintf(tx, sizeof(tx), "%s\n", cmd_u8);
-    if (tlen <= 0 || (size_t)tlen >= sizeof(tx)) {
+    HANDLE io_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!io_ev) {
         CloseHandle(pipe);
-        return 2;
+        if (json_mode) {
+            printf("{\"ok\":false,\"error\":\"event allocation failed\"}\n");
+        } else {
+            fwprintf(stderr, L"Error: failed creating IPC event.\n");
+        }
+        return 1;
     }
+
+    OVERLAPPED wov;
+    memset(&wov, 0, sizeof(wov));
+    wov.hEvent = io_ev;
     DWORD wr = 0U;
-    BOOL wok = WriteFile(pipe, tx, (DWORD)tlen, &wr, NULL);
+    BOOL wok = WriteFile(pipe, tx, (DWORD)tlen, &wr, &wov);
+    if (!wok && GetLastError() == ERROR_IO_PENDING) {
+        if (WaitForSingleObject(io_ev, 3000U) == WAIT_OBJECT_0) {
+            wok = GetOverlappedResult(pipe, &wov, &wr, FALSE);
+        } else {
+            CancelIoEx(pipe, &wov);
+            GetOverlappedResult(pipe, &wov, &wr, TRUE);
+        }
+    }
+    wok = wok && (wr == (DWORD)tlen);
+
     char rx[1024];
     memset(rx, 0, sizeof(rx));
-    DWORD rd = 0U;
-    BOOL rok = wok && ReadFile(pipe, rx, sizeof(rx) - 1U, &rd, NULL);
+    size_t total_rd = 0U;
+    bool rok = wok;
+    ULONGLONG deadline = GetTickCount64() + 3000ULL;
+    while (rok && total_rd < sizeof(rx) - 1U) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) {
+            rok = false;
+            break;
+        }
+        DWORD rem_ms = (DWORD)(deadline - now);
+        OVERLAPPED rov;
+        memset(&rov, 0, sizeof(rov));
+        ResetEvent(io_ev);
+        rov.hEvent = io_ev;
+        DWORD rd = 0U;
+        BOOL ok_chunk = ReadFile(pipe, rx + total_rd, (DWORD)(sizeof(rx) - 1U - total_rd), &rd, &rov);
+        if (!ok_chunk && GetLastError() == ERROR_IO_PENDING) {
+            if (WaitForSingleObject(io_ev, rem_ms) == WAIT_OBJECT_0) {
+                ok_chunk = GetOverlappedResult(pipe, &rov, &rd, FALSE);
+            } else {
+                CancelIoEx(pipe, &rov);
+                GetOverlappedResult(pipe, &rov, &rd, TRUE);
+                ok_chunk = FALSE;
+            }
+        }
+        if (!ok_chunk) {
+            if (GetLastError() == ERROR_BROKEN_PIPE && total_rd > 0U) {
+                break;
+            }
+            rok = false;
+            break;
+        }
+        if (rd == 0U) {
+            break;
+        }
+        total_rd += (size_t)rd;
+        if (memchr(rx, '\n', total_rd) != NULL) {
+            break;
+        }
+    }
+    CloseHandle(io_ev);
     CloseHandle(pipe);
-    if (!rok || rd == 0U) {
+    if (!rok || total_rd == 0U) {
         if (json_mode) {
             printf("{\"ok\":false,\"error\":\"pipe i/o failed\"}\n");
         } else {
@@ -296,9 +387,9 @@ static int kc_cli_send_pipe_cmd(const wchar_t *wcmd, bool json_mode) {
         }
         return 1;
     }
-    rx[rd] = '\0';
+    rx[total_rd] = '\0';
     printf("%s", rx);
-    if (rx[rd - 1U] != '\n') {
+    if (rx[total_rd - 1U] != '\n') {
         printf("\n");
     }
     return (strstr(rx, "\"ok\":true") != NULL) ? 0 : 1;

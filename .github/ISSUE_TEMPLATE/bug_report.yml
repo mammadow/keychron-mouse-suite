@@ -27,7 +27,7 @@ body:
     id: suite_version
     attributes:
       label: Keychron Mouse Suite version
-      placeholder: "2.2.0"
+      placeholder: "2.6.0"
     validations:
       required: true
 

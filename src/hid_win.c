@@ -527,7 +527,7 @@ static bool kc_cm_iface_matches_keychron(const wchar_t *path,
     for (size_t k = 0; k < 2U; ++k) {
         wchar_t buf[256];
         if (kc_cm_read_str_prop(dn, str_keys[k], buf, 256U)) {
-            if (out_name && out_name[0] == L'\0') {
+            if (out_name && out_name_cap > 0U && out_name[0] == L'\0') {
                 wcsncpy(out_name, buf, out_name_cap - 1U);
                 out_name[out_name_cap - 1U] = L'\0';
             }
@@ -712,7 +712,8 @@ static bool kc_try_std_hid_battery_fallback(kc_hid_session_t *session,
         if (!kc_probe_hid_path(p, vid, &info)) {
             continue;
         }
-        if (info.input_report_len < 2U || info.input_report_len > KC_HID_MAX_REPORT) {
+        if (info.usage_page == KEYCHRON_VENDOR_USAGE_PAGE ||
+            info.input_report_len < 2U || info.input_report_len > KC_HID_MAX_REPORT) {
             continue;
         }
         HANDLE h = CreateFileW(info.path,
@@ -820,20 +821,21 @@ static HANDLE kc_open_cached_or_discover(kc_hid_session_t *session,
     *out_err = KC_HID_OK;
 
     if (session &&
-        session->cached_path[0] != L'\0' &&
-        session->cached_vid == vid &&
-        session->cached_pid == pid &&
-        session->cached_interface == interface_num) {
-        HANDLE h = CreateFileW(session->cached_path,
-                               GENERIC_READ | GENERIC_WRITE,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE,
-                               NULL,
-                               OPEN_EXISTING,
-                               FILE_FLAG_OVERLAPPED,
-                               NULL);
-        if (h != INVALID_HANDLE_VALUE) {
-            *out_used_cache = true;
-            return h;
+        session->cached_path[0] != L'\0') {
+        if (session->cached_vid == vid &&
+            session->cached_pid == pid &&
+            session->cached_interface == interface_num) {
+            HANDLE h = CreateFileW(session->cached_path,
+                                   GENERIC_READ | GENERIC_WRITE,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   NULL,
+                                   OPEN_EXISTING,
+                                   FILE_FLAG_OVERLAPPED,
+                                   NULL);
+            if (h != INVALID_HANDLE_VALUE) {
+                *out_used_cache = true;
+                return h;
+            }
         }
         kc_hid_session_invalidate(session);
     }
@@ -910,6 +912,9 @@ static bool kc_try_write_report(HANDLE h,
                                 bool *out_cancelled) {
     *out_cancelled = false;
     size_t plen = builder(out_buf, out_cap, out_len);
+    if (plen == 0U) {
+        return false;
+    }
     bool ok = kc_overlapped_write(h, out_buf, (DWORD)plen, io_event, cancel_event, out_cancelled);
     if (debug && debug_stream) {
         fprintf(debug_stream, "[debug] WriteFile(%zu) -> %s\n", plen, ok ? "ok" : "fail");
@@ -955,6 +960,9 @@ static kc_hid_status_t kc_hid_transact(HANDLE h,
 
     if (!sent_ok && *xport != KC_XPORT_WRITE) {
         size_t flen = builder(out_buf, sizeof(out_buf), feat_len);
+        if (flen == 0U) {
+            return KC_HID_IO_ERROR;
+        }
         sent_ok = HidD_SetFeature(h, out_buf, (ULONG)flen) != FALSE;
         if (debug && debug_stream) {
             fprintf(debug_stream, "[debug] HidD_SetFeature(%zu) -> %s\n", flen, sent_ok ? "ok" : "fail");
@@ -1202,8 +1210,8 @@ static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
             }
         }
 
-        if (prefer_n4k || (final_status == KC_HID_TIMEOUT && attempt == 0U &&
-                           (out_len == 64U || out_len == 65U))) {
+        if (prefer_n4k || ((final_status == KC_HID_TIMEOUT || final_status == KC_HID_IO_ERROR) &&
+                           attempt == 0U && (out_len == 64U || out_len == 65U))) {
             kc_n4k_power_ctx_t nctx;
             memset(&nctx, 0, sizeof(nctx));
             kc_report_builder_fn nbuilder = (bctx.work_mode == 1U)
@@ -1222,13 +1230,15 @@ static kc_hid_status_t kc_query_handle(kc_hid_session_t *session,
                 bctx.pct = nctx.pct;
                 bctx.charging = nctx.charging;
                 memset(&bctx.telemetry, 0, sizeof(bctx.telemetry));
-                bctx.telemetry.valid = true;
-                bctx.telemetry.profile_current = nctx.profile;
-                bctx.telemetry.profile_count = KC_M7_MAX_PROFILES;
-                bctx.telemetry.dpi_stage = nctx.dpi_idx;
-                bctx.telemetry.dpi_stage_count = KC_M7_MAX_DPI_STAGES;
-                bctx.telemetry.dpi_value = nctx.dpi_x;
-            } else if (prefer_n4k) {
+                if (nctx.dpi_x > 0U) {
+                    bctx.telemetry.valid = true;
+                    bctx.telemetry.profile_current = nctx.profile;
+                    bctx.telemetry.profile_count = KC_M7_MAX_PROFILES;
+                    bctx.telemetry.dpi_stage = nctx.dpi_idx;
+                    bctx.telemetry.dpi_stage_count = KC_M7_MAX_DPI_STAGES;
+                    bctx.telemetry.dpi_value = nctx.dpi_x;
+                }
+            } else if (prefer_n4k || nst == KC_HID_CANCELLED) {
                 final_status = nst;
             }
         }

@@ -82,8 +82,6 @@ static INIT_ONCE g_bc_init_once = INIT_ONCE_STATIC_INIT;
 static kc_bc_api_t g_bc_api;
 
 static SRWLOCK g_upd_http_lock = SRWLOCK_INIT;
-static HINTERNET g_upd_active_sess = NULL;
-static HINTERNET g_upd_active_conn = NULL;
 static HINTERNET g_upd_active_req = NULL;
 
 static void kc_upd_load_proc(HMODULE mod, const char *name, void *dst_ptr, size_t dst_sz) {
@@ -168,18 +166,14 @@ void kc_updater_cancel_active_http(void) {
     if (!wh) {
         return;
     }
-    HINTERNET req = NULL, conn = NULL, sess = NULL;
+    /* Close only the active request handle under lock; kc_http_fetch owns h_conn/h_sess. */
     AcquireSRWLockExclusive(&g_upd_http_lock);
-    req = g_upd_active_req;
-    conn = g_upd_active_conn;
-    sess = g_upd_active_sess;
+    HINTERNET req = g_upd_active_req;
     g_upd_active_req = NULL;
-    g_upd_active_conn = NULL;
-    g_upd_active_sess = NULL;
     ReleaseSRWLockExclusive(&g_upd_http_lock);
-    if (req) wh->close_handle(req);
-    if (conn) wh->close_handle(conn);
-    if (sess) wh->close_handle(sess);
+    if (req) {
+        wh->close_handle(req);
+    }
 }
 
 static bool kc_upd_cancelled(HANDLE stop_event) {
@@ -289,8 +283,6 @@ static bool kc_http_fetch(const wchar_t *url,
     }
 
     AcquireSRWLockExclusive(&g_upd_http_lock);
-    g_upd_active_sess = h_sess;
-    g_upd_active_conn = h_conn;
     g_upd_active_req = h_req;
     ReleaseSRWLockExclusive(&g_upd_http_lock);
 
@@ -384,15 +376,13 @@ static bool kc_http_fetch(const wchar_t *url,
 cleanup:
     AcquireSRWLockExclusive(&g_upd_http_lock);
     HINTERNET cr_req = g_upd_active_req;
-    HINTERNET cr_conn = g_upd_active_conn;
-    HINTERNET cr_sess = g_upd_active_sess;
     g_upd_active_req = NULL;
-    g_upd_active_conn = NULL;
-    g_upd_active_sess = NULL;
     ReleaseSRWLockExclusive(&g_upd_http_lock);
-    if (cr_req) wh->close_handle(cr_req);
-    if (cr_conn) wh->close_handle(cr_conn);
-    if (cr_sess) wh->close_handle(cr_sess);
+    if (cr_req) {
+        wh->close_handle(cr_req);
+    }
+    wh->close_handle(h_conn);
+    wh->close_handle(h_sess);
     return ok;
 }
 
@@ -554,15 +544,21 @@ kc_update_check_result_t kc_updater_check_latest(const char *current_ver_str, HA
     return res;
 }
 
+static volatile LONG g_kc_upd_probe_seq = 0;
+
 static bool kc_dir_is_writable(const wchar_t *dir) {
     wchar_t probe[MAX_PATH];
-    if (_snwprintf(probe, MAX_PATH, L"%ls\\.kc_upd_test_%lu.tmp",
-                   dir, (unsigned long)GetCurrentProcessId()) <= 0) {
+    LONG seq = InterlockedIncrement(&g_kc_upd_probe_seq);
+    int pn = _snwprintf(probe, MAX_PATH, L"%ls\\.kc_upd_test_%lu_%lu_%ld.tmp",
+                        dir, (unsigned long)GetCurrentProcessId(),
+                        (unsigned long)GetCurrentThreadId(), (long)seq);
+    if (pn <= 0 || pn >= MAX_PATH) {
         return false;
     }
     probe[MAX_PATH - 1] = L'\0';
-    HANDLE h = CreateFileW(probe, GENERIC_WRITE, 0U, NULL, CREATE_ALWAYS,
-                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    HANDLE h = CreateFileW(probe, GENERIC_WRITE, 0U, NULL, CREATE_NEW,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT,
+                           NULL);
     if (h == INVALID_HANDLE_VALUE) {
         return false;
     }
@@ -581,7 +577,11 @@ static bool kc_file_exists_nonempty_regular(const wchar_t *path) {
     return fad.nFileSizeHigh > 0U || fad.nFileSizeLow > 0U;
 }
 
-static bool kc_run_hidden_proc(const wchar_t *app_exe, wchar_t *cmd_line, DWORD timeout_ms, HANDLE stop_event) {
+static bool kc_run_hidden_proc(const wchar_t *app_exe,
+                               wchar_t *cmd_line,
+                               const wchar_t *cwd_dir,
+                               DWORD timeout_ms,
+                               HANDLE stop_event) {
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     memset(&si, 0, sizeof(si));
@@ -590,7 +590,7 @@ static bool kc_run_hidden_proc(const wchar_t *app_exe, wchar_t *cmd_line, DWORD 
     si.wShowWindow = SW_HIDE;
     memset(&pi, 0, sizeof(pi));
 
-    if (!CreateProcessW(app_exe, cmd_line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    if (!CreateProcessW(app_exe, cmd_line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, cwd_dir, &si, &pi)) {
         return false;
     }
     HANDLE waits[2] = {pi.hProcess, stop_event};
@@ -616,7 +616,11 @@ static void kc_delete_tree_dir_depth(const wchar_t *dir, int depth) {
         return;
     }
     if ((dir_attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
-        RemoveDirectoryW(dir);
+        if ((dir_attr & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+            RemoveDirectoryW(dir);
+        } else {
+            DeleteFileW(dir);
+        }
         return;
     }
     if ((dir_attr & FILE_ATTRIBUTE_DIRECTORY) == 0U) {
@@ -646,7 +650,6 @@ static void kc_delete_tree_dir_depth(const wchar_t *dir, int depth) {
                     if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
                         RemoveDirectoryW(child);
                     } else {
-                        SetFileAttributesW(child, FILE_ATTRIBUTE_NORMAL);
                         DeleteFileW(child);
                     }
                 } else if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
@@ -672,12 +675,22 @@ static bool kc_is_valid_upd_work_dir(const wchar_t *install_dir, const wchar_t *
         return false;
     }
     size_t ilen = wcslen(install_dir);
-    if (wcsncmp(work_dir, install_dir, ilen) != 0 || work_dir[ilen] != L'\\') {
+    if (ilen == 0U || install_dir[ilen - 1U] == L'\\' ||
+        _wcsnicmp(work_dir, install_dir, ilen) != 0 || work_dir[ilen] != L'\\') {
         return false;
     }
     const wchar_t *leaf = work_dir + ilen + 1U;
-    if (wcsncmp(leaf, L".kc_upd_", 8U) != 0 || wcschr(leaf, L'\\') != NULL || wcschr(leaf, L'/') != NULL) {
+    if (_wcsnicmp(leaf, L".kc_upd_", 8U) != 0 || leaf[8] == L'\0') {
         return false;
+    }
+    for (const wchar_t *p = leaf + 8U; *p != L'\0'; ++p) {
+        bool ok_ch = (*p >= L'0' && *p <= L'9') ||
+                     (*p >= L'a' && *p <= L'f') ||
+                     (*p >= L'A' && *p <= L'F') ||
+                     (*p == L'_');
+        if (!ok_ch) {
+            return false;
+        }
     }
     DWORD iattr = GetFileAttributesW(install_dir);
     DWORD wattr = GetFileAttributesW(work_dir);
@@ -693,10 +706,22 @@ static bool kc_is_valid_upd_work_dir(const wchar_t *install_dir, const wchar_t *
     return true;
 }
 
-static bool kc_stage_has_no_reparse(const wchar_t *dir, int depth) {
-    if (!dir || depth > 8) return false;
+static bool kc_is_allowed_stage_file(const wchar_t *name) {
+    if (!name || !name[0]) {
+        return false;
+    }
+    return _wcsicmp(name, L"keychron-battery-tray.exe") == 0 ||
+           _wcsicmp(name, L"keychron-battery.exe") == 0 ||
+           _wcsicmp(name, L"keychron-mouse-gui.exe") == 0 ||
+           _wcsicmp(name, L"README.md") == 0 ||
+           _wcsicmp(name, L"LICENSE") == 0;
+}
+
+static bool kc_stage_validate_allowlist(const wchar_t *dir) {
+    if (!dir || !dir[0]) return false;
     DWORD attr = GetFileAttributesW(dir);
-    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
+    if (attr == INVALID_FILE_ATTRIBUTES ||
+        (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY) {
         return false;
     }
     wchar_t pat[MAX_PATH];
@@ -705,25 +730,23 @@ static bool kc_stage_has_no_reparse(const wchar_t *dir, int depth) {
     pat[MAX_PATH - 1] = L'\0';
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return true;
+    if (h == INVALID_HANDLE_VALUE) return false;
     bool ok = true;
+    size_t exe_count = 0U;
     do {
         if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
+        if ((fd.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0U) {
             ok = false;
             break;
         }
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
-            wchar_t sub[MAX_PATH];
-            int sn = _snwprintf(sub, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName);
-            if (sn <= 0 || sn >= MAX_PATH || !kc_stage_has_no_reparse(sub, depth + 1)) {
-                ok = false;
-                break;
-            }
+        if (!kc_is_allowed_stage_file(fd.cFileName)) {
+            ok = false;
+            break;
         }
+        exe_count++;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
-    return ok;
+    return ok && exe_count > 0U;
 }
 
 kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *release,
@@ -909,15 +932,15 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
         kc_upd_set_err(res.error, L"tar command line overflow.");
         return res;
     }
-    if (!kc_run_hidden_proc(tar_exe, tar_cmd, 30000U, stop_event)) {
+    if (!kc_run_hidden_proc(tar_exe, tar_cmd, sys_dir, 30000U, stop_event)) {
         kc_updater_cleanup_dir(res.work_dir);
         kc_upd_set_err(res.error, L"Failed to extract update archive.");
         return res;
     }
 
-    if (!kc_stage_has_no_reparse(stage_dir, 0)) {
+    if (!kc_stage_validate_allowlist(stage_dir)) {
         kc_updater_cleanup_dir(res.work_dir);
-        kc_upd_set_err(res.error, L"Update archive contained unsafe links.");
+        kc_upd_set_err(res.error, L"Update archive contained unexpected files or unsafe links.");
         return res;
     }
 
@@ -935,6 +958,14 @@ kc_update_install_result_t kc_updater_prepare_install(const kc_release_info_t *r
 bool kc_updater_launch_apply_helper(const kc_update_install_result_t *prepared, DWORD parent_pid) {
     if (!prepared || !prepared->ok || !prepared->helper_exe[0] ||
         !prepared->install_dir[0] || !prepared->work_dir[0]) {
+        return false;
+    }
+    size_t hlen = wcslen(prepared->helper_exe);
+    size_t ilen = wcslen(prepared->install_dir);
+    size_t wlen = wcslen(prepared->work_dir);
+    if (prepared->helper_exe[hlen - 1U] == L'\\' ||
+        prepared->install_dir[ilen - 1U] == L'\\' ||
+        prepared->work_dir[wlen - 1U] == L'\\') {
         return false;
     }
     wchar_t cmd_line[MAX_PATH * 3 + 64];
@@ -978,10 +1009,22 @@ static bool kc_swap_binary_rename_aside(const wchar_t *stage_file,
     }
 
     bool moved_aside = false;
-    if (GetFileAttributesW(target_file) != INVALID_FILE_ATTRIBUTES) {
+    DWORD t_attr = GetFileAttributesW(target_file);
+    if (t_attr != INVALID_FILE_ATTRIBUTES) {
+        if ((t_attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0U) {
+            return false;
+        }
         for (int tries = 0; tries < 20; ++tries) {
-            SetFileAttributesW(old_file, FILE_ATTRIBUTE_NORMAL);
-            DeleteFileW(old_file);
+            DWORD o_attr = GetFileAttributesW(old_file);
+            if (o_attr != INVALID_FILE_ATTRIBUTES) {
+                if ((o_attr & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+                    return false;
+                }
+                if ((o_attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0U) {
+                    SetFileAttributesW(old_file, FILE_ATTRIBUTE_NORMAL);
+                }
+                DeleteFileW(old_file);
+            }
             if (MoveFileExW(target_file, old_file, MOVEFILE_REPLACE_EXISTING)) {
                 moved_aside = true;
                 break;
@@ -1012,6 +1055,25 @@ int kc_updater_run_apply_mode(DWORD parent_pid, const wchar_t *install_dir, cons
         return 1;
     }
 
+    wchar_t stage_dir[MAX_PATH];
+    int sdn = _snwprintf(stage_dir, MAX_PATH, L"%ls\\stage", work_dir);
+    if (sdn <= 0 || sdn >= MAX_PATH) {
+        return 1;
+    }
+    if (!kc_stage_validate_allowlist(stage_dir)) {
+        return 1;
+    }
+
+    wchar_t self_exe[MAX_PATH];
+    DWORD self_len = GetModuleFileNameW(NULL, self_exe, MAX_PATH);
+    if (self_len == 0U || self_len >= MAX_PATH) {
+        return 1;
+    }
+    size_t stg_len = wcslen(stage_dir);
+    if (_wcsnicmp(self_exe, stage_dir, stg_len) != 0 || self_exe[stg_len] != L'\\') {
+        return 1;
+    }
+
     if (parent_pid != 0U && parent_pid != GetCurrentProcessId()) {
         HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, parent_pid);
         if (hp) {
@@ -1022,12 +1084,6 @@ int kc_updater_run_apply_mode(DWORD parent_pid, const wchar_t *install_dir, cons
         }
     }
 
-    wchar_t stage_dir[MAX_PATH];
-    int sdn = _snwprintf(stage_dir, MAX_PATH, L"%ls\\stage", work_dir);
-    if (sdn <= 0 || sdn >= MAX_PATH) {
-        return 1;
-    }
-
     static const wchar_t *k_bins[3] = {
         L"keychron-battery-tray.exe",
         L"keychron-battery.exe",
@@ -1036,8 +1092,9 @@ int kc_updater_run_apply_mode(DWORD parent_pid, const wchar_t *install_dir, cons
     bool ok = true;
     for (size_t i = 0U; i < 3U; ++i) {
         wchar_t src[MAX_PATH], dst[MAX_PATH];
-        if (_snwprintf(src, MAX_PATH, L"%ls\\%ls", stage_dir, k_bins[i]) <= 0 ||
-            _snwprintf(dst, MAX_PATH, L"%ls\\%ls", install_dir, k_bins[i]) <= 0) {
+        int sn = _snwprintf(src, MAX_PATH, L"%ls\\%ls", stage_dir, k_bins[i]);
+        int dn = _snwprintf(dst, MAX_PATH, L"%ls\\%ls", install_dir, k_bins[i]);
+        if (sn <= 0 || sn >= MAX_PATH || dn <= 0 || dn >= MAX_PATH) {
             ok = false;
             break;
         }
@@ -1054,19 +1111,24 @@ int kc_updater_run_apply_mode(DWORD parent_pid, const wchar_t *install_dir, cons
     wchar_t tray_target[MAX_PATH];
     int tn = _snwprintf(tray_target, MAX_PATH, L"%ls\\keychron-battery-tray.exe", install_dir);
     if (tn > 0 && tn < MAX_PATH && kc_file_exists_nonempty_regular(tray_target)) {
-        wchar_t relaunch_cmd[MAX_PATH * 2 + 32];
-        int rn = _snwprintf(relaunch_cmd, sizeof(relaunch_cmd) / sizeof(relaunch_cmd[0]),
-                            L"\"%ls\" --cleanup-update \"%ls\"", tray_target, work_dir);
-        if (rn > 0 && (size_t)rn < sizeof(relaunch_cmd) / sizeof(relaunch_cmd[0])) {
-            STARTUPINFOW si;
-            PROCESS_INFORMATION pi;
-            memset(&si, 0, sizeof(si));
-            si.cb = sizeof(si);
-            memset(&pi, 0, sizeof(pi));
-            if (CreateProcessW(tray_target, relaunch_cmd, NULL, NULL, FALSE,
-                               0U, NULL, install_dir, &si, &pi)) {
-                CloseHandle(pi.hThread);
-                CloseHandle(pi.hProcess);
+        size_t ttlen = wcslen(tray_target);
+        size_t wdlen = wcslen(work_dir);
+        if (ttlen > 0U && tray_target[ttlen - 1U] != L'\\' &&
+            wdlen > 0U && work_dir[wdlen - 1U] != L'\\') {
+            wchar_t relaunch_cmd[MAX_PATH * 2 + 32];
+            int rn = _snwprintf(relaunch_cmd, sizeof(relaunch_cmd) / sizeof(relaunch_cmd[0]),
+                                L"\"%ls\" --cleanup-update \"%ls\"", tray_target, work_dir);
+            if (rn > 0 && (size_t)rn < sizeof(relaunch_cmd) / sizeof(relaunch_cmd[0])) {
+                STARTUPINFOW si;
+                PROCESS_INFORMATION pi;
+                memset(&si, 0, sizeof(si));
+                si.cb = sizeof(si);
+                memset(&pi, 0, sizeof(pi));
+                if (CreateProcessW(tray_target, relaunch_cmd, NULL, NULL, FALSE,
+                                   0U, NULL, install_dir, &si, &pi)) {
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                }
             }
         }
     }
@@ -1096,8 +1158,13 @@ void kc_updater_cleanup_stale(const wchar_t *install_dir, const wchar_t *specifi
         wchar_t p[MAX_PATH];
         int n = _snwprintf(p, MAX_PATH, L"%ls\\%ls", install_dir, k_old[i]);
         if (n > 0 && n < MAX_PATH) {
-            SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL);
-            DeleteFileW(p);
+            DWORD pattr = GetFileAttributesW(p);
+            if (pattr != INVALID_FILE_ATTRIBUTES && (pattr & FILE_ATTRIBUTE_DIRECTORY) == 0U) {
+                if ((pattr & FILE_ATTRIBUTE_REPARSE_POINT) == 0U) {
+                    SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL);
+                }
+                DeleteFileW(p);
+            }
         }
     }
 

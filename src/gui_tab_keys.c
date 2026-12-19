@@ -531,7 +531,8 @@ void kc_gui_keys_layout(kc_gui_app_t *app, const RECT *rc) {
     GetClientRect(lv, &lcrc);
     int lc_w = lcrc.right - lcrc.left;
     if ((GetWindowLongPtrW(lv, GWL_STYLE) & WS_VSCROLL) != 0) {
-        lc_w -= GetSystemMetrics(SM_CXVSCROLL);
+        UINT dpi = (app->dpi >= 96U) ? app->dpi : 96U;
+        lc_w -= GetSystemMetricsForDpi(SM_CXVSCROLL, dpi);
     }
     int c0_w = kc_scale(app, 128);
     if (lc_w > c0_w + 40) {
@@ -730,6 +731,11 @@ bool kc_gui_keys_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
 
     HDC mem = CreateCompatibleDC(dis->hDC);
     HBITMAP bmp = CreateCompatibleBitmap(dis->hDC, w, h);
+    if (!mem || !bmp) {
+        if (bmp) DeleteObject(bmp);
+        if (mem) DeleteDC(mem);
+        return true;
+    }
     HGDIOBJ obmp = SelectObject(mem, bmp);
 
     RECT lrc = {0, 0, w, h};

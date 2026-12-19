@@ -453,7 +453,7 @@ static LRESULT CALLBACK kc_bh_dlg_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
 }
 
 void kc_gui_open_batt_history(kc_gui_app_t *app) {
-    if (!app || !app->hwnd) {
+    if (!app || !app->hwnd || app->modal_depth > 0) {
         return;
     }
     WNDCLASSEXW wc;
@@ -539,12 +539,21 @@ void kc_gui_open_batt_history(kc_gui_app_t *app) {
     kc_theme_attach_button(b_clr, app, KC_BTN_DANGER);
     kc_theme_attach_button(b_cls, app, KC_BTN_PRIMARY);
 
+    app->modal_depth++;
     EnableWindow(app->hwnd, FALSE);
     ShowWindow(dlg, SW_SHOW);
     UpdateWindow(dlg);
 
     MSG msg;
-    while (!st.done && GetMessageW(&msg, NULL, 0, 0) > 0) {
+    while (!st.done) {
+        BOOL gm = GetMessageW(&msg, NULL, 0, 0);
+        if (gm == 0) {
+            PostQuitMessage((int)msg.wParam);
+            break;
+        }
+        if (gm < 0) {
+            break;
+        }
         if (msg.hwnd == dlg || IsChild(dlg, msg.hwnd)) {
             if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
                 SendMessageW(dlg, WM_CLOSE, 0, 0);
@@ -560,5 +569,9 @@ void kc_gui_open_batt_history(kc_gui_app_t *app) {
 
     EnableWindow(app->hwnd, TRUE);
     SetForegroundWindow(app->hwnd);
+    if (IsWindow(dlg)) {
+        DestroyWindow(dlg);
+    }
+    app->modal_depth--;
     free(st.samples);
 }

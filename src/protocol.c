@@ -1116,8 +1116,10 @@ bool kc_validate_release_url(const char *url) {
     const char *rest = url + pfx_len;
     for (size_t i = 0; rest[i] != '\0'; ++i) {
         unsigned char c = (unsigned char)rest[i];
-        if (c <= 0x20U || c == 0x7FU || c == '\\' || c == '?' || c == '#' ||
-            c == '@' || c == '$' || c == '"' || c == '\'') {
+        bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                       c == '-' || c == '/';
+        if (!allowed) {
             return false;
         }
         if (rest[i] == '.' && rest[i + 1] == '.') {
@@ -1191,24 +1193,76 @@ static bool kc_ms_read_string(kc_manifest_scan_t *ms, char *dst, size_t cap, boo
                 case 'r':  decoded = '\r'; break;
                 case 't':  decoded = '\t'; break;
                 case 'u': {
-                    if (ms->p + 4 > ms->end) {
+                    if ((size_t)(ms->end - ms->p) < 4U) {
                         return false;
                     }
-                    unsigned code = 0U;
+                    uint32_t code = 0U;
                     for (int k = 0; k < 4; ++k) {
                         char h = ms->p[k];
                         code <<= 4;
-                        if (h >= '0' && h <= '9') code |= (unsigned)(h - '0');
-                        else if (h >= 'a' && h <= 'f') code |= (unsigned)(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') code |= (unsigned)(h - 'A' + 10);
+                        if (h >= '0' && h <= '9') code |= (uint32_t)(h - '0');
+                        else if (h >= 'a' && h <= 'f') code |= (uint32_t)(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') code |= (uint32_t)(h - 'A' + 10);
                         else return false;
                     }
                     ms->p += 4;
+                    if (code >= 0xD800U && code <= 0xDBFFU) {
+                        if ((size_t)(ms->end - ms->p) >= 6U && ms->p[0] == '\\' && ms->p[1] == 'u') {
+                            uint32_t low = 0U;
+                            bool ok_low = true;
+                            for (int k = 0; k < 4; ++k) {
+                                char h = ms->p[2 + k];
+                                low <<= 4;
+                                if (h >= '0' && h <= '9') low |= (uint32_t)(h - '0');
+                                else if (h >= 'a' && h <= 'f') low |= (uint32_t)(h - 'a' + 10);
+                                else if (h >= 'A' && h <= 'F') low |= (uint32_t)(h - 'A' + 10);
+                                else { ok_low = false; break; }
+                            }
+                            if (ok_low && low >= 0xDC00U && low <= 0xDFFFU) {
+                                ms->p += 6;
+                                code = 0x10000U + (((code - 0xD800U) << 10) | (low - 0xDC00U));
+                            } else {
+                                code = 0xFFFDU;
+                            }
+                        } else {
+                            code = 0xFFFDU;
+                        }
+                    } else if (code >= 0xDC00U && code <= 0xDFFFU) {
+                        code = 0xFFFDU;
+                    }
                     if (code == 0U) {
                         return false;
                     }
-                    decoded = (code < 0x80U) ? (char)code : '?';
-                    break;
+                    char u8[4];
+                    size_t ulen = 0U;
+                    if (code < 0x80U) {
+                        u8[0] = (char)code;
+                        ulen = 1U;
+                    } else if (code < 0x800U) {
+                        u8[0] = (char)(0xC0U | (code >> 6));
+                        u8[1] = (char)(0x80U | (code & 0x3FU));
+                        ulen = 2U;
+                    } else if (code < 0x10000U) {
+                        u8[0] = (char)(0xE0U | (code >> 12));
+                        u8[1] = (char)(0x80U | ((code >> 6) & 0x3FU));
+                        u8[2] = (char)(0x80U | (code & 0x3FU));
+                        ulen = 3U;
+                    } else {
+                        u8[0] = (char)(0xF0U | (code >> 18));
+                        u8[1] = (char)(0x80U | ((code >> 12) & 0x3FU));
+                        u8[2] = (char)(0x80U | ((code >> 6) & 0x3FU));
+                        u8[3] = (char)(0x80U | (code & 0x3FU));
+                        ulen = 4U;
+                    }
+                    if (dst && cap > 0U) {
+                        if (out_n + ulen < cap) {
+                            memcpy(dst + out_n, u8, ulen);
+                            out_n += ulen;
+                        } else {
+                            truncated = true;
+                        }
+                    }
+                    continue;
                 }
                 default:
                     return false;
@@ -1278,15 +1332,15 @@ static bool kc_ms_skip_value(kc_manifest_scan_t *ms, int depth) {
         }
         return true;
     }
-    if (ms->p + 4 <= ms->end && memcmp(ms->p, "true", 4) == 0) {
+    if ((size_t)(ms->end - ms->p) >= 4U && memcmp(ms->p, "true", 4) == 0) {
         ms->p += 4;
         return true;
     }
-    if (ms->p + 5 <= ms->end && memcmp(ms->p, "false", 5) == 0) {
+    if ((size_t)(ms->end - ms->p) >= 5U && memcmp(ms->p, "false", 5) == 0) {
         ms->p += 5;
         return true;
     }
-    if (ms->p + 4 <= ms->end && memcmp(ms->p, "null", 4) == 0) {
+    if ((size_t)(ms->end - ms->p) >= 4U && memcmp(ms->p, "null", 4) == 0) {
         ms->p += 4;
         return true;
     }
@@ -1658,7 +1712,7 @@ size_t kc_batt_history_parse_csv(const char *csv, size_t len, kc_batt_sample_t *
 }
 
 bool kc_batt_history_format_csv(const kc_batt_sample_t *samples, size_t count, char *out, size_t cap, size_t *out_len) {
-    if (!out || cap < 64U) {
+    if (!out || cap < 64U || (count > 0U && !samples)) {
         return false;
     }
     static const char k_hdr[] = "unix_sec,pct,charging,polling_hz,fps20k,link\n";
@@ -1676,7 +1730,7 @@ bool kc_batt_history_format_csv(const kc_batt_sample_t *samples, size_t count, c
                          (unsigned)samples[i].polling_hz,
                          samples[i].fps20k ? 1U : 0U,
                          (unsigned)samples[i].link);
-        if (n <= 0 || pos + (size_t)n >= cap) {
+        if (n <= 0 || (size_t)n >= sizeof(row) || pos + (size_t)n >= cap) {
             return false;
         }
         memcpy(out + pos, row, (size_t)n);

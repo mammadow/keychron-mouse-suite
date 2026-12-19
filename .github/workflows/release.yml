@@ -37,6 +37,27 @@ jobs:
         shell: msys2 {0}
         run: ctest --preset release --verbose
 
+      - name: Verify release version
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tagVer = "${{ github.ref_name }}" -replace '^v', ''
+            $cm = Get-Content -Raw CMakeLists.txt
+            if ($cm -notmatch "project\(keychron_mouse_suite\s+VERSION\s+$([regex]::Escape($tagVer))\s") {
+              throw "Tag version $tagVer does not match CMakeLists.txt VERSION"
+            }
+          }
+
+      - name: Verify PE hardening & zero external DLLs
+        shell: msys2 {0}
+        run: |
+          for e in build/keychron-battery-tray.exe build/keychron-battery.exe build/keychron-mouse-gui.exe; do
+            objdump -p "$e" | grep -qE 'DllCharacteristics[[:space:]]+00008160' || { echo "$e missing DllCharacteristics 00008160"; exit 1; }
+            if objdump -p "$e" | grep -iE 'DLL Name:[[:space:]]+(libgcc|libssp|libwinpthread|libstdc\+\+|msvcrt1|ucrtbased)'; then
+              echo "$e has forbidden runtime DLL dependency"; exit 1
+            fi
+          done
+
       - name: Package release archive
         shell: pwsh
         run: |

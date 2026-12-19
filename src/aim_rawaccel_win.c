@@ -30,7 +30,7 @@ static bool kc_ra_find_substr_ci_a(const char *hay, const char *needle) {
 
 static void kc_ra_wide_to_utf8(const wchar_t *w, char *out, size_t cap) {
     if (!out || cap == 0U) return;
-    if (!w || w[0] == L'\0') {
+    if (cap == 1U || !w || w[0] == L'\0') {
         out[0] = '\0';
         return;
     }
@@ -59,7 +59,7 @@ static void kc_ra_wide_to_utf8(const wchar_t *w, char *out, size_t cap) {
 
 static void kc_ra_utf8_to_wide(const char *s, wchar_t *out, size_t cap) {
     if (!out || cap == 0U) return;
-    if (!s || s[0] == '\0') {
+    if (cap == 1U || !s || s[0] == '\0') {
         out[0] = L'\0';
         return;
     }
@@ -89,8 +89,16 @@ static void kc_ra_utf8_to_wide(const char *s, wchar_t *out, size_t cap) {
 static bool kc_ra_get_named_dir(const wchar_t *folder, wchar_t out_dir[MAX_PATH], bool create_dir) {
     wchar_t appdata[MAX_PATH];
     DWORD n = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
-    if (n == 0U || n >= MAX_PATH - 64U) return false;
-    _snwprintf(out_dir, MAX_PATH, L"%ls\\%ls", appdata, folder);
+    if (n < 3U || n >= MAX_PATH - 64U) return false;
+    bool drive_ok = ((appdata[0] >= L'A' && appdata[0] <= L'Z') ||
+                     (appdata[0] >= L'a' && appdata[0] <= L'z')) &&
+                    appdata[1] == L':' && appdata[2] == L'\\';
+    if (!drive_ok || wcsstr(appdata, L"..") != NULL) return false;
+    int dn = _snwprintf(out_dir, MAX_PATH, L"%ls\\%ls", appdata, folder);
+    if (dn <= 0 || dn >= MAX_PATH) {
+        out_dir[0] = L'\0';
+        return false;
+    }
     out_dir[MAX_PATH - 1U] = L'\0';
     if (create_dir) {
         CreateDirectoryW(out_dir, NULL);
@@ -102,22 +110,40 @@ static bool kc_ra_get_config_dir(wchar_t out_dir[MAX_PATH], bool create_dir) {
     return kc_ra_get_named_dir(L"KeychronMouseSuite", out_dir, create_dir);
 }
 
-static bool kc_ra_write_atomic(const wchar_t *path, const char *data, size_t len) {
-    if (!path || !path[0] || !data || len == 0U) return false;
-    wchar_t tmp[MAX_PATH + 32];
-    int tn = _snwprintf(tmp, MAX_PATH + 32, L"%ls.%lu.tmp", path, (unsigned long)GetCurrentProcessId());
-    if (tn <= 0 || tn >= MAX_PATH + 32) return false;
-    tmp[MAX_PATH + 31] = L'\0';
+static volatile LONG g_kc_ra_tmp_seq = 0;
 
-    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0U, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+static bool kc_ra_write_atomic(const wchar_t *path, const char *data, size_t len) {
+    if (!path || !path[0] || !data || len == 0U || len > 0x7FFFFFFFU) return false;
+    wchar_t tmp[MAX_PATH + 64];
+    LONG seq = InterlockedIncrement(&g_kc_ra_tmp_seq);
+    int tn = _snwprintf(tmp, MAX_PATH + 64, L"%ls.%lu.%lu.%ld.tmp",
+                        path,
+                        (unsigned long)GetCurrentProcessId(),
+                        (unsigned long)GetCurrentThreadId(),
+                        (long)seq);
+    if (tn <= 0 || tn >= MAX_PATH + 64) return false;
+    tmp[MAX_PATH + 63] = L'\0';
+
+    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0U, NULL, CREATE_NEW,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD wr = 0U;
-    BOOL ok = WriteFile(h, data, (DWORD)len, &wr, NULL);
-    if (ok && wr == (DWORD)len) {
+    size_t written = 0U;
+    BOOL ok = TRUE;
+    while (written < len) {
+        size_t rem = len - written;
+        DWORD want = (rem > 0x40000000U) ? 0x40000000U : (DWORD)rem;
+        DWORD wr = 0U;
+        if (!WriteFile(h, data + written, want, &wr, NULL) || wr == 0U) {
+            ok = FALSE;
+            break;
+        }
+        written += (size_t)wr;
+    }
+    if (ok && written == len) {
         FlushFileBuffers(h);
     }
     CloseHandle(h);
-    if (!ok || wr != (DWORD)len) {
+    if (!ok || written != len) {
         DeleteFileW(tmp);
         return false;
     }
@@ -181,15 +207,15 @@ void kc_ra_probe_status(const char *saved_writer_utf8, kc_ra_status_t *out) {
         }
     }
 
-    wchar_t cand[MAX_PATH];
+    wchar_t cand[MAX_PATH] = L"";
     wchar_t exe_dir[MAX_PATH] = L"";
-    if (GetModuleFileNameW(NULL, exe_dir, MAX_PATH) > 0U) {
+    DWORD mlen = GetModuleFileNameW(NULL, exe_dir, MAX_PATH);
+    if (mlen > 0U && mlen < MAX_PATH) {
         wchar_t *sl = wcsrchr(exe_dir, L'\\');
         if (sl) {
             *sl = L'\0';
-            _snwprintf(cand, MAX_PATH, L"%ls\\writer.exe", exe_dir);
-            cand[MAX_PATH - 1U] = L'\0';
-            if (kc_ra_file_exists(cand)) {
+            int cn = _snwprintf(cand, MAX_PATH, L"%ls\\writer.exe", exe_dir);
+            if (cn > 0 && cn < MAX_PATH && kc_ra_file_exists(cand)) {
                 wcsncpy(out->writer_path, cand, MAX_PATH - 1U);
                 out->writer_found = true;
                 return;
@@ -210,25 +236,25 @@ void kc_ra_probe_status(const char *saved_writer_utf8, kc_ra_status_t *out) {
         }
     }
 
-    wchar_t env[MAX_PATH];
-    if (GetEnvironmentVariableW(L"LOCALAPPDATA", env, MAX_PATH) > 0U) {
-        _snwprintf(cand, MAX_PATH, L"%ls\\RawAccel\\writer.exe", env);
-        cand[MAX_PATH - 1U] = L'\0';
-        if (kc_ra_file_exists(cand)) {
+    wchar_t env[MAX_PATH] = L"";
+    DWORD elen = GetEnvironmentVariableW(L"LOCALAPPDATA", env, MAX_PATH);
+    if (elen > 0U && elen < MAX_PATH) {
+        int cn = _snwprintf(cand, MAX_PATH, L"%ls\\RawAccel\\writer.exe", env);
+        if (cn > 0 && cn < MAX_PATH && kc_ra_file_exists(cand)) {
             wcsncpy(out->writer_path, cand, MAX_PATH - 1U);
             out->writer_found = true;
             return;
         }
     }
-    if (GetEnvironmentVariableW(L"USERPROFILE", env, MAX_PATH) > 0U) {
+    elen = GetEnvironmentVariableW(L"USERPROFILE", env, MAX_PATH);
+    if (elen > 0U && elen < MAX_PATH) {
         static const wchar_t *k_sub[] = {
             L"%ls\\scoop\\apps\\rawaccel\\current\\writer.exe",
             L"%ls\\RawAccel\\writer.exe"
         };
         for (size_t i = 0U; i < sizeof(k_sub) / sizeof(k_sub[0]); ++i) {
-            _snwprintf(cand, MAX_PATH, k_sub[i], env);
-            cand[MAX_PATH - 1U] = L'\0';
-            if (kc_ra_file_exists(cand)) {
+            int cn = _snwprintf(cand, MAX_PATH, k_sub[i], env);
+            if (cn > 0 && cn < MAX_PATH && kc_ra_file_exists(cand)) {
                 wcsncpy(out->writer_path, cand, MAX_PATH - 1U);
                 out->writer_found = true;
                 return;
@@ -240,8 +266,8 @@ void kc_ra_probe_status(const char *saved_writer_utf8, kc_ra_status_t *out) {
     if (path_env) {
         DWORD plen = GetEnvironmentVariableW(L"PATH", path_env, 32768U);
         if (plen > 0U && plen < 32768U) {
-            if (SearchPathW(path_env, L"writer.exe", NULL, MAX_PATH, cand, NULL) > 0U &&
-                kc_ra_file_exists(cand)) {
+            DWORD sp = SearchPathW(path_env, L"writer.exe", NULL, MAX_PATH, cand, NULL);
+            if (sp > 0U && sp < MAX_PATH && kc_ra_file_exists(cand)) {
                 wcsncpy(out->writer_path, cand, MAX_PATH - 1U);
                 out->writer_path[MAX_PATH - 1U] = L'\0';
                 out->writer_found = true;
@@ -395,24 +421,59 @@ bool kc_ra_write_default_settings_file(const kc_ra_profile_fields_t *cfg,
     if (!cfg || !out_path) return false;
     wchar_t dir[MAX_PATH];
     if (!kc_ra_get_config_dir(dir, true)) return false;
-    _snwprintf(out_path, MAX_PATH, L"%ls\\rawaccel_m7_settings.json", dir);
+    int pn = _snwprintf(out_path, MAX_PATH, L"%ls\\rawaccel_m7_settings.json", dir);
+    if (pn <= 0 || pn >= MAX_PATH) {
+        out_path[0] = L'\0';
+        return false;
+    }
     out_path[MAX_PATH - 1U] = L'\0';
     return kc_ra_save_settings_file(out_path, cfg, m7_only);
+}
+
+static bool kc_ra_is_safe_local_path(const wchar_t *p) {
+    if (!p || !p[0]) return false;
+    size_t len = wcslen(p);
+    if (len < 4U || len >= MAX_PATH) return false;
+    if (!(((p[0] >= L'A' && p[0] <= L'Z') || (p[0] >= L'a' && p[0] <= L'z')) &&
+          p[1] == L':' && p[2] == L'\\')) {
+        return false;
+    }
+    if (p[len - 1U] == L'\\') return false;
+    for (size_t i = 0U; i < len; ++i) {
+        if (p[i] < 0x20U || p[i] == L'"') return false;
+    }
+    return true;
 }
 
 bool kc_ra_apply_via_writer(const wchar_t *writer_path,
                             const wchar_t *json_path,
                             wchar_t err[192]) {
-    if (!writer_path || !json_path || !kc_ra_file_exists(writer_path) || !kc_ra_file_exists(json_path)) {
+    if (!kc_ra_is_safe_local_path(writer_path) || !kc_ra_is_safe_local_path(json_path) ||
+        !kc_ra_file_exists(writer_path) || !kc_ra_file_exists(json_path)) {
         if (err) {
-            wcsncpy(err, L"RawAccel writer.exe or settings.json file was not found.", 191);
+            wcsncpy(err, L"RawAccel writer.exe or settings.json path is invalid or missing.", 191);
+            err[191] = L'\0';
+        }
+        return false;
+    }
+    const wchar_t *base = wcsrchr(writer_path, L'\\');
+    if (!base || _wcsicmp(base + 1, L"writer.exe") != 0) {
+        if (err) {
+            wcsncpy(err, L"Selected executable must be writer.exe.", 191);
             err[191] = L'\0';
         }
         return false;
     }
 
     wchar_t cmd[MAX_PATH * 2 + 16];
-    _snwprintf(cmd, sizeof(cmd) / sizeof(cmd[0]), L"\"%ls\" \"%ls\"", writer_path, json_path);
+    int cn = _snwprintf(cmd, sizeof(cmd) / sizeof(cmd[0]), L"\"%ls\" \"%ls\"", writer_path, json_path);
+    if (cn <= 0 || (size_t)cn >= sizeof(cmd) / sizeof(cmd[0])) {
+        if (err) {
+            wcsncpy(err, L"RawAccel command line overflow.", 191);
+            err[191] = L'\0';
+        }
+        return false;
+    }
     cmd[(sizeof(cmd) / sizeof(cmd[0])) - 1U] = L'\0';
 
     wchar_t writer_dir[MAX_PATH];
@@ -421,7 +482,11 @@ bool kc_ra_apply_via_writer(const wchar_t *writer_path,
     wchar_t *dsl = wcsrchr(writer_dir, L'\\');
     const wchar_t *cwd_dir = NULL;
     if (dsl) {
-        *dsl = L'\0';
+        if (dsl == writer_dir + 2U && writer_dir[1] == L':') {
+            dsl[1] = L'\0';
+        } else {
+            *dsl = L'\0';
+        }
         cwd_dir = writer_dir;
     }
 
@@ -470,7 +535,8 @@ bool kc_aim_load_persist(kc_aim_persist_t *out) {
     wchar_t dir[MAX_PATH];
     if (!kc_ra_get_config_dir(dir, false)) return false;
     wchar_t path[MAX_PATH];
-    _snwprintf(path, MAX_PATH, L"%ls\\m7_aim_calib.json", dir);
+    int pn = _snwprintf(path, MAX_PATH, L"%ls\\m7_aim_calib.json", dir);
+    if (pn <= 0 || pn >= MAX_PATH) return false;
     path[MAX_PATH - 1U] = L'\0';
 
     char *buf = NULL;
@@ -480,7 +546,8 @@ bool kc_aim_load_persist(kc_aim_persist_t *out) {
         wchar_t legacy_dir[MAX_PATH];
         if (!kc_ra_get_named_dir(L"KeychronBatteryTray", legacy_dir, false)) return false;
         wchar_t legacy_path[MAX_PATH];
-        _snwprintf(legacy_path, MAX_PATH, L"%ls\\m7_aim_calib.json", legacy_dir);
+        int lpn = _snwprintf(legacy_path, MAX_PATH, L"%ls\\m7_aim_calib.json", legacy_dir);
+        if (lpn <= 0 || lpn >= MAX_PATH) return false;
         legacy_path[MAX_PATH - 1U] = L'\0';
         if (!kc_ra_read_file_utf8(legacy_path, &buf, &len)) return false;
         from_legacy = true;
@@ -500,7 +567,8 @@ bool kc_aim_save_persist(const kc_aim_persist_t *st) {
     wchar_t dir[MAX_PATH];
     if (!kc_ra_get_config_dir(dir, true)) return false;
     wchar_t path[MAX_PATH];
-    _snwprintf(path, MAX_PATH, L"%ls\\m7_aim_calib.json", dir);
+    int pn = _snwprintf(path, MAX_PATH, L"%ls\\m7_aim_calib.json", dir);
+    if (pn <= 0 || pn >= MAX_PATH) return false;
     path[MAX_PATH - 1U] = L'\0';
 
     char *buf = (char *)malloc(KC_AIM_MAX_JSON_BYTES);

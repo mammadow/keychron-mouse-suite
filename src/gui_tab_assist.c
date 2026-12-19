@@ -278,7 +278,6 @@ bool kc_gui_assist_create_page(kc_gui_app_t *app) {
     kc_theme_attach_button(kc_mk6(p5, hi, fui, L"BUTTON", L"Remove", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_QL_REMOVE),
                            app, KC_BTN_DANGER);
 
-    kc_gui_assist_refresh_running_apps(app);
     return true;
 }
 
@@ -459,8 +458,8 @@ void kc_gui_assist_sync(kc_gui_app_t *app) {
     ListView_DeleteAllItems(qlv);
     for (uint8_t i = 0U; i < app->library.quick_launch_count && i < KC_M7_MAX_QUICK_LAUNCH; ++i) {
         wchar_t qn[40], qt[256];
-        MultiByteToWideChar(CP_UTF8, 0U, app->library.quick_launch[i].name, -1, qn, 40);
-        MultiByteToWideChar(CP_UTF8, 0U, app->library.quick_launch[i].target, -1, qt, 256);
+        kc_gui_utf8_to_wide(app->library.quick_launch[i].name, qn, 40U);
+        kc_gui_utf8_to_wide(app->library.quick_launch[i].target, qt, 256U);
         LVITEMW it;
         memset(&it, 0, sizeof(it));
         it.mask = LVIF_TEXT;
@@ -689,8 +688,8 @@ bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
         }
         kc_m7_quick_launch_t *ql = &app->library.quick_launch[app->library.quick_launch_count];
         memset(ql, 0, sizeof(*ql));
-        WideCharToMultiByte(CP_UTF8, 0U, wn[0] ? wn : wt, -1, ql->name, sizeof(ql->name), NULL, NULL);
-        WideCharToMultiByte(CP_UTF8, 0U, wt, -1, ql->target, sizeof(ql->target), NULL, NULL);
+        kc_gui_wide_to_utf8(wn[0] ? wn : wt, ql->name, sizeof(ql->name));
+        kc_gui_wide_to_utf8(wt, ql->target, sizeof(ql->target));
         ql->is_url = (_strnicmp(ql->target, "http://", 7) == 0 ||
                       _strnicmp(ql->target, "https://", 8) == 0);
         app->library.quick_launch_count++;
@@ -704,9 +703,11 @@ bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
     if (id == IDC_AST_QL_LAUNCH && code == BN_CLICKED) {
         int sel = ListView_GetNextItem(kc_t6(app, IDC_AST_QL_LIST), -1, LVNI_SELECTED);
         if (sel >= 0 && sel < (int)app->library.quick_launch_count) {
-            wchar_t wt[256];
-            MultiByteToWideChar(CP_UTF8, 0U, app->library.quick_launch[sel].target, -1, wt, 256);
-            ShellExecuteW(app->hwnd, L"open", wt, NULL, NULL, SW_SHOWNORMAL);
+            wchar_t wt[256] = L"";
+            kc_gui_utf8_to_wide(app->library.quick_launch[sel].target, wt, 256U);
+            if (wt[0] != L'\0') {
+                ShellExecuteW(app->hwnd, L"open", wt, NULL, NULL, SW_SHOWNORMAL);
+            }
         }
         return true;
     }
