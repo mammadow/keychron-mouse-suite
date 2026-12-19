@@ -442,12 +442,12 @@ static void kc_osd_measure_and_place(kc_osd_t *osd) {
     if (has_strip) {
         int content_w = (line1_w > strip_w) ? line1_w : strip_w;
         if (sub_w > content_w) content_w = sub_w;
-        int pad_h = kc_osd_scale(osd, 18);
-        int min_w = kc_osd_scale(osd, 126);
+        int pad_h = kc_osd_scale(osd, 14);
+        int min_w = kc_osd_scale(osd, 104);
         pill_w = content_w + pad_h * 2 + kc_osd_scale(osd, 2);
         if (pill_w < min_w) pill_w = min_w;
         if (pill_w > max_w) pill_w = max_w;
-        pill_h = kc_osd_scale(osd, (osd->subtitle[0] != L'\0') ? 68 : 56);
+        pill_h = kc_osd_scale(osd, (osd->subtitle[0] != L'\0') ? 64 : 52);
     } else {
         int text_w = (line1_w > sub_w) ? line1_w : sub_w;
         uint8_t nleds = (osd->led_count <= KC_OSD_MAX_LEDS) ? osd->led_count : (uint8_t)KC_OSD_MAX_LEDS;
@@ -549,7 +549,7 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     int bar_w = kc_osd_scale(osd, (nleds == 0U) ? 4 : 5);
     int bar_x = px0 + pad_l;
     float bar_cx = (float)bar_x + (float)bar_w * 0.5f;
-    float cy_led = (float)py0 + (float)kc_osd_scale(osd, has_sub ? 36 : 39) + 0.5f;
+    float cy_led = (float)py0 + (float)kc_osd_scale(osd, has_sub ? 34 : 37) + 0.5f;
 
     int dot_d = 0;
     int slot_gap = 0;
@@ -586,8 +586,8 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
             }
             dx_cur += sw_slot + slot_gap;
         }
-        glow_r = (float)kc_osd_scale(osd, 34);
-        glow_peak = (osd->dark_mode ? 0.20f : 0.11f) / (float)(glow_cnt > 0 ? glow_cnt : 1);
+        glow_r = (float)kc_osd_scale(osd, 30);
+        glow_peak = (osd->dark_mode ? 0.19f : 0.10f) / (float)(glow_cnt > 0 ? glow_cnt : 1);
     } else {
         glow_x[0] = bar_cx;
         glow_y[0] = pill_cy;
@@ -741,19 +741,20 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
         }
     }
 
-    /* Pass 3: Centered hardware-faithful LED strip with optical diffuser bleed */
+    /* Pass 3: Centered hardware-faithful LED strip with uniform per-circle diffuser bleed */
     if (has_strip) {
         float pitch = (float)(dot_d + slot_gap);
-        float bleed_max = pitch * 2.55f;
-        float bleed_gain = osd->dark_mode ? 1.15f : 0.65f;
-        float bleed_cap = osd->dark_mode ? 0.52f : 0.32f;
+        if (pitch < 1.0f) pitch = 1.0f;
+        float adj_w = osd->dark_mode ? 0.26f : 0.15f;
+        float far_w = osd->dark_mode ? 0.03f : 0.015f;
+        float bleed_cap = osd->dark_mode ? 0.34f : 0.20f;
         COLORREF c_ina = osd->dark_mode ? RGB(54, 54, 64) : RGB(196, 196, 208);
         float ina_r = (float)GetRValue(c_ina);
         float ina_g = (float)GetGValue(c_ina);
         float ina_b = (float)GetBValue(c_ina);
         float hh_d = (float)dot_d * 0.5f;
 
-        /* Sub-pass 3a: Unlit circles catching directional light bleed from nearby lit LEDs */
+        /* Sub-pass 3a: Unlit circles with one uniform light-pipe bleed color per circle */
         for (uint8_t i = 0U; i < osd->strip_count && i < KC_OSD_MAX_STAGES; ++i) {
             bool lit = ((osd->strip_lit_mask & (uint8_t)(1U << i)) != 0U);
             if (lit) {
@@ -763,6 +764,43 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
             int dw = slot_w[i];
             float cx_d = (float)dx_cur + (float)dw * 0.5f;
             float hw_d = (float)dw * 0.5f;
+
+            float pr = ina_r;
+            float pg = ina_g;
+            float pb = ina_b;
+            float br_sum = 0.0f;
+            float bg_sum = 0.0f;
+            float bb_sum = 0.0f;
+            float bw_sum = 0.0f;
+            for (int g = 0; g < glow_cnt; ++g) {
+                float sd = fabsf(cx_d - glow_x[g]) / pitch;
+                float wb = 0.0f;
+                if (sd < 1.5f) {
+                    wb = adj_w;
+                } else if (sd < 2.5f) {
+                    wb = far_w;
+                }
+                if (wb > 0.0f) {
+                    br_sum += glow_rc[g] * wb;
+                    bg_sum += glow_gc[g] * wb;
+                    bb_sum += glow_bc[g] * wb;
+                    bw_sum += wb;
+                }
+            }
+            if (bw_sum > 0.0f) {
+                float bk = (bw_sum > bleed_cap) ? bleed_cap : bw_sum;
+                float inv_bw = 1.0f / bw_sum;
+                pr = pr * (1.0f - bk) + (br_sum * inv_bw) * bk;
+                pg = pg * (1.0f - bk) + (bg_sum * inv_bw) * bk;
+                pb = pb * (1.0f - bk) + (bb_sum * inv_bw) * bk;
+            }
+            int ir = (int)(pr + 0.5f); if (ir > 255) ir = 255;
+            int ig = (int)(pg + 0.5f); if (ig > 255) ig = 255;
+            int ib = (int)(pb + 0.5f); if (ib > 255) ib = 255;
+            uint8_t ur = (uint8_t)ir;
+            uint8_t ug = (uint8_t)ig;
+            uint8_t ub = (uint8_t)ib;
+
             int y0 = (int)(cy_led - hh_d) - 2; if (y0 < 0) y0 = 0;
             int y1 = (int)(cy_led + hh_d) + 3; if (y1 > h) y1 = h;
             int x0 = dx_cur - 2; if (x0 < 0) x0 = 0;
@@ -774,50 +812,18 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
                     float fx = (float)x + 0.5f;
                     float d = kc_osd_sdf_round_rect(fx, fy, cx_d, cy_led, hw_d, hh_d, hh_d);
                     if (d < 0.7f) {
-                        float pr = ina_r;
-                        float pg = ina_g;
-                        float pb = ina_b;
-                        float br_sum = 0.0f;
-                        float bg_sum = 0.0f;
-                        float bb_sum = 0.0f;
-                        float bw_sum = 0.0f;
-                        for (int g = 0; g < glow_cnt; ++g) {
-                            float bdx = fx - glow_x[g];
-                            float bdy = fy - cy_led;
-                            float dist = sqrtf(bdx * bdx + bdy * bdy);
-                            if (dist < bleed_max) {
-                                float u = 1.0f - (dist / bleed_max);
-                                float wb = u * u * u * bleed_gain;
-                                br_sum += glow_rc[g] * wb;
-                                bg_sum += glow_gc[g] * wb;
-                                bb_sum += glow_bc[g] * wb;
-                                bw_sum += wb;
-                            }
-                        }
-                        if (bw_sum > 0.0f) {
-                            float bk = (bw_sum > bleed_cap) ? bleed_cap : bw_sum;
-                            float inv_bw = 1.0f / bw_sum;
-                            pr = pr * (1.0f - bk) + (br_sum * inv_bw) * bk;
-                            pg = pg * (1.0f - bk) + (bg_sum * inv_bw) * bk;
-                            pb = pb * (1.0f - bk) + (bb_sum * inv_bw) * bk;
-                        }
-                        int ir = (int)(pr + 0.5f); if (ir > 255) ir = 255;
-                        int ig = (int)(pg + 0.5f); if (ig > 255) ig = 255;
-                        int ib = (int)(pb + 0.5f); if (ib > 255) ib = 255;
                         float ca = kc_osd_clampf(0.5f - d, 0.0f, 1.0f);
                         if (ca > 0.0f) {
-                            kc_osd_blend_over(&row[x], (uint8_t)ir, (uint8_t)ig, (uint8_t)ib,
-                                              (uint8_t)(ca * 255.0f + 0.5f));
+                            kc_osd_blend_over(&row[x], ur, ug, ub, (uint8_t)(ca * 255.0f + 0.5f));
                         }
                     }
                 }
             }
         }
 
-        /* Sub-pass 3b: Lit LEDs with soft diffuser bloom, diode hotspot, and light-mode white ring */
-        float bloom_peak = osd->dark_mode ? 0.34f : 0.16f;
-        float bloom_r = (float)kc_osd_scale(osd, 4) + 0.5f;
-        float hotspot_r = hh_d * 0.55f;
+        /* Sub-pass 3b: Clean uniform lit LED lenses with soft outer bloom & light-mode white ring */
+        float bloom_peak = osd->dark_mode ? 0.32f : 0.15f;
+        float bloom_r = (float)kc_osd_scale(osd, 4) + 0.2f;
         int margin = (int)ceilf(bloom_r) + 2;
         for (uint8_t i = 0U; i < osd->strip_count && i < KC_OSD_MAX_STAGES; ++i) {
             bool lit = ((osd->strip_lit_mask & (uint8_t)(1U << i)) != 0U);
@@ -857,27 +863,9 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
                         }
                     }
                     if (d < 0.7f) {
-                        uint8_t cr = lr;
-                        uint8_t cg = lg;
-                        uint8_t cb = lb;
-                        if (osd->dark_mode && hotspot_r > 0.1f) {
-                            float cdx = fx - cx_d;
-                            float cdy = fy - cy_led;
-                            float cd = sqrtf(cdx * cdx + cdy * cdy);
-                            if (cd < hotspot_r) {
-                                float ht = 1.0f - (cd / hotspot_r);
-                                float hl = ht * ht * 0.24f;
-                                int ir = (int)((float)lr + (255.0f - (float)lr) * hl + 0.5f);
-                                int ig = (int)((float)lg + (255.0f - (float)lg) * hl + 0.5f);
-                                int ib = (int)((float)lb + (255.0f - (float)lb) * hl + 0.5f);
-                                cr = (uint8_t)((ir > 255) ? 255 : ir);
-                                cg = (uint8_t)((ig > 255) ? 255 : ig);
-                                cb = (uint8_t)((ib > 255) ? 255 : ib);
-                            }
-                        }
                         float ca = kc_osd_clampf(0.5f - d, 0.0f, 1.0f);
                         if (ca > 0.0f) {
-                            kc_osd_blend_over(&row[x], cr, cg, cb, (uint8_t)(ca * 255.0f + 0.5f));
+                            kc_osd_blend_over(&row[x], lr, lg, lb, (uint8_t)(ca * 255.0f + 0.5f));
                         }
                     }
                 }
@@ -893,11 +881,11 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     size_t num_len = 0U;
     const wchar_t *unit_str = NULL;
     if (has_strip) {
-        int line1_y = py0 + kc_osd_scale(osd, has_sub ? 8 : 9);
+        int line1_y = py0 + kc_osd_scale(osd, has_sub ? 7 : 8);
         int line1_h = kc_osd_scale(osd, 22);
-        int line2_y = py0 + kc_osd_scale(osd, 44);
+        int line2_y = py0 + kc_osd_scale(osd, 41);
         int line2_h = kc_osd_scale(osd, 16);
-        int pad_text = kc_osd_scale(osd, 10);
+        int pad_text = kc_osd_scale(osd, 8);
         int box_x = px0 + pad_text;
         int box_w = pw - pad_text * 2;
         if (box_w < 20) box_w = 20;

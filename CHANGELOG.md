@@ -2,6 +2,17 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.8.3] - 2026-12-20
+
+### Changed
+- **Uniform Per-Circle Bleed, Smooth Lit LEDs & Tighter OSD Pill (`src/osd_win.c`)**:
+  - Replaced the per-pixel gradient bleed across unlit circles with a single uniform light-pipe bleed color computed once per unlit circle from normalized slot distance (`0.26` dark / `0.15` light for adjacent, `0.03` / `0.015` two slots away, capped at `0.34` / `0.20`), matching the Keychron M7 8K hardware diffuser and eliminating the split tint on `4000 Hz`.
+  - Removed the pinpoint center hotspot speck from lit circles so every active LED renders as a smooth, evenly glowing lens.
+  - Tightened the centered 3-row pill from `126×68 px` (`pad_h = 18`) down to `104×64 px` (`pad_h = 14`), cutting excess left/right void while preserving identical zero-jitter width across `400`–`5000 DPI` and `125`–`8000 Hz`.
+
+### Tests
+- Updated `keychron_win_tests` OSD assertions to validate the tighter `<= 112×64 px` geometry and confirm uniform bleed across each adjacent unlit circle (`|left - right| <= 5`).
+
 ## [2.8.2] - 2026-12-20
 
 ### Changed

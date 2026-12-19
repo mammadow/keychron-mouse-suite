@@ -399,8 +399,8 @@ int main(void) {
         KC_CHECK(osd.surf_w == osd.width_px && osd.surf_h == osd.height_px);
         KC_CHECK(osd.strip_count == 5U && osd.strip_lit_mask == (uint8_t)(1U << 2U) && !osd.strip_pill_active);
         KC_CHECK(osd.led_count == 0U);
-        KC_CHECK(osd.pill_w < MulDiv(160, (int)osd.dpi, 96));
-        KC_CHECK(osd.pill_h == MulDiv(68, (int)osd.dpi, 96));
+        KC_CHECK(osd.pill_w <= MulDiv(112, (int)osd.dpi, 96));
+        KC_CHECK(osd.pill_h == MulDiv(64, (int)osd.dpi, 96));
 
         int w_1600 = osd.pill_w;
         if (osd.dark_mode) {
@@ -408,12 +408,15 @@ int main(void) {
             int gap = MulDiv(5, (int)osd.dpi, 96);
             int strip_w = 5 * dot_d + 4 * gap;
             int strip_x0 = osd.pad_x + (osd.pill_w - strip_w) / 2;
-            int cy = osd.pad_top + MulDiv(36, (int)osd.dpi, 96);
+            int cy = osd.pad_top + MulDiv(34, (int)osd.dpi, 96);
             int cx0 = strip_x0 + dot_d / 2;
             int cx1 = strip_x0 + (dot_d + gap) + dot_d / 2;
             uint32_t p0 = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)cx0];
             uint32_t p1 = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)cx1];
+            uint32_t p1_l = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)(cx1 - 1)];
+            uint32_t p1_r = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)(cx1 + 1)];
             KC_CHECK((p1 & 0xFFU) > (p0 & 0xFFU) + 10U);
+            KC_CHECK(abs((int)(p1_l & 0xFFU) - (int)(p1_r & 0xFFU)) <= 5);
         }
 
         bool has_shadow = false;
