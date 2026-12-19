@@ -14,6 +14,7 @@ typedef struct kc_tray_settings {
     bool osd_enabled;
     uint16_t target_pid;
     int32_t target_interface;
+    uint8_t osd_position;
 } kc_tray_settings_t;
 
 void kc_settings_load(kc_tray_settings_t *out);

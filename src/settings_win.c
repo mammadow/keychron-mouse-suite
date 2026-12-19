@@ -84,6 +84,7 @@ void kc_settings_load_migrating(const wchar_t *primary_subkey,
     out->osd_enabled = true;
     out->target_pid = 0U;
     out->target_interface = -1;
+    out->osd_position = 0U;
 
     DWORD val = 0;
     bool migrated = false;
@@ -105,6 +106,9 @@ void kc_settings_load_migrating(const wchar_t *primary_subkey,
     if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"TargetInterface", &val, &migrated)) {
         int32_t iface = (int32_t)val;
         out->target_interface = (iface >= 0 && iface <= 255) ? iface : -1;
+    }
+    if (kc_reg_read_dword_fb(primary_subkey, legacy_subkey, L"OsdPosition", &val, &migrated)) {
+        out->osd_position = (val <= 3UL) ? (uint8_t)val : 0U;
     }
     if (migrated) {
         kc_settings_save_at(primary_subkey, out);
@@ -136,12 +140,14 @@ void kc_settings_save_at(const wchar_t *subkey, const kc_tray_settings_t *s) {
     DWORD tiface = (s->target_interface >= 0 && s->target_interface <= 255)
         ? (DWORD)s->target_interface
         : 0xFFFFFFFFUL;
+    DWORD osd_pos = (s->osd_position <= 3U) ? (DWORD)s->osd_position : 0UL;
     RegSetValueExW(key, L"PollMinutes", 0, REG_DWORD, (const BYTE *)&poll_m, sizeof(poll_m));
     RegSetValueExW(key, L"LowAlertPct", 0, REG_DWORD, (const BYTE *)&low_p, sizeof(low_p));
     RegSetValueExW(key, L"NotifyFull", 0, REG_DWORD, (const BYTE *)&nfull, sizeof(nfull));
     RegSetValueExW(key, L"OsdEnabled", 0, REG_DWORD, (const BYTE *)&osd_en, sizeof(osd_en));
     RegSetValueExW(key, L"TargetPid", 0, REG_DWORD, (const BYTE *)&tpid, sizeof(tpid));
     RegSetValueExW(key, L"TargetInterface", 0, REG_DWORD, (const BYTE *)&tiface, sizeof(tiface));
+    RegSetValueExW(key, L"OsdPosition", 0, REG_DWORD, (const BYTE *)&osd_pos, sizeof(osd_pos));
     RegCloseKey(key);
 }
 

@@ -88,6 +88,11 @@
 #define IDM_ASSIST_TOGGLE     1510U
 #define IDM_ASSIST_MANAGE     1511U
 #define IDM_OSD_TOGGLE        1512U
+#define IDM_OSD_POS_BC        1513U
+#define IDM_OSD_POS_TC        1514U
+#define IDM_OSD_POS_TR        1515U
+#define IDM_OSD_POS_BR        1516U
+#define IDM_OSD_PREVIEW       1517U
 
 #define KC_IPC_PIPE_NAME      L"\\\\.\\pipe\\KeychronMouseSuiteIPC"
 
@@ -206,6 +211,8 @@ typedef struct kc_osd_msg {
     COLORREF accent;
     COLORREF led_colors[KC_OSD_MAX_LEDS];
     uint8_t led_count;
+    uint8_t stage_idx;
+    uint8_t stage_count;
 } kc_osd_msg_t;
 
 static COLORREF kc_rgb24_to_colorref(uint32_t rgb) {
@@ -1046,13 +1053,15 @@ static void kc_tray_save_assist_enabled(kc_tray_app_t *app, bool enabled) {
     }
 }
 
-static void kc_tray_post_osd_leds(kc_tray_app_t *app,
-                                    const wchar_t *title,
-                                    const wchar_t *subtitle,
-                                    COLORREF accent,
-                                    const COLORREF *led_cols,
-                                    uint8_t led_count,
-                                    bool force) {
+static void kc_tray_post_osd_ex(kc_tray_app_t *app,
+                                  const wchar_t *title,
+                                  const wchar_t *subtitle,
+                                  COLORREF accent,
+                                  const COLORREF *led_cols,
+                                  uint8_t led_count,
+                                  uint8_t stage_idx,
+                                  uint8_t stage_count,
+                                  bool force) {
     if (!app || !app->hwnd || !title || title[0] == L'\0') {
         return;
     }
@@ -1082,9 +1091,23 @@ static void kc_tray_post_osd_leds(kc_tray_app_t *app,
             msg->led_colors[i] = led_cols[i];
         }
     }
+    if (stage_count > 1U && stage_count <= KC_OSD_MAX_STAGES && stage_idx < stage_count) {
+        msg->stage_idx = stage_idx;
+        msg->stage_count = stage_count;
+    }
     if (!PostMessageW(app->hwnd, WM_APP_OSD_NOTIFY, 0, (LPARAM)msg)) {
         free(msg);
     }
+}
+
+static void kc_tray_post_osd_leds(kc_tray_app_t *app,
+                                    const wchar_t *title,
+                                    const wchar_t *subtitle,
+                                    COLORREF accent,
+                                    const COLORREF *led_cols,
+                                    uint8_t led_count,
+                                    bool force) {
+    kc_tray_post_osd_ex(app, title, subtitle, accent, led_cols, led_count, 0U, 0U, force);
 }
 
 static void kc_tray_post_osd(kc_tray_app_t *app,
@@ -1092,11 +1115,12 @@ static void kc_tray_post_osd(kc_tray_app_t *app,
                                const wchar_t *subtitle,
                                COLORREF accent,
                                bool force) {
-    kc_tray_post_osd_leds(app, title, subtitle, accent, NULL, 0U, force);
+    kc_tray_post_osd_ex(app, title, subtitle, accent, NULL, 0U, 0U, 0U, force);
 }
 
 static void kc_tray_post_osd_dpi(kc_tray_app_t *app,
                                    uint8_t dpi_stage,
+                                   uint8_t dpi_stage_count,
                                    uint16_t dpi_val,
                                    uint8_t prof,
                                    uint32_t hz,
@@ -1116,14 +1140,52 @@ static void kc_tray_post_osd_dpi(kc_tray_app_t *app,
     }
     title[95] = L'\0';
 
+    bool use_dots = (dpi_stage_count > 1U && dpi_stage_count <= KC_OSD_MAX_STAGES &&
+                     dpi_stage < dpi_stage_count);
     wchar_t sub[128];
-    if (hz > 0U) {
-        _snwprintf(sub, 128, L"Stage %u \x00B7 P%u \x00B7 %u Hz", (unsigned)dpi_stage + 1U, (unsigned)prof + 1U, (unsigned)hz);
+    if (use_dots) {
+        if (hz > 0U) {
+            _snwprintf(sub, 128, L"P%u \x00B7 %u Hz", (unsigned)prof + 1U, (unsigned)hz);
+        } else {
+            _snwprintf(sub, 128, L"P%u", (unsigned)prof + 1U);
+        }
     } else {
-        _snwprintf(sub, 128, L"Stage %u \x00B7 P%u", (unsigned)dpi_stage + 1U, (unsigned)prof + 1U);
+        if (hz > 0U) {
+            _snwprintf(sub, 128, L"Stage %u \x00B7 P%u \x00B7 %u Hz",
+                       (unsigned)dpi_stage + 1U, (unsigned)prof + 1U, (unsigned)hz);
+        } else {
+            _snwprintf(sub, 128, L"Stage %u \x00B7 P%u",
+                       (unsigned)dpi_stage + 1U, (unsigned)prof + 1U);
+        }
     }
     sub[127] = L'\0';
-    kc_tray_post_osd_leds(app, title, sub, leds[0], leds, led.count, force);
+    kc_tray_post_osd_ex(app, title, sub, leds[0], leds, led.count,
+                        use_dots ? dpi_stage : 0U,
+                        use_dots ? dpi_stage_count : 0U,
+                        force);
+}
+
+static void kc_tray_post_osd_preview(kc_tray_app_t *app) {
+    bool valid = false;
+    uint8_t stg = 2U;
+    uint8_t stg_cnt = 5U;
+    uint16_t dpi = 1600U;
+    uint8_t prof = 0U;
+    uint32_t hz = 2000U;
+    EnterCriticalSection(&app->state_lock);
+    if (app->hid_session.telemetry.valid) {
+        const kc_mouse_telemetry_t *t = &app->hid_session.telemetry;
+        valid = true;
+        stg = (t->dpi_stage < KC_M7_MAX_DPI_STAGES) ? t->dpi_stage : 0U;
+        stg_cnt = (t->dpi_stage_count >= 1U && t->dpi_stage_count <= KC_M7_MAX_DPI_STAGES)
+            ? t->dpi_stage_count : 5U;
+        dpi = (t->dpi_value > 0U) ? t->dpi_value : 1600U;
+        prof = (t->profile_current < KC_M7_MAX_PROFILES) ? t->profile_current : 0U;
+        hz = (t->polling_hz > 0U) ? t->polling_hz : 2000U;
+    }
+    LeaveCriticalSection(&app->state_lock);
+    (void)valid;
+    kc_tray_post_osd_dpi(app, stg, stg_cnt, dpi, prof, hz, true);
 }
 
 static void kc_tray_post_osd_poll(kc_tray_app_t *app,
@@ -1410,6 +1472,7 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
         bool epoch_match = (app->session_epoch == start_epoch);
         uint8_t osd_prof = 0U;
         uint8_t osd_dpi_stage = 0U;
+        uint8_t osd_dpi_stage_cnt = 0U;
         char osd_pname[KC_M7_PROFILE_NAME_CAP] = "";
         uint16_t osd_dpi = 0U;
         uint32_t osd_hz = 0U;
@@ -1448,6 +1511,8 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
                         ? local_session.telemetry.profile_current : 0U;
                     osd_dpi_stage = (local_session.telemetry.dpi_stage < KC_M7_MAX_DPI_STAGES)
                         ? local_session.telemetry.dpi_stage : 0U;
+                    osd_dpi_stage_cnt = (local_session.telemetry.dpi_stage_count <= KC_M7_MAX_DPI_STAGES)
+                        ? local_session.telemetry.dpi_stage_count : 0U;
                     snprintf(osd_pname, sizeof(osd_pname), "%s", app->profile_names[osd_prof]);
                     osd_dpi = local_session.telemetry.dpi_value;
                     osd_hz = local_session.telemetry.polling_hz;
@@ -1469,7 +1534,7 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
             (void)kc_batt_history_record_win(&hist_sample);
         }
         if (do_osd_kind == KC_OSD_DPI) {
-            kc_tray_post_osd_dpi(app, osd_dpi_stage, osd_dpi, osd_prof, osd_hz, false);
+            kc_tray_post_osd_dpi(app, osd_dpi_stage, osd_dpi_stage_cnt, osd_dpi, osd_prof, osd_hz, false);
         } else if (do_osd_kind == KC_OSD_POLL) {
             kc_tray_post_osd_poll(app, osd_hz, osd_dpi, osd_prof, false);
         } else if (do_osd_kind == KC_OSD_PROFILE) {
@@ -2379,12 +2444,14 @@ static void kc_populate_protector_submenu(const kc_tray_app_t *app,
 static void kc_show_context_menu(kc_tray_app_t *app) {
     HMENU menu = CreatePopupMenu();
     HMENU prof_sub = CreatePopupMenu();
+    HMENU osd_sub = CreatePopupMenu();
     HMENU dev_sub = CreatePopupMenu();
     HMENU prot_sub = CreatePopupMenu();
     HMENU poll_sub = CreatePopupMenu();
     HMENU alert_sub = CreatePopupMenu();
-    if (!menu || !prof_sub || !dev_sub || !prot_sub || !poll_sub || !alert_sub) {
+    if (!menu || !prof_sub || !osd_sub || !dev_sub || !prot_sub || !poll_sub || !alert_sub) {
         if (prof_sub) DestroyMenu(prof_sub);
+        if (osd_sub) DestroyMenu(osd_sub);
         if (dev_sub) DestroyMenu(dev_sub);
         if (prot_sub) DestroyMenu(prot_sub);
         if (poll_sub) DestroyMenu(poll_sub);
@@ -2405,6 +2472,8 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
     uint32_t poll_minutes = 30U;
     uint8_t low_pct = 15U;
     bool notify_full = true;
+    bool osd_en = true;
+    uint8_t osd_pos = 0U;
     bool has_est = false;
     bool has_telem = false;
     kc_mouse_telemetry_t telem_snap;
@@ -2420,6 +2489,8 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
     poll_minutes = app->settings.poll_minutes;
     low_pct = app->settings.low_alert_pct;
     notify_full = app->settings.notify_full;
+    osd_en = app->settings.osd_enabled;
+    osd_pos = app->settings.osd_position;
     telem_snap = app->hid_session.telemetry;
     has_telem = telem_snap.valid && app->poll_state.has_reading &&
                 app->poll_state.consecutive_failures == 0U;
@@ -2511,8 +2582,18 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
                 IDM_ASSIST_TOGGLE, assist_lbl);
     AppendMenuW(prof_sub, MF_STRING, IDM_ASSIST_MANAGE, L"Manage auto-switch rules...");
     AppendMenuW(prof_sub, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(prof_sub, MF_STRING | (app->settings.osd_enabled ? MF_CHECKED : MF_UNCHECKED),
-                IDM_OSD_TOGGLE, L"Show OSD banner on switches");
+    AppendMenuW(osd_sub, MF_STRING | (osd_en ? MF_CHECKED : MF_UNCHECKED),
+                IDM_OSD_TOGGLE, L"Show OSD on switches");
+    AppendMenuW(osd_sub, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(osd_sub, MF_STRING, IDM_OSD_POS_BC, L"Bottom Center");
+    AppendMenuW(osd_sub, MF_STRING, IDM_OSD_POS_TC, L"Top Center");
+    AppendMenuW(osd_sub, MF_STRING, IDM_OSD_POS_TR, L"Top Right");
+    AppendMenuW(osd_sub, MF_STRING, IDM_OSD_POS_BR, L"Bottom Right");
+    CheckMenuRadioItem(osd_sub, IDM_OSD_POS_BC, IDM_OSD_POS_BR,
+                       IDM_OSD_POS_BC + (UINT)(osd_pos <= 3U ? osd_pos : 0U), MF_BYCOMMAND);
+    AppendMenuW(osd_sub, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(osd_sub, MF_STRING, IDM_OSD_PREVIEW, L"Preview OSD");
+    AppendMenuW(prof_sub, MF_POPUP, (UINT_PTR)osd_sub, L"OSD Banner");
 
     AppendMenuW(poll_sub, MF_STRING, IDM_POLL_5, L"Every 5 minutes");
     AppendMenuW(poll_sub, MF_STRING, IDM_POLL_15, L"Every 15 minutes");
@@ -2673,12 +2754,27 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
             LeaveCriticalSection(&app->state_lock);
             kc_settings_save(&snap);
             if (now_osd) {
-                kc_tray_post_osd(app, L"On-Screen Display Enabled",
-                                 L"Shows brief toast on profile/DPI/rate switches",
-                                 RGB(255, 106, 43), true);
+                kc_tray_post_osd_preview(app);
             }
             break;
         }
+        case IDM_OSD_POS_BC:
+        case IDM_OSD_POS_TC:
+        case IDM_OSD_POS_TR:
+        case IDM_OSD_POS_BR: {
+            uint8_t new_pos = (uint8_t)(cmd - IDM_OSD_POS_BC);
+            EnterCriticalSection(&app->state_lock);
+            app->settings.osd_position = new_pos;
+            kc_tray_settings_t snap = app->settings;
+            LeaveCriticalSection(&app->state_lock);
+            kc_settings_save(&snap);
+            kc_osd_set_position(&app->osd, (kc_osd_pos_t)new_pos);
+            kc_tray_post_osd_preview(app);
+            break;
+        }
+        case IDM_OSD_PREVIEW:
+            kc_tray_post_osd_preview(app);
+            break;
         case IDM_PROT_HISTORY:
             kc_launch_mouse_gui(app, L"--history");
             break;
@@ -2950,8 +3046,9 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_APP_OSD_NOTIFY: {
             kc_osd_msg_t *osd_msg = (kc_osd_msg_t *)lparam;
             if (osd_msg) {
-                kc_osd_show_leds(&app->osd, osd_msg->title, osd_msg->subtitle,
-                                 osd_msg->accent, osd_msg->led_colors, osd_msg->led_count);
+                kc_osd_show_ex(&app->osd, osd_msg->title, osd_msg->subtitle,
+                               osd_msg->accent, osd_msg->led_colors, osd_msg->led_count,
+                               osd_msg->stage_idx, osd_msg->stage_count);
                 free(osd_msg);
             }
             return 0;
@@ -3476,6 +3573,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     }
 
     (void)kc_osd_create(&g_app.osd, hinst);
+    kc_osd_set_position(&g_app.osd, (kc_osd_pos_t)g_app.settings.osd_position);
 
     ChangeWindowMessageFilterEx(g_app.hwnd, g_app.wm_taskbar_created, MSGFLT_ALLOW, NULL);
 

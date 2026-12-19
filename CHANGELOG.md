@@ -2,6 +2,19 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.8.0] - 2026-12-20
+
+### Changed
+- **OSD Toast Visual & Animation Rebuild (`src/osd_win.h/.c`, `src/settings_win.h/.c`, `src/tray_main.c`)**:
+  - Replaced `SetLayeredWindowAttributes` + DWM corner clip with a cached **32-bit premultiplied ARGB `UpdateLayeredWindow`** surface rendered via analytic SDFs: true anti-aliased rounded pill, soft diffused Gaussian drop shadow, hairline border, faint top edge sheen in dark mode, and localized ambient radial glow tinted by the active LED color behind the single left indicator bar.
+  - Replaced `CLEARTYPE_QUALITY` text with **2x supersampled grayscale anti-aliased text** (`ANTIALIASED_QUALITY`) for zero subpixel color fringing on translucent surfaces; added bold numeric + baseline-aligned muted unit pairing (`1600` `DPI`, `2000` `Hz`) and snug content-fitted width (`min_w = 118 px` instead of `200 px`).
+  - Replaced linear `30 ms` fade with **60 fps (`16 ms`) cubic ease-out fade + 6 px directional glide-in**, one-shot `0%` CPU hold timer, and **zero-blink in-place updates** when rapidly clicking DPI/Polling buttons while the toast is visible.
+  - Added compact monochrome **stage progress micro-dots** (`• • ▬ • •`) for DPI stage switches (replacing `"Stage X"` text when stage count > 1).
+  - Added Registry-persisted **4-position OSD placement** (`Bottom Center`, `Top Center`, `Top Right`, `Bottom Right` via `OsdPosition`) in a new Tray **OSD Banner** submenu under **Profile**, including **Preview OSD**.
+
+### Tests
+- Linked `src/osd_win.c` into `keychron_win_tests` and added tests for `osd_position` persistence/clamping, premultiplied BGRA invariants (`r, g, b <= a`), snug pill width, shadow/LED/text presence, rapid-click zero-blink behavior, and 32-render GDI handle stability.
+
 ## [2.7.0] - 2026-12-20
 
 ### Added

@@ -12,7 +12,7 @@ Built directly against Win32, ComCtl32 v6, Windows HID, Raw Input, and CfgMgr32 
 
 | Binary | Size (Release x64) | Role |
 |---|---|---|
-| `keychron-battery-tray.exe` | `214.5 KB` | System tray battery monitor, OSD toast, hardware push monitor, Named Pipe IPC, Battery Protector, Assist |
+| `keychron-battery-tray.exe` | `222.5 KB` | System tray battery monitor, OSD toast, hardware push monitor, Named Pipe IPC, Battery Protector, Assist |
 | `keychron-mouse-gui.exe` | `766.5 KB` | Native 8-tab Keychron configurator, Dynamic DPI, Battery History, Macro Packs, 8000 Hz Tester, Aim Lab, Cross-Screen & Tools |
 | `keychron-battery.exe` | `129.0 KB` | Console/scripting CLI (`--raw`, `--json`, `--profile`, `--set-dpi`, `--set-rate`, `--rawaccel`, `--pipe-cmd`, `--watch`, `--list`) |
 
@@ -67,7 +67,7 @@ Measured live on Windows x64 (`keychron-battery-tray.exe`, Ultra-Link 8K `2.4GHz
   - **Laptop battery guard**: uses `GetSystemPowerStatus` and `PBT_APMPOWERSTATUSCHANGE` to warn earlier when charging the mouse drains a low laptop battery (`<= 25%` while mouse `>= 50%`) and reminds you at `80%`.
   - **Calibration cycle manager**: tracks cumulative `%` charged (with trickle-wobble deadband) and calendar days in Registry; recommends a `100%` fuel-gauge calibration every `10` equivalent cycles or `90` days quarterly (`>= 1` cycle used; `180`-day max idle fallback), lifting the `80%` alert until `100%` is reached and resetting counters automatically.
 - **Active drain estimator & persistent discharge log**: tracks discharging usage across connected intervals and records a bounded `512`-sample CSV ring log under `%APPDATA%\KeychronMouseSuite\battery_history.csv` for **Battery History & Endurance** curve analysis.
-- **Translucent OSD toast & Named Pipe IPC**: optional non-activating bottom-center OSD pill (`Show OSD banner on switches`) showing active under-mouse LED colors on Assist switches and hardware button presses (via an overlapped `MI_04` monitor thread at `0%` idle CPU), plus local-only Named Pipe commands on `\\.\pipe\KeychronMouseSuiteIPC` (reporting `"dpi_led"`, `"rate_led"`, `"fps20k"`, and `"rawaccel"` in `status`).
+- **Translucent OSD toast & Named Pipe IPC**: optional non-activating **32-bit premultiplied ARGB** OSD pill (`Profile -> OSD Banner` submenu with `Bottom Center` / `Top Center` / `Top Right` / `Bottom Right` placement and **Preview OSD**) featuring a soft Gaussian drop shadow, subtle ambient LED glow, fringe-free 2x supersampled grayscale text (`1600 DPI`, `2000 Hz`), compact stage micro-dots, and 60 fps glide with zero-blink rapid clicks (driven by an overlapped `MI_04` monitor thread at `0%` idle CPU), plus local-only Named Pipe commands on `\\.\pipe\KeychronMouseSuiteIPC` (reporting `"dpi_led"`, `"rate_led"`, `"fps20k"`, and `"rawaccel"` in `status`).
 - **Event-driven wakeups & instant exit**: uses `WM_POWERBROADCAST` resume, `GUID_CONSOLE_DISPLAY_STATE` Modern Standby wake (60s cooldown), VID-filtered `WM_DEVICECHANGE` hotplug (`1.5s` settle on USB unplug), on-demand Raw Input mouse wake (`VID_3434` only — ignores touchpads and other mice, and scales prolonged sleep backoff up to your `Poll interval` while armed), `TaskbarCreated` recovery, and `CancelIoEx` cancellation on quit.
 - **Per-Monitor V2 DPI & theme aware**: adapts live to `WM_DPICHANGED`, `WM_DISPLAYCHANGE`, and `ImmersiveColorSet` (`SystemUsesLightTheme`).
 - **Persisted state & native self-update**: stores tray settings and Battery Protector counters under `HKCU\Software\KeychronMouseSuite`, GUI/Aim Lab configs (`m7_config.json`, `m7_aim_calib.json`, `rawaccel_m7_settings.json`) under `%APPDATA%\KeychronMouseSuite`, and auto-start under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\KeychronMouseSuite` (with automatic one-time migration from `KeychronBatteryTray`). Clicking **Check for updates...** lazy-loads `winhttp.dll` + `bcrypt.dll`, validates the release URL and SHA-256 digest, and runs a native `--apply-update` atomic binary swap inside the install directory without spawning `cmd.exe`.
@@ -81,7 +81,7 @@ Run `.\build\keychron-battery-tray.exe` (CLI target overrides `--vid`, `--pid`, 
   - View device name, percentage, active link (`2.4GHz` / `USB` / `BLE`), reading timestamp (or asleep state), live `P# · DPI · Hz · 20K` telemetry line, active drain estimate, and live `RawAccel:` status (when installed; click to open Aim Lab)
   - **Refresh now**
   - **Configure Mouse...** (opens `keychron-mouse-gui.exe`)
-  - **Profile** (`P1`–`P5` with synced custom labels, `Auto-switch by app` Assist toggle, `Manage auto-switch rules...`)
+  - **Profile** (`P1`–`P5` with synced custom labels, `Auto-switch by app` Assist toggle, `Manage auto-switch rules...`, and **OSD Banner** placement/preview submenu)
   - **Battery Protector** (cycle/day counter, laptop AC/battery status, `Longevity 25%–80%` / `Balanced 20%–90%` / `Off`, `Laptop battery guard`, `Calibrate battery to 100%`, `Snooze 14 days`, `Reset cycle counter`)
   - **Device** (`Auto-detect` or pinned Keychron PID / interface)
   - **Poll interval** (`5m`, `15m`, `30m`, `60m`)

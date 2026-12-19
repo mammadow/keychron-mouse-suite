@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_mouse_suite VERSION 2.7.0 LANGUAGES C)
+project(keychron_mouse_suite VERSION 2.8.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -170,6 +170,7 @@ add_test(NAME core_tests COMMAND keychron_tests)
 add_executable(keychron_win_tests
     tests/test_win.c
     src/gui_storage_win.c
+    src/osd_win.c
 )
 target_compile_options(keychron_win_tests PRIVATE ${KC_WARN_FLAGS})
 target_compile_definitions(keychron_win_tests PRIVATE

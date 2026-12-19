@@ -3,6 +3,7 @@
 #include "icon_render.h"
 #include "glyph_blit.h"
 #include "hid_win.h"
+#include "osd_win.h"
 #include "settings_win.h"
 #include "updater_win.h"
 #include "version.h"
@@ -355,22 +356,99 @@ int main(void) {
         RegDeleteKeyW(HKEY_CURRENT_USER, s_new);
         RegDeleteKeyW(HKEY_CURRENT_USER, s_old);
 
-        kc_tray_settings_t ts_in = {15U, 10U, false, false, 0xD028U, 4};
+        kc_tray_settings_t ts_in = {15U, 10U, false, false, 0xD028U, 4, 2U};
         kc_settings_save_at(s_old, &ts_in);
         kc_tray_settings_t ts_mig;
         kc_settings_load_migrating(s_new, s_old, &ts_mig);
         KC_CHECK(ts_mig.poll_minutes == 15U && ts_mig.low_alert_pct == 10U &&
                  !ts_mig.notify_full && !ts_mig.osd_enabled &&
-                 ts_mig.target_pid == 0xD028U && ts_mig.target_interface == 4);
+                 ts_mig.target_pid == 0xD028U && ts_mig.target_interface == 4 &&
+                 ts_mig.osd_position == 2U);
 
         kc_tray_settings_t ts_reloaded;
         kc_settings_load_at(s_new, &ts_reloaded);
         KC_CHECK(ts_reloaded.poll_minutes == 15U && ts_reloaded.low_alert_pct == 10U &&
                  !ts_reloaded.notify_full && !ts_reloaded.osd_enabled &&
-                 ts_reloaded.target_pid == 0xD028U && ts_reloaded.target_interface == 4);
+                 ts_reloaded.target_pid == 0xD028U && ts_reloaded.target_interface == 4 &&
+                 ts_reloaded.osd_position == 2U);
+
+        kc_tray_settings_t ts_bad = {30U, 15U, true, true, 0U, -1, 99U};
+        kc_settings_save_at(s_new, &ts_bad);
+        kc_settings_load_at(s_new, &ts_reloaded);
+        KC_CHECK(ts_reloaded.osd_position == 0U);
 
         RegDeleteKeyW(HKEY_CURRENT_USER, s_old);
         RegDeleteKeyW(HKEY_CURRENT_USER, s_new);
+    }
+
+    /* Verify premultiplied ARGB UpdateLayeredWindow OSD renderer invariants & zero-blink updates. */
+    {
+        kc_osd_t osd;
+        KC_CHECK(kc_osd_create(&osd, GetModuleHandleW(NULL)));
+        DWORD gdi_before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+
+        for (int p = 0; p < 4; ++p) {
+            kc_osd_set_position(&osd, (kc_osd_pos_t)p);
+            KC_CHECK(osd.position == (kc_osd_pos_t)p);
+        }
+        kc_osd_set_position(&osd, KC_OSD_POS_BOTTOM_CENTER);
+
+        COLORREF blue = RGB(13, 153, 255);
+        kc_osd_show_ex(&osd, L"1600 DPI", L"P1 \x00B7 2000 Hz", blue, &blue, 1U, 2U, 5U);
+        KC_CHECK(osd.surf_bmp != NULL && osd.surf_px != NULL);
+        KC_CHECK(osd.surf_w == osd.width_px && osd.surf_h == osd.height_px);
+        KC_CHECK(osd.pill_w < MulDiv(200, (int)osd.dpi, 96));
+
+        bool has_shadow = false;
+        bool has_blue_led = false;
+        bool has_bright_text = false;
+        size_t total_px = (size_t)osd.surf_w * (size_t)osd.surf_h;
+        for (size_t i = 0U; i < total_px; ++i) {
+            uint32_t px = osd.surf_px[i];
+            uint32_t a = (px >> 24) & 0xFFU;
+            uint32_t r = (px >> 16) & 0xFFU;
+            uint32_t g = (px >> 8) & 0xFFU;
+            uint32_t b = px & 0xFFU;
+            KC_CHECK(r <= a && g <= a && b <= a);
+            if (a > 0U && a < 200U && r == 0U && g == 0U && b == 0U) {
+                has_shadow = true;
+            }
+            if (a >= 240U && b >= 240U && g >= 130U && r <= 30U) {
+                has_blue_led = true;
+            }
+            if (a >= 240U && r >= 220U && g >= 220U && b >= 220U) {
+                has_bright_text = true;
+            }
+        }
+        KC_CHECK(has_shadow && has_blue_led);
+        if (osd.dark_mode) {
+            KC_CHECK(has_bright_text);
+        }
+
+        /* Simulate settled full-opacity toast: rapid second switch must NOT blink/fade back to 1. */
+        osd.alpha = 255U;
+        COLORREF yellow = RGB(255, 209, 46);
+        kc_osd_show_ex(&osd, L"3200 DPI", L"P1 \x00B7 2000 Hz", yellow, &yellow, 1U, 3U, 5U);
+        KC_CHECK(osd.alpha == 255U);
+
+        COLORREF poll2[2] = {RGB(255, 255, 255), RGB(13, 153, 255)};
+        COLORREF poll3[3] = {RGB(255, 255, 255), RGB(13, 153, 255), RGB(245, 66, 66)};
+        for (int iter = 0; iter < 32; ++iter) {
+            if ((iter % 3) == 0) {
+                kc_osd_show_ex(&osd, L"2000 Hz", L"Polling Rate \x00B7 P1 \x00B7 1600 DPI",
+                               poll2[0], poll2, 2U, 0U, 0U);
+            } else if ((iter % 3) == 1) {
+                kc_osd_show_ex(&osd, L"8000 Hz", L"Polling Rate \x00B7 P1 \x00B7 1600 DPI",
+                               poll3[0], poll3, 3U, 0U, 0U);
+            } else {
+                kc_osd_show_ex(&osd, L"P2 \x00B7 Gaming", L"1600 DPI \x00B7 2000 Hz \x00B7 84%",
+                               RGB(255, 107, 58), NULL, 0U, 0U, 0U);
+            }
+        }
+        DWORD gdi_after = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        kc_osd_destroy(&osd);
+        KC_CHECK(osd.hwnd == NULL && osd.surf_bmp == NULL);
+        KC_CHECK(gdi_after <= gdi_before + 10U);
     }
 
     /* Verify Windows autostart registration on PID-isolated Run & StartupApproved subkeys. */
