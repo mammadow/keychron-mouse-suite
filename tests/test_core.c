@@ -2180,6 +2180,262 @@ static void test_v260_hardening_regressions(void) {
     }
 }
 
+static void kc_test_ra_wr_u32(uint8_t *p, uint32_t v) {
+    memcpy(p, &v, sizeof(v));
+}
+
+static void kc_test_ra_wr_i32(uint8_t *p, int32_t v) {
+    memcpy(p, &v, sizeof(v));
+}
+
+static void kc_test_ra_wr_f64(uint8_t *p, double v) {
+    memcpy(p, &v, sizeof(v));
+}
+
+static void kc_test_ra_wr_u16_ascii(uint8_t *p, size_t max_u16, const char *s) {
+    size_t i = 0U;
+    while (s && s[i] != '\0' && i + 1U < max_u16) {
+        p[i * 2U] = (uint8_t)s[i];
+        p[i * 2U + 1U] = 0U;
+        ++i;
+    }
+    if (i < max_u16) {
+        p[i * 2U] = 0U;
+        p[i * 2U + 1U] = 0U;
+    }
+}
+
+static void kc_test_ra_init_mod(uint8_t *mp, const char *name) {
+    memset(mp, 0, KC_RA_V17_MOD_SIZE);
+    kc_test_ra_wr_u16_ascii(mp, 256U, name);
+    kc_test_ra_wr_i32(mp + 544U, (int32_t)KC_RA_ACCEL_NOACCEL);
+    kc_test_ra_wr_i32(mp + 2728U, (int32_t)KC_RA_ACCEL_NOACCEL);
+    mp[4912U] = 1U; /* whole = true */
+    kc_test_ra_wr_f64(mp + 4952U, 1000.0); /* output_dpi */
+    kc_test_ra_wr_f64(mp + 4960U, 1.0);    /* yx */
+    kc_test_ra_wr_f64(mp + 4968U, 1.0);    /* lr */
+    kc_test_ra_wr_f64(mp + 4976U, 1.0);    /* ud */
+    kc_test_ra_wr_f64(mp + 4984U, 0.0);    /* rotation */
+    kc_test_ra_wr_f64(mp + 4992U, 0.0);    /* snap */
+}
+
+static void kc_test_ra_init_dev(uint8_t *dp,
+                                const char *name,
+                                const char *profile,
+                                const char *id,
+                                bool disable,
+                                int32_t dpi) {
+    memset(dp, 0, KC_RA_V17_DEV_SIZE);
+    kc_test_ra_wr_u16_ascii(dp, 256U, name);
+    kc_test_ra_wr_u16_ascii(dp + 512U, 256U, profile);
+    kc_test_ra_wr_u16_ascii(dp + 1024U, 200U, id);
+    dp[1424U] = disable ? 1U : 0U;
+    kc_test_ra_wr_i32(dp + 1428U, dpi);
+}
+
+static void test_rawaccel_live_parser(void) {
+    kc_ra_live_info_t lv;
+    kc_ra_profile_fields_t target = {1000.0, 1.0, 1.0, 1.0, -6.3411};
+
+    /* 1. Empty driver (mod_cnt=0, dev_cnt=0, 40 bytes) */
+    {
+        uint8_t base[KC_RA_V17_BASE_SIZE];
+        memset(base, 0, sizeof(base));
+        KC_CHECK(kc_ra_parse_driver_blob(base, sizeof(base), 1, 7, 0, &lv));
+        KC_CHECK(lv.live_read_ok && lv.state == KC_RA_DRV_EMPTY);
+        KC_CHECK(strcmp(kc_ra_driver_state_name(lv.state), "empty") == 0);
+        KC_CHECK(!kc_ra_live_matches_aim(&lv, &target, true));
+    }
+
+    /* 2. Calibrated Keychron M7 only (mod_cnt=1, dev_cnt=2, default_disable=1) */
+    {
+        size_t sz = KC_RA_V17_BASE_SIZE + KC_RA_V17_MOD_SIZE + 2U * KC_RA_V17_DEV_SIZE;
+        uint8_t *blob = (uint8_t *)calloc(1U, sz);
+        KC_CHECK(blob != NULL);
+        blob[0] = 1U;
+        kc_test_ra_wr_u32(blob + 32U, 1U);
+        kc_test_ra_wr_u32(blob + 36U, 2U);
+        uint8_t *m0 = blob + KC_RA_V17_BASE_SIZE;
+        kc_test_ra_init_mod(m0, "Keychron M7 8K Calibrated");
+        kc_test_ra_wr_f64(m0 + 4984U, -6.3411);
+        uint8_t *d0 = m0 + KC_RA_V17_MOD_SIZE;
+        kc_test_ra_init_dev(d0, "M7 8K WL", "Keychron M7 8K Calibrated",
+                            "HID\\VID_3434&PID_D028&MI_00", false, 0);
+        kc_test_ra_init_dev(d0 + KC_RA_V17_DEV_SIZE, "M7 8K USB", "Keychron M7 8K Calibrated",
+                            "HID\\VID_3434&PID_D056&MI_00", false, 0);
+
+        KC_CHECK(kc_ra_parse_driver_blob(blob, sz, 1, 7, 0, &lv));
+        KC_CHECK(lv.live_read_ok && lv.state == KC_RA_DRV_ACTIVE);
+        KC_CHECK(lv.m7_only_scope && lv.default_disabled && lv.m7_enabled_devices == 2U);
+        KC_CHECK(lv.other_enabled_devices == 0U);
+        KC_CHECK(strcmp(lv.profile_name, "Keychron M7 8K Calibrated") == 0);
+        KC_CHECK(fabs(lv.cfg.rotation_deg - (-6.3411)) < 1e-4);
+        KC_CHECK(kc_ra_live_matches_aim(&lv, &target, true));
+        KC_CHECK(!kc_ra_live_matches_aim(&lv, &target, false));
+        kc_ra_profile_fields_t wrong_rot = target;
+        wrong_rot.rotation_deg = -6.20;
+        KC_CHECK(!kc_ra_live_matches_aim(&lv, &wrong_rot, true));
+        free(blob);
+    }
+
+    /* 3. 1:1 Identity profile (global) */
+    {
+        size_t sz = KC_RA_V17_BASE_SIZE + KC_RA_V17_MOD_SIZE;
+        uint8_t *blob = (uint8_t *)calloc(1U, sz);
+        KC_CHECK(blob != NULL);
+        kc_test_ra_wr_u32(blob + 32U, 1U);
+        kc_test_ra_init_mod(blob + KC_RA_V17_BASE_SIZE, "default");
+        KC_CHECK(kc_ra_parse_driver_blob(blob, sz, 1, 7, 1, &lv));
+        KC_CHECK(lv.live_read_ok && lv.state == KC_RA_DRV_IDENTITY_1TO1);
+        KC_CHECK(kc_ra_is_identity_cfg(&lv.cfg));
+        free(blob);
+    }
+
+    /* 4. Global custom accel (classic) */
+    {
+        size_t sz = KC_RA_V17_BASE_SIZE + KC_RA_V17_MOD_SIZE;
+        uint8_t *blob = (uint8_t *)calloc(1U, sz);
+        KC_CHECK(blob != NULL);
+        kc_test_ra_wr_u32(blob + 32U, 1U);
+        uint8_t *m0 = blob + KC_RA_V17_BASE_SIZE;
+        kc_test_ra_init_mod(m0, "classic_global");
+        kc_test_ra_wr_i32(m0 + 544U, (int32_t)KC_RA_ACCEL_CLASSIC);
+        KC_CHECK(kc_ra_parse_driver_blob(blob, sz, 1, 7, 0, &lv));
+        KC_CHECK(lv.live_read_ok && lv.state == KC_RA_DRV_ACTIVE);
+        KC_CHECK(!lv.m7_only_scope && lv.accel_x_mode == KC_RA_ACCEL_CLASSIC);
+        KC_CHECK(strcmp(kc_ra_accel_mode_name(lv.accel_x_mode), "classic") == 0);
+        KC_CHECK(!kc_ra_live_matches_aim(&lv, &target, false));
+        free(blob);
+    }
+
+    /* 5. M7 bypassed (default_disable=1, only non-Keychron enabled) */
+    {
+        size_t sz = KC_RA_V17_BASE_SIZE + KC_RA_V17_MOD_SIZE + KC_RA_V17_DEV_SIZE;
+        uint8_t *blob = (uint8_t *)calloc(1U, sz);
+        KC_CHECK(blob != NULL);
+        blob[0] = 1U;
+        kc_test_ra_wr_u32(blob + 32U, 1U);
+        kc_test_ra_wr_u32(blob + 36U, 1U);
+        kc_test_ra_init_mod(blob + KC_RA_V17_BASE_SIZE, "other");
+        kc_test_ra_wr_f64(blob + KC_RA_V17_BASE_SIZE + 4984U, 4.0);
+        kc_test_ra_init_dev(blob + KC_RA_V17_BASE_SIZE + KC_RA_V17_MOD_SIZE,
+                            "Logitech", "other", "HID\\VID_046D&PID_C092", false, 0);
+        KC_CHECK(kc_ra_parse_driver_blob(blob, sz, 1, 7, 0, &lv));
+        KC_CHECK(lv.live_read_ok && lv.state == KC_RA_DRV_BYPASSED_M7);
+        KC_CHECK(lv.other_enabled_devices == 1U && lv.m7_enabled_devices == 0U);
+        free(blob);
+    }
+
+    /* 6. Multi-profile lookup (M7 selects profiles[1] by name) */
+    {
+        size_t sz = KC_RA_V17_BASE_SIZE + 2U * KC_RA_V17_MOD_SIZE + KC_RA_V17_DEV_SIZE;
+        uint8_t *blob = (uint8_t *)calloc(1U, sz);
+        KC_CHECK(blob != NULL);
+        blob[0] = 1U;
+        kc_test_ra_wr_u32(blob + 32U, 2U);
+        kc_test_ra_wr_u32(blob + 36U, 1U);
+        uint8_t *m0 = blob + KC_RA_V17_BASE_SIZE;
+        uint8_t *m1 = m0 + KC_RA_V17_MOD_SIZE;
+        kc_test_ra_init_mod(m0, "Default");
+        kc_test_ra_wr_f64(m0 + 4984U, 2.5);
+        kc_test_ra_init_mod(m1, "M7 Special");
+        kc_test_ra_wr_f64(m1 + 4984U, -3.75);
+        kc_test_ra_init_dev(m1 + KC_RA_V17_MOD_SIZE, "M7 8K", "M7 Special",
+                            "HID\\VID_3434&PID_D028&MI_00", false, 0);
+        KC_CHECK(kc_ra_parse_driver_blob(blob, sz, 1, 7, 0, &lv));
+        KC_CHECK(lv.live_read_ok && lv.state == KC_RA_DRV_ACTIVE);
+        KC_CHECK(strcmp(lv.profile_name, "M7 Special") == 0);
+        KC_CHECK(fabs(lv.cfg.rotation_deg - (-3.75)) < 1e-4);
+        free(blob);
+    }
+
+    /* 7. M7 explicitly disabled with default_disable=0 */
+    {
+        size_t sz = KC_RA_V17_BASE_SIZE + KC_RA_V17_MOD_SIZE + KC_RA_V17_DEV_SIZE;
+        uint8_t *blob = (uint8_t *)calloc(1U, sz);
+        KC_CHECK(blob != NULL);
+        blob[0] = 0U;
+        kc_test_ra_wr_u32(blob + 32U, 1U);
+        kc_test_ra_wr_u32(blob + 36U, 1U);
+        kc_test_ra_init_mod(blob + KC_RA_V17_BASE_SIZE, "Global");
+        kc_test_ra_wr_f64(blob + KC_RA_V17_BASE_SIZE + 4984U, 5.0);
+        kc_test_ra_init_dev(blob + KC_RA_V17_BASE_SIZE + KC_RA_V17_MOD_SIZE,
+                            "M7", "", "HID\\VID_3434&PID_D028&MI_00", true, 0);
+        KC_CHECK(kc_ra_parse_driver_blob(blob, sz, 1, 7, 0, &lv));
+        KC_CHECK(lv.live_read_ok && lv.state == KC_RA_DRV_BYPASSED_M7);
+        free(blob);
+    }
+
+    /* 8. Mixed devices (default_disable=1, both M7 and Logitech enabled) */
+    {
+        size_t sz = KC_RA_V17_BASE_SIZE + KC_RA_V17_MOD_SIZE + 2U * KC_RA_V17_DEV_SIZE;
+        uint8_t *blob = (uint8_t *)calloc(1U, sz);
+        KC_CHECK(blob != NULL);
+        blob[0] = 1U;
+        kc_test_ra_wr_u32(blob + 32U, 1U);
+        kc_test_ra_wr_u32(blob + 36U, 2U);
+        kc_test_ra_init_mod(blob + KC_RA_V17_BASE_SIZE, "Mixed");
+        kc_test_ra_wr_f64(blob + KC_RA_V17_BASE_SIZE + 4984U, -6.3411);
+        uint8_t *d0 = blob + KC_RA_V17_BASE_SIZE + KC_RA_V17_MOD_SIZE;
+        kc_test_ra_init_dev(d0, "M7", "Mixed", "HID\\VID_3434&PID_D028&MI_00", false, 0);
+        kc_test_ra_init_dev(d0 + KC_RA_V17_DEV_SIZE, "Logitech", "Mixed", "HID\\VID_046D&PID_C092", false, 0);
+        KC_CHECK(kc_ra_parse_driver_blob(blob, sz, 1, 7, 0, &lv));
+        KC_CHECK(lv.live_read_ok && lv.state == KC_RA_DRV_ACTIVE);
+        KC_CHECK(!lv.m7_only_scope && lv.other_enabled_devices == 1U && lv.m7_enabled_devices == 1U);
+        KC_CHECK(!kc_ra_live_matches_aim(&lv, &target, true));
+        free(blob);
+    }
+
+    /* 9. input_dpi cancels output_dpi -> IDENTITY_1TO1; output smoothing -> ACTIVE */
+    {
+        size_t sz = KC_RA_V17_BASE_SIZE + KC_RA_V17_MOD_SIZE;
+        uint8_t *blob = (uint8_t *)calloc(1U, sz);
+        KC_CHECK(blob != NULL);
+        kc_test_ra_wr_i32(blob + 4U, 1600);
+        kc_test_ra_wr_u32(blob + 32U, 1U);
+        uint8_t *m0 = blob + KC_RA_V17_BASE_SIZE;
+        kc_test_ra_init_mod(m0, "NormDPI");
+        kc_test_ra_wr_f64(m0 + 4952U, 1600.0);
+        KC_CHECK(kc_ra_parse_driver_blob(blob, sz, 1, 7, 0, &lv));
+        KC_CHECK(lv.live_read_ok && lv.state == KC_RA_DRV_IDENTITY_1TO1);
+        KC_CHECK(fabs(lv.effective_sens_mult - 1.0) < 1e-6);
+
+        kc_test_ra_wr_f64(m0 + 4944U, 2.0); /* output_speed_smooth_halflife */
+        KC_CHECK(kc_ra_parse_driver_blob(blob, sz, 1, 7, 0, &lv));
+        KC_CHECK(lv.live_read_ok && lv.state == KC_RA_DRV_ACTIVE && lv.has_output_smoothing);
+        free(blob);
+    }
+
+    /* 10. Malformed, truncated, unsupported versions, oversized counts & NaN */
+    {
+        uint8_t base[KC_RA_V17_BASE_SIZE];
+        memset(base, 0, sizeof(base));
+        KC_CHECK(!kc_ra_parse_driver_blob(NULL, 0U, 1, 7, 0, &lv) && lv.state == KC_RA_DRV_UNSUPPORTED_VER);
+        KC_CHECK(!kc_ra_parse_driver_blob(base, 12U, 1, 7, 0, &lv) && lv.state == KC_RA_DRV_UNSUPPORTED_VER);
+        KC_CHECK(!kc_ra_parse_driver_blob(base, sizeof(base), 1, 6, 1, &lv) && lv.state == KC_RA_DRV_UNSUPPORTED_VER);
+        KC_CHECK(!kc_ra_parse_driver_blob(base, sizeof(base), 2, 0, 0, &lv) && lv.state == KC_RA_DRV_UNSUPPORTED_VER);
+
+        kc_test_ra_wr_u32(base + 32U, 999999U);
+        KC_CHECK(!kc_ra_parse_driver_blob(base, sizeof(base), 1, 7, 0, &lv) && lv.state == KC_RA_DRV_UNSUPPORTED_VER);
+
+        kc_test_ra_wr_u32(base + 32U, 1U);
+        KC_CHECK(!kc_ra_parse_driver_blob(base, sizeof(base), 1, 7, 0, &lv) && lv.state == KC_RA_DRV_UNSUPPORTED_VER);
+
+        /* NaN rotation */
+        size_t sz = KC_RA_V17_BASE_SIZE + KC_RA_V17_MOD_SIZE;
+        uint8_t *blob = (uint8_t *)calloc(1U, sz);
+        KC_CHECK(blob != NULL);
+        kc_test_ra_wr_u32(blob + 32U, 1U);
+        uint8_t *m0 = blob + KC_RA_V17_BASE_SIZE;
+        kc_test_ra_init_mod(m0, "NaNProf");
+        double nan_val = sqrt(-1.0);
+        kc_test_ra_wr_f64(m0 + 4984U, nan_val);
+        KC_CHECK(!kc_ra_parse_driver_blob(blob, sz, 1, 7, 0, &lv) && !lv.live_read_ok &&
+                 lv.state == KC_RA_DRV_UNSUPPORTED_VER);
+        free(blob);
+    }
+}
+
 int main(void) {
     test_build_and_parse_report();
     test_recv_state_and_model_lookup();
@@ -2204,6 +2460,7 @@ int main(void) {
     test_dpi_slider_mapping();
     test_dpi_30k_and_fps20k_contracts();
     test_v260_hardening_regressions();
+    test_rawaccel_live_parser();
     printf("All keychron core tests passed.\n");
     return 0;
 }

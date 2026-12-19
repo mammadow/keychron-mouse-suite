@@ -7,7 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define KC_AIM_MAX_JSON_BYTES (128U * 1024U)
+#define KC_AIM_MAX_JSON_BYTES   (128U * 1024U)
+#define KC_RA_IOCTL_READ        0x88882220UL
+#define KC_RA_IOCTL_GET_VERSION 0x88882228UL
 
 static const DEVPROPKEY KC_RA_DEVPKEY_INSTANCE_ID = {
     {0x78c34fc8U, 0x104aU, 0x4acaU, {0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x57}}, 256U
@@ -186,16 +188,113 @@ static bool kc_ra_read_file_utf8(const wchar_t *path, char **out_buf, size_t *ou
     return true;
 }
 
+void kc_ra_probe_driver_live(kc_ra_live_info_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->state = KC_RA_DRV_NOT_INSTALLED;
+    out->accel_x_mode = KC_RA_ACCEL_UNKNOWN;
+    out->accel_y_mode = KC_RA_ACCEL_UNKNOWN;
+    out->effective_sens_mult = 1.0;
+    out->cfg.output_dpi = 1000.0;
+    out->cfg.yx_ratio = 1.0;
+    out->cfg.lr_ratio = 1.0;
+    out->cfg.ud_ratio = 1.0;
+    out->cfg.rotation_deg = 0.0;
+
+    HANDLE drv = CreateFileW(L"\\\\.\\rawaccel", 0U, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             NULL, OPEN_EXISTING, 0U, NULL);
+    if (drv == INVALID_HANDLE_VALUE) {
+        return;
+    }
+
+    out->driver_installed = true;
+    out->state = KC_RA_DRV_UNSUPPORTED_VER;
+
+    int32_t ver[3] = {0, 0, 0};
+    DWORD ret = 0U;
+    if (!DeviceIoControl(drv, KC_RA_IOCTL_GET_VERSION, NULL, 0U,
+                         ver, (DWORD)sizeof(ver), &ret, NULL) ||
+        ret != sizeof(ver)) {
+        CloseHandle(drv);
+        return;
+    }
+
+    out->has_version = true;
+    out->ver_major = ver[0];
+    out->ver_minor = ver[1];
+    out->ver_patch = ver[2];
+    if (ver[0] != 1 || ver[1] != 7) {
+        CloseHandle(drv);
+        return;
+    }
+
+    uint8_t base_buf[KC_RA_V17_BASE_SIZE];
+    memset(base_buf, 0, sizeof(base_buf));
+    ret = 0U;
+    if (!DeviceIoControl(drv, KC_RA_IOCTL_READ, NULL, 0U,
+                         base_buf, KC_RA_V17_BASE_SIZE, &ret, NULL) ||
+        ret != KC_RA_V17_BASE_SIZE) {
+        CloseHandle(drv);
+        return;
+    }
+
+    uint32_t mod_cnt = 0U;
+    uint32_t dev_cnt = 0U;
+    memcpy(&mod_cnt, base_buf + 32U, sizeof(mod_cnt));
+    memcpy(&dev_cnt, base_buf + 36U, sizeof(dev_cnt));
+
+    if (mod_cnt == 0U && dev_cnt == 0U) {
+        (void)kc_ra_parse_driver_blob(base_buf, (size_t)ret, ver[0], ver[1], ver[2], out);
+        CloseHandle(drv);
+        return;
+    }
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (mod_cnt > KC_RA_MAX_PROFILES || dev_cnt > KC_RA_MAX_DEVICES) {
+            break;
+        }
+        size_t need = KC_RA_V17_BASE_SIZE +
+                      (size_t)mod_cnt * KC_RA_V17_MOD_SIZE +
+                      (size_t)dev_cnt * KC_RA_V17_DEV_SIZE;
+        if (need > KC_RA_MAX_BLOB_BYTES) {
+            break;
+        }
+        uint8_t *full = (uint8_t *)malloc(need);
+        if (!full) {
+            break;
+        }
+        ret = 0U;
+        BOOL ok = DeviceIoControl(drv, KC_RA_IOCTL_READ, NULL, 0U,
+                                  full, (DWORD)need, &ret, NULL);
+        if (ok && ret == (DWORD)need) {
+            (void)kc_ra_parse_driver_blob(full, (size_t)ret, ver[0], ver[1], ver[2], out);
+            free(full);
+            break;
+        }
+        if (ok && ret == KC_RA_V17_BASE_SIZE && attempt == 0) {
+            memcpy(&mod_cnt, full + 32U, sizeof(mod_cnt));
+            memcpy(&dev_cnt, full + 36U, sizeof(dev_cnt));
+            if (mod_cnt == 0U && dev_cnt == 0U) {
+                (void)kc_ra_parse_driver_blob(full, (size_t)ret, ver[0], ver[1], ver[2], out);
+                free(full);
+                break;
+            }
+            free(full);
+            continue;
+        }
+        free(full);
+        break;
+    }
+
+    CloseHandle(drv);
+}
+
 void kc_ra_probe_status(const char *saved_writer_utf8, kc_ra_status_t *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
 
-    HANDLE drv = CreateFileW(L"\\\\.\\rawaccel", 0U, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                             NULL, OPEN_EXISTING, 0U, NULL);
-    if (drv != INVALID_HANDLE_VALUE) {
-        out->driver_installed = true;
-        CloseHandle(drv);
-    }
+    kc_ra_probe_driver_live(&out->live);
+    out->driver_installed = out->live.driver_installed;
 
     if (saved_writer_utf8 && saved_writer_utf8[0] != '\0') {
         wchar_t sw[MAX_PATH];

@@ -1362,3 +1362,344 @@ double kc_hz_meter_jitter_ms(const kc_hz_meter_t *m) {
     double var = m->dt_m2 / (double)(m->dt_count - 1ULL);
     return (var > 0.0) ? sqrt(var) : 0.0;
 }
+
+/* ---- RawAccel v1.7.x kernel IOCTL binary blob parser ---- */
+
+static uint32_t kc_ra_rd_u32(const uint8_t *p) {
+    uint32_t v = 0U;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static int32_t kc_ra_rd_i32(const uint8_t *p) {
+    int32_t v = 0;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static double kc_ra_rd_f64(const uint8_t *p) {
+    double v = 0.0;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static void kc_ra_utf16le_to_ascii(const uint8_t *src, size_t max_u16, char *dst, size_t dst_cap) {
+    if (!dst || dst_cap == 0U) {
+        return;
+    }
+    size_t out_i = 0U;
+    for (size_t i = 0U; i < max_u16 && out_i + 1U < dst_cap; ++i) {
+        uint16_t ch = (uint16_t)((uint16_t)src[i * 2U] | ((uint16_t)src[i * 2U + 1U] << 8));
+        if (ch == 0U) {
+            break;
+        }
+        if (ch >= 0x20U && ch <= 0x7EU) {
+            dst[out_i++] = (char)ch;
+        } else {
+            dst[out_i++] = '?';
+        }
+    }
+    dst[out_i] = '\0';
+}
+
+static bool kc_ra_substr_ci_ascii(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) {
+        return false;
+    }
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p != '\0'; ++p) {
+        size_t k = 0U;
+        while (k < nlen && p[k] != '\0' &&
+               tolower((unsigned char)p[k]) == tolower((unsigned char)needle[k])) {
+            ++k;
+        }
+        if (k == nlen) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool kc_ra_is_keychron_hwid_ascii(const char *id) {
+    if (!id || !kc_ra_substr_ci_ascii(id, "VID_3434")) {
+        return false;
+    }
+    static const char *const k_pids[] = {
+        "PID_D028", "PID_D056", "PID_D048", "PID_D049", "PID_D025", "PID_D026", "PID_D027"
+    };
+    for (size_t i = 0U; i < sizeof(k_pids) / sizeof(k_pids[0]); ++i) {
+        if (kc_ra_substr_ci_ascii(id, k_pids[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool kc_ra_utf16le_name_eq(const uint8_t *a, const uint8_t *b, size_t max_u16) {
+    for (size_t i = 0U; i < max_u16; ++i) {
+        uint16_t ca = (uint16_t)((uint16_t)a[i * 2U] | ((uint16_t)a[i * 2U + 1U] << 8));
+        uint16_t cb = (uint16_t)((uint16_t)b[i * 2U] | ((uint16_t)b[i * 2U + 1U] << 8));
+        if (ca != cb) {
+            return false;
+        }
+        if (ca == 0U) {
+            return true;
+        }
+    }
+    return true;
+}
+
+static kc_ra_accel_mode_t kc_ra_decode_accel_mode(int32_t raw) {
+    if (raw >= 0 && raw <= 6) {
+        return (kc_ra_accel_mode_t)raw;
+    }
+    return KC_RA_ACCEL_UNKNOWN;
+}
+
+const char *kc_ra_accel_mode_name(kc_ra_accel_mode_t mode) {
+    switch (mode) {
+        case KC_RA_ACCEL_CLASSIC:     return "classic";
+        case KC_RA_ACCEL_JUMP:        return "jump";
+        case KC_RA_ACCEL_NATURAL:     return "natural";
+        case KC_RA_ACCEL_SYNCHRONOUS: return "synchronous";
+        case KC_RA_ACCEL_POWER:       return "power";
+        case KC_RA_ACCEL_LOOKUP:      return "lut";
+        case KC_RA_ACCEL_NOACCEL:     return "noaccel";
+        default:                      return "unknown";
+    }
+}
+
+const char *kc_ra_driver_state_name(kc_ra_driver_state_t state) {
+    switch (state) {
+        case KC_RA_DRV_NOT_INSTALLED:   return "not_installed";
+        case KC_RA_DRV_UNSUPPORTED_VER: return "unsupported";
+        case KC_RA_DRV_EMPTY:           return "empty";
+        case KC_RA_DRV_BYPASSED_M7:     return "bypassed";
+        case KC_RA_DRV_IDENTITY_1TO1:   return "identity";
+        case KC_RA_DRV_ACTIVE:          return "active";
+        default:                        return "unsupported";
+    }
+}
+
+bool kc_ra_is_identity_cfg(const kc_ra_profile_fields_t *cfg) {
+    if (!cfg) {
+        return true;
+    }
+    return fabs(cfg->output_dpi - 1000.0) < 0.5 &&
+           fabs(cfg->yx_ratio - 1.0) < 1e-4 &&
+           fabs(cfg->lr_ratio - 1.0) < 1e-4 &&
+           fabs(cfg->ud_ratio - 1.0) < 1e-4 &&
+           fabs(cfg->rotation_deg) < 1e-3;
+}
+
+bool kc_ra_parse_driver_blob(const uint8_t *buf,
+                             size_t len,
+                             int32_t ver_major,
+                             int32_t ver_minor,
+                             int32_t ver_patch,
+                             kc_ra_live_info_t *out) {
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    out->driver_installed = true;
+    out->has_version = true;
+    out->ver_major = ver_major;
+    out->ver_minor = ver_minor;
+    out->ver_patch = ver_patch;
+    out->state = KC_RA_DRV_UNSUPPORTED_VER;
+    out->accel_x_mode = KC_RA_ACCEL_UNKNOWN;
+    out->accel_y_mode = KC_RA_ACCEL_UNKNOWN;
+    out->effective_sens_mult = 1.0;
+    out->cfg.output_dpi = 1000.0;
+    out->cfg.yx_ratio = 1.0;
+    out->cfg.lr_ratio = 1.0;
+    out->cfg.ud_ratio = 1.0;
+    out->cfg.rotation_deg = 0.0;
+
+    if (ver_major != 1 || ver_minor != 7 || !buf || len < KC_RA_V17_BASE_SIZE) {
+        return false;
+    }
+
+    uint8_t default_disable = buf[0];
+    int32_t default_dpi = kc_ra_rd_i32(buf + 4U);
+    uint32_t mod_cnt = kc_ra_rd_u32(buf + 32U);
+    uint32_t dev_cnt = kc_ra_rd_u32(buf + 36U);
+
+    if (mod_cnt > KC_RA_MAX_PROFILES || dev_cnt > KC_RA_MAX_DEVICES) {
+        return false;
+    }
+
+    size_t expected = KC_RA_V17_BASE_SIZE +
+                      (size_t)mod_cnt * KC_RA_V17_MOD_SIZE +
+                      (size_t)dev_cnt * KC_RA_V17_DEV_SIZE;
+    if (expected > KC_RA_MAX_BLOB_BYTES || len != expected) {
+        return false;
+    }
+
+    out->default_disabled = (default_disable != 0U);
+    out->profile_count = mod_cnt;
+    out->device_count = dev_cnt;
+
+    if (mod_cnt == 0U) {
+        if (dev_cnt != 0U) {
+            return false;
+        }
+        out->live_read_ok = true;
+        out->state = KC_RA_DRV_EMPTY;
+        out->accel_x_mode = KC_RA_ACCEL_NOACCEL;
+        out->accel_y_mode = KC_RA_ACCEL_NOACCEL;
+        out->whole_accel = true;
+        return true;
+    }
+
+    bool found_m7_en = false;
+    uint32_t m7_disabled_devices = 0U;
+    uint32_t matched_prof_idx = 0U;
+    int32_t matched_input_dpi = default_dpi;
+
+    const uint8_t *mods_base = buf + KC_RA_V17_BASE_SIZE;
+    const uint8_t *devs_base = mods_base + (size_t)mod_cnt * KC_RA_V17_MOD_SIZE;
+
+    for (uint32_t d = 0U; d < dev_cnt; ++d) {
+        const uint8_t *dev_ptr = devs_base + (size_t)d * KC_RA_V17_DEV_SIZE;
+        char dev_id[208];
+        kc_ra_utf16le_to_ascii(dev_ptr + 1024U, 200U, dev_id, sizeof(dev_id));
+        bool dev_dis = (dev_ptr[1424U] != 0U);
+        int32_t dev_dpi = kc_ra_rd_i32(dev_ptr + 1428U);
+
+        if (kc_ra_is_keychron_hwid_ascii(dev_id)) {
+            if (!dev_dis) {
+                out->m7_enabled_devices++;
+                if (!found_m7_en) {
+                    found_m7_en = true;
+                    matched_input_dpi = dev_dpi;
+                    matched_prof_idx = 0U;
+                    const uint8_t *prof_name_u16 = dev_ptr + 512U;
+                    if (prof_name_u16[0] != 0U || prof_name_u16[1] != 0U) {
+                        for (uint32_t p = 0U; p < mod_cnt; ++p) {
+                            const uint8_t *mod_ptr = mods_base + (size_t)p * KC_RA_V17_MOD_SIZE;
+                            if (kc_ra_utf16le_name_eq(prof_name_u16, mod_ptr, 256U)) {
+                                matched_prof_idx = p;
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else {
+                m7_disabled_devices++;
+            }
+        } else if (!dev_dis) {
+            out->other_enabled_devices++;
+        }
+    }
+
+    bool m7_effective = false;
+    uint32_t selected_prof_idx = 0U;
+    int32_t selected_input_dpi = default_dpi;
+    if (found_m7_en) {
+        m7_effective = true;
+        selected_prof_idx = matched_prof_idx;
+        selected_input_dpi = matched_input_dpi;
+        out->m7_only_scope = (out->default_disabled && out->other_enabled_devices == 0U);
+    } else if (m7_disabled_devices > 0U || out->default_disabled) {
+        m7_effective = false;
+        selected_prof_idx = 0U;
+        selected_input_dpi = default_dpi;
+        out->m7_only_scope = false;
+    } else {
+        m7_effective = true;
+        selected_prof_idx = 0U;
+        selected_input_dpi = default_dpi;
+        out->m7_only_scope = false;
+    }
+
+    const uint8_t *mp = mods_base + (size_t)selected_prof_idx * KC_RA_V17_MOD_SIZE;
+    kc_ra_utf16le_to_ascii(mp, 256U, out->profile_name, sizeof(out->profile_name));
+
+    kc_ra_accel_mode_t ax_mode = kc_ra_decode_accel_mode(kc_ra_rd_i32(mp + 544U));
+    kc_ra_accel_mode_t ay_mode = kc_ra_decode_accel_mode(kc_ra_rd_i32(mp + 2728U));
+    bool whole = (mp[4912U] != 0U);
+    double out_smooth = kc_ra_rd_f64(mp + 4944U);
+    double output_dpi = kc_ra_rd_f64(mp + 4952U);
+    double yx_ratio = kc_ra_rd_f64(mp + 4960U);
+    double lr_ratio = kc_ra_rd_f64(mp + 4968U);
+    double ud_ratio = kc_ra_rd_f64(mp + 4976U);
+    double rot_deg = kc_ra_rd_f64(mp + 4984U);
+    double snap_deg = kc_ra_rd_f64(mp + 4992U);
+    double speed_min = kc_ra_rd_f64(mp + 5000U);
+    double speed_max = kc_ra_rd_f64(mp + 5008U);
+
+    if (!isfinite(out_smooth) || !isfinite(output_dpi) || !isfinite(yx_ratio) ||
+        !isfinite(lr_ratio) || !isfinite(ud_ratio) || !isfinite(rot_deg) ||
+        !isfinite(snap_deg) || !isfinite(speed_min) || !isfinite(speed_max)) {
+        return false;
+    }
+
+    out->accel_x_mode = ax_mode;
+    out->accel_y_mode = ay_mode;
+    out->whole_accel = whole;
+    out->input_dpi = selected_input_dpi;
+    out->cfg.output_dpi = output_dpi;
+    out->cfg.yx_ratio = yx_ratio;
+    out->cfg.lr_ratio = lr_ratio;
+    out->cfg.ud_ratio = ud_ratio;
+    out->cfg.rotation_deg = rot_deg;
+    out->snap_deg = snap_deg;
+    out->clamp_speed = (speed_max > 0.0 && speed_min <= speed_max);
+    out->has_output_smoothing = (out_smooth > 1e-6);
+    out->effective_sens_mult = (output_dpi / 1000.0) *
+        ((selected_input_dpi > 0) ? (1000.0 / (double)selected_input_dpi) : 1.0);
+    out->live_read_ok = true;
+
+    if (!m7_effective) {
+        out->state = KC_RA_DRV_BYPASSED_M7;
+    } else if (ax_mode == KC_RA_ACCEL_NOACCEL &&
+               (whole || ay_mode == KC_RA_ACCEL_NOACCEL) &&
+               !out->clamp_speed &&
+               !out->has_output_smoothing &&
+               fabs(snap_deg) < 1e-3 &&
+               fabs(out->effective_sens_mult - 1.0) < 1e-4 &&
+               fabs(yx_ratio - 1.0) < 1e-4 &&
+               fabs(lr_ratio - 1.0) < 1e-4 &&
+               fabs(ud_ratio - 1.0) < 1e-4 &&
+               fabs(rot_deg) < 1e-3) {
+        out->state = KC_RA_DRV_IDENTITY_1TO1;
+    } else {
+        out->state = KC_RA_DRV_ACTIVE;
+    }
+    return true;
+}
+
+bool kc_ra_live_matches_aim(const kc_ra_live_info_t *live,
+                            const kc_ra_profile_fields_t *target,
+                            bool target_m7_only) {
+    if (!live || !target || !live->live_read_ok || live->state != KC_RA_DRV_ACTIVE) {
+        return false;
+    }
+    if (kc_ra_is_identity_cfg(target)) {
+        return false;
+    }
+    if (live->accel_x_mode != KC_RA_ACCEL_NOACCEL ||
+        (!live->whole_accel && live->accel_y_mode != KC_RA_ACCEL_NOACCEL)) {
+        return false;
+    }
+    if (live->clamp_speed || live->has_output_smoothing || fabs(live->snap_deg) >= 1e-3) {
+        return false;
+    }
+    if (live->m7_only_scope != target_m7_only) {
+        return false;
+    }
+    if (target_m7_only) {
+        if (live->m7_enabled_devices == 0U || !live->default_disabled || live->other_enabled_devices > 0U) {
+            return false;
+        }
+    } else if (live->default_disabled) {
+        return false;
+    }
+    return fabs(live->effective_sens_mult - (target->output_dpi / 1000.0)) < 0.002 &&
+           fabs(live->cfg.yx_ratio - target->yx_ratio) < 0.001 &&
+           fabs(live->cfg.lr_ratio - target->lr_ratio) < 0.001 &&
+           fabs(live->cfg.ud_ratio - target->ud_ratio) < 0.001 &&
+           fabs(live->cfg.rotation_deg - target->rotation_deg) < 0.02;
+}

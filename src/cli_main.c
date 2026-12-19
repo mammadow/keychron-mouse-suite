@@ -1,3 +1,4 @@
+#include "aim_rawaccel_win.h"
 #include "hid_win.h"
 #include "m7_hid_win.h"
 #include "protocol.h"
@@ -38,6 +39,7 @@ static void print_usage(void) {
             L"  --set-dpi-stage <1-5>  Switch active DPI stage index (1-5)\n"
             L"  --set-rate <hz>        Set polling rate (125, 250, 500, 1000, 2000, 4000, 8000)\n"
             L"  --pipe-cmd <command>   Send command to running tray Named Pipe IPC server\n"
+            L"  --rawaccel             Inspect live RawAccel kernel driver status (works with --json)\n"
             L"  --vid <hex|dec>        Vendor ID (default: 0x3434)\n"
             L"  --pid <hex|dec>        Product ID (auto-detects vendor interface if omitted)\n"
             L"  --interface <n>        USB interface number (auto-detects if omitted)\n"
@@ -395,11 +397,148 @@ static int kc_cli_send_pipe_cmd(const wchar_t *wcmd, bool json_mode) {
     return (strstr(rx, "\"ok\":true") != NULL) ? 0 : 1;
 }
 
+static int kc_cli_print_rawaccel(bool json_mode) {
+    kc_aim_persist_t aim;
+    bool has_aim = kc_aim_load_persist(&aim) && aim.analysis.valid;
+
+    kc_ra_status_t st;
+    kc_ra_probe_status(aim.writer_path, &st);
+    const kc_ra_live_info_t *lv = &st.live;
+
+    kc_ra_profile_fields_t target;
+    memset(&target, 0, sizeof(target));
+    bool matches_aim = false;
+    if (has_aim) {
+        kc_aim_params_to_rawaccel(&aim.analysis.fitted, aim.strength_pct, aim.rotation_only, &target);
+        matches_aim = kc_ra_live_matches_aim(lv, &target, aim.m7_only);
+    }
+
+    const char *scope_s = "none";
+    if (lv->live_read_ok && lv->profile_count > 0U) {
+        if (lv->state == KC_RA_DRV_BYPASSED_M7) {
+            scope_s = "bypassed";
+        } else if (lv->m7_only_scope) {
+            scope_s = "m7_only";
+        } else if (lv->default_disabled) {
+            scope_s = "custom_devices";
+        } else {
+            scope_s = "global";
+        }
+    }
+    bool active_for_m7 = (lv->state == KC_RA_DRV_ACTIVE);
+    bool is_id = (lv->state == KC_RA_DRV_IDENTITY_1TO1);
+
+    char ver_s[32] = "";
+    if (lv->has_version) {
+        snprintf(ver_s, sizeof(ver_s), "%d.%d.%d",
+                 (int)lv->ver_major, (int)lv->ver_minor, (int)lv->ver_patch);
+    }
+
+    if (json_mode) {
+        char prof_esc[256];
+        char writer_u8[MAX_PATH * 3];
+        char writer_esc[MAX_PATH * 3 + 64];
+        kc_json_escape(lv->profile_name, prof_esc, sizeof(prof_esc));
+        wide_to_utf8(st.writer_found ? st.writer_path : L"", writer_u8, sizeof(writer_u8));
+        kc_json_escape(writer_u8, writer_esc, sizeof(writer_esc));
+        printf("{\"ok\":true,\"driver_installed\":%s,\"version\":\"%s\",\"live_supported\":%s,"
+               "\"state\":\"%s\",\"active_for_m7\":%s,\"is_identity_1to1\":%s,"
+               "\"matches_aim_lab\":%s,\"profile_count\":%u,\"device_count\":%u,"
+               "\"scope\":\"%s\",\"accel_mode\":\"%s\",\"profile_name\":\"%s\","
+               "\"rotation_deg\":%.4f,\"output_dpi\":%.4f,\"input_dpi\":%d,"
+               "\"effective_sens_mult\":%.6f,\"yx_ratio\":%.6f,\"lr_ratio\":%.6f,\"ud_ratio\":%.6f,"
+               "\"writer_found\":%s,\"writer_path\":\"%s\"}\n",
+               lv->driver_installed ? "true" : "false",
+               ver_s,
+               lv->live_read_ok ? "true" : "false",
+               kc_ra_driver_state_name(lv->state),
+               active_for_m7 ? "true" : "false",
+               is_id ? "true" : "false",
+               matches_aim ? "true" : "false",
+               (unsigned)lv->profile_count,
+               (unsigned)lv->device_count,
+               scope_s,
+               kc_ra_accel_mode_name(lv->accel_x_mode),
+               prof_esc,
+               lv->cfg.rotation_deg,
+               lv->cfg.output_dpi,
+               (int)lv->input_dpi,
+               lv->effective_sens_mult,
+               lv->cfg.yx_ratio,
+               lv->cfg.lr_ratio,
+               lv->cfg.ud_ratio,
+               st.writer_found ? "true" : "false",
+               writer_esc);
+        fflush(stdout);
+        return 0;
+    }
+
+    if (!lv->driver_installed) {
+        wprintf(L"RawAccel Driver: Not installed\n");
+    } else if (lv->has_version) {
+        wprintf(L"RawAccel Driver: Installed (v%d.%d.%d)\n",
+                (int)lv->ver_major, (int)lv->ver_minor, (int)lv->ver_patch);
+    } else {
+        wprintf(L"RawAccel Driver: Installed (version query failed)\n");
+    }
+
+    switch (lv->state) {
+        case KC_RA_DRV_NOT_INSTALLED:
+            wprintf(L"Status:          Not installed\n");
+            break;
+        case KC_RA_DRV_UNSUPPORTED_VER:
+            wprintf(L"Status:          Live check unsupported (requires v1.7.x)\n");
+            break;
+        case KC_RA_DRV_EMPTY:
+            wprintf(L"Status:          Not applied (driver empty, 1:1 raw)\n");
+            break;
+        case KC_RA_DRV_BYPASSED_M7:
+            wprintf(L"Status:          Bypassed for Keychron M7 (1:1 raw)\n");
+            break;
+        case KC_RA_DRV_IDENTITY_1TO1:
+            wprintf(L"Status:          Identity 1:1 profile (1:1 raw)\n");
+            break;
+        case KC_RA_DRV_ACTIVE:
+            wprintf(L"Status:          %ls\n",
+                    matches_aim ? L"ACTIVE (Matches Aim Lab)"
+                                : (has_aim ? L"ACTIVE (Differs from Aim Lab)" : L"ACTIVE (Custom profile)"));
+            break;
+    }
+
+    if (lv->live_read_ok && lv->profile_count > 0U) {
+        wprintf(L"Scope:           %hs (%u profile(s), %u device(s))\n",
+                scope_s, (unsigned)lv->profile_count, (unsigned)lv->device_count);
+        if (lv->profile_name[0] != '\0') {
+            wprintf(L"Profile:         %hs\n", lv->profile_name);
+        }
+        wprintf(L"Parameters:      %hs%ls | Rot %+.2f deg | DPI %.1f (Sens %.3fx) | Y/X %.4f | L/R %.4f | U/D %.4f\n",
+                kc_ra_accel_mode_name(lv->accel_x_mode),
+                lv->whole_accel ? L"" : L" (by-comp)",
+                lv->cfg.rotation_deg,
+                lv->cfg.output_dpi,
+                lv->effective_sens_mult,
+                lv->cfg.yx_ratio,
+                lv->cfg.lr_ratio,
+                lv->cfg.ud_ratio);
+    }
+    wprintf(L"Writer:          %ls\n", st.writer_found ? st.writer_path : L"Not found");
+    if (has_aim) {
+        wprintf(L"Aim Lab Target:  Rot %+.2f deg | DPI %.1f | Y/X %.4f | L/R %.4f | U/D %.4f | %ls | Match: %ls\n",
+                target.rotation_deg, target.output_dpi,
+                target.yx_ratio, target.lr_ratio, target.ud_ratio,
+                aim.m7_only ? L"M7 only" : L"Global",
+                matches_aim ? L"YES" : L"NO");
+    }
+    fflush(stdout);
+    return 0;
+}
+
 int wmain(int argc, wchar_t **argv) {
     SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
     SetDllDirectoryW(L"");
 
     bool do_list = false;
+    bool do_rawaccel = false;
     bool watch_mode = false;
     int watch_sec = 5;
     int set_profile = -1;
@@ -484,6 +623,8 @@ int wmain(int argc, wchar_t **argv) {
             }
         } else if (wcscmp(arg, L"--pipe-cmd") == 0 && i + 1 < argc) {
             pipe_cmd = argv[++i];
+        } else if (wcscmp(arg, L"--rawaccel") == 0) {
+            do_rawaccel = true;
         } else {
             fwprintf(stderr, L"Unknown or incomplete argument: %ls\n", arg);
             print_usage();
@@ -503,9 +644,16 @@ int wmain(int argc, wchar_t **argv) {
         return 2;
     }
     bool has_writes = (set_profile >= 1 || set_dpi > 0 || set_dpi_stage >= 1 || set_rate > 0);
+    if (do_rawaccel && (do_list || watch_mode || raw_mode || has_writes)) {
+        fwprintf(stderr, L"--rawaccel cannot be combined with --list, --watch, --raw, or write options.\n");
+        return 2;
+    }
     if (has_writes && (do_list || watch_mode)) {
         fwprintf(stderr, L"Configuration write options cannot be combined with --list or --watch.\n");
         return 2;
+    }
+    if (do_rawaccel) {
+        return kc_cli_print_rawaccel(json_mode);
     }
     if (!do_list && vid == 0U) {
         fwprintf(stderr, L"--vid 0 can only be used with --list.\n");

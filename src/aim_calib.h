@@ -108,6 +108,73 @@ typedef struct kc_aim_persist {
     char writer_path[780];
 } kc_aim_persist_t;
 
+/* RawAccel v1.7.x kernel IOCTL binary layout sizes (x64 default alignment). */
+#define KC_RA_V17_BASE_SIZE     40U
+#define KC_RA_V17_MOD_SIZE      5184U
+#define KC_RA_V17_DEV_SIZE      1456U
+#define KC_RA_MAX_PROFILES      64U
+#define KC_RA_MAX_DEVICES       256U
+#define KC_RA_MAX_BLOB_BYTES    (1024U * 1024U)
+
+typedef enum kc_ra_accel_mode {
+    KC_RA_ACCEL_CLASSIC = 0,
+    KC_RA_ACCEL_JUMP = 1,
+    KC_RA_ACCEL_NATURAL = 2,
+    KC_RA_ACCEL_SYNCHRONOUS = 3,
+    KC_RA_ACCEL_POWER = 4,
+    KC_RA_ACCEL_LOOKUP = 5,
+    KC_RA_ACCEL_NOACCEL = 6,
+    KC_RA_ACCEL_UNKNOWN = 7
+} kc_ra_accel_mode_t;
+
+typedef enum kc_ra_driver_state {
+    KC_RA_DRV_NOT_INSTALLED = 0,
+    KC_RA_DRV_UNSUPPORTED_VER,
+    KC_RA_DRV_EMPTY,
+    KC_RA_DRV_BYPASSED_M7,
+    KC_RA_DRV_IDENTITY_1TO1,
+    KC_RA_DRV_ACTIVE
+} kc_ra_driver_state_t;
+
+typedef struct kc_ra_live_info {
+    bool driver_installed;
+    bool has_version;
+    int32_t ver_major;
+    int32_t ver_minor;
+    int32_t ver_patch;
+    bool live_read_ok;
+    kc_ra_driver_state_t state;
+    uint32_t profile_count;
+    uint32_t device_count;
+    uint32_t m7_enabled_devices;
+    uint32_t other_enabled_devices;
+    bool default_disabled;
+    bool m7_only_scope;
+    bool whole_accel;
+    bool clamp_speed;
+    bool has_output_smoothing;
+    kc_ra_accel_mode_t accel_x_mode;
+    kc_ra_accel_mode_t accel_y_mode;
+    int32_t input_dpi;
+    double effective_sens_mult;
+    double snap_deg;
+    kc_ra_profile_fields_t cfg;
+    char profile_name[128];
+} kc_ra_live_info_t;
+
+const char *kc_ra_accel_mode_name(kc_ra_accel_mode_t mode);
+const char *kc_ra_driver_state_name(kc_ra_driver_state_t state);
+bool kc_ra_is_identity_cfg(const kc_ra_profile_fields_t *cfg);
+bool kc_ra_parse_driver_blob(const uint8_t *buf,
+                             size_t len,
+                             int32_t ver_major,
+                             int32_t ver_minor,
+                             int32_t ver_patch,
+                             kc_ra_live_info_t *out);
+bool kc_ra_live_matches_aim(const kc_ra_live_info_t *live,
+                            const kc_ra_profile_fields_t *target,
+                            bool target_m7_only);
+
 void kc_aim_params_init(kc_aim_params_t *p);
 void kc_aim_persist_init(kc_aim_persist_t *st);
 

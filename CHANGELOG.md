@@ -2,6 +2,18 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.7.0] - 2026-12-20
+
+### Added
+- **Live RawAccel Kernel Verification (`src/aim_calib.h/.c`, `src/aim_rawaccel_win.h/.c`)**: replaced the handle-only `CreateFileW("\\\\.\\rawaccel")` check with read-only `DeviceIoControl` queries (`IOCTL_RA_GET_VERSION` + `IOCTL_RA_READ`, zero writes) and a pure-C, offset-based RawAccel `v1.7.x` binary blob parser (`kc_ra_parse_driver_blob`) + curve matcher (`kc_ra_live_matches_aim`). Accurately distinguishes `NOT INSTALLED`, `UNSUPPORTED_VER`, `EMPTY` (cleared after reboot), `BYPASSED_M7`, `IDENTITY_1TO1`, and `ACTIVE` (matching vs differing from Aim Lab), with multi-profile name resolution, device-scope checks, `input_dpi` normalization, and finite-value/bounds validation.
+- **Aim Lab Live Status Banner & `Verify Live` Button (`src/gui_state.h`, `src/gui_tab_aim.c`, `src/gui_main.c`)**: replaced the static status text in Card 3 with an owner-drawn 2x-AA live verification banner displaying exact kernel version, state, scope, accel mode, rotation, Output DPI / effective sens, and Y/X, L/R, U/D ratios. Dragging the Strength slider updates the match status live, `Verify Live` re-queries kernel memory on demand, and `Apply to RawAccel` / `Reset 1:1` worker jobs read back and confirm the new state inside `rawaccel.sys`.
+- **CLI `--rawaccel` Flag (`src/cli_main.c`)**: added `keychron-battery --rawaccel` (human-readable and `--json`) to inspect live RawAccel kernel state, active curve parameters, `writer.exe` path, and Aim Lab target match.
+- **Tray Menu, Diagnostics & IPC (`src/tray_main.c`)**: added a clickable `RawAccel: ...` status item in the tray menu when the driver is installed (opens Aim Lab via `--tab aim`), structured `"rawaccel"` metadata in **Copy diagnostics**, and `"rawaccel"` state string in Named Pipe IPC `status`.
+
+### Tests
+- Added 10 pure-C RawAccel v1.7.x binary blob parser & curve-matcher test cases in `tests/test_core.c` (empty, M7-only calibrated, 1:1 identity, global classic accel, M7 bypassed, multi-profile lookup, explicit M7 disable, mixed devices, `input_dpi` normalization + smoothing, and malformed/truncated/version/oversized/NaN rejection).
+- Added live read-only IOCTL probe smoke test and `--rawaccel` CLI subprocess tests in `tests/test_win.c`.
+
 ## [2.6.0] - 2026-12-20
 
 ### Security

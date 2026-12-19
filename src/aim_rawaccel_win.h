@@ -11,8 +11,10 @@ typedef struct kc_ra_status {
     bool driver_installed;
     bool writer_found;
     wchar_t writer_path[MAX_PATH];
+    kc_ra_live_info_t live;
 } kc_ra_status_t;
 
+void kc_ra_probe_driver_live(kc_ra_live_info_t *out);
 void kc_ra_probe_status(const char *saved_writer_utf8, kc_ra_status_t *out);
 size_t kc_ra_collect_keychron_devices(kc_ra_device_entry_t *out, size_t max_out);
 

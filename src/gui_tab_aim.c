@@ -841,7 +841,7 @@ bool kc_gui_aim_create_page(kc_gui_app_t *app) {
     kc_theme_attach_edit(ed_par, app);
 
     /* Right Card 3: Official RawAccel Driver Integration */
-    kc_mk5(p4, hi, fui, L"STATIC", L"", 0, 0, IDC_AIM_RA_STATUS);
+    kc_mk5(p4, hi, fui, L"BUTTON", L"RawAccel Driver Status", BS_OWNERDRAW, 0, IDC_AIM_RA_STATUS);
     kc_theme_attach_button(kc_mk5(p4, hi, fb, L"BUTTON", L"Apply to RawAccel", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AIM_RA_APPLY),
                            app, KC_BTN_PRIMARY);
     kc_theme_attach_button(kc_mk5(p4, hi, fui, L"BUTTON", L"Export settings.json...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AIM_RA_EXPORT),
@@ -851,6 +851,8 @@ bool kc_gui_aim_create_page(kc_gui_app_t *app) {
     kc_theme_attach_button(kc_mk5(p4, hi, fui, L"BUTTON", L"Locate writer.exe...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AIM_RA_BROWSE),
                            app, KC_BTN_SECONDARY);
     kc_theme_attach_button(kc_mk5(p4, hi, fui, L"BUTTON", L"Get RawAccel...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AIM_RA_GET),
+                           app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk5(p4, hi, fui, L"BUTTON", L"Verify Live", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AIM_RA_VERIFY),
                            app, KC_BTN_SECONDARY);
 
     return true;
@@ -870,9 +872,9 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
 
     /* Right column 3 stacked cards */
     int gap = kc_scale(app, 10);
-    int h1_min = kc_scale(app, 152);
-    int h2_min = kc_scale(app, 192);
-    int h3_min = kc_scale(app, 160);
+    int h1_min = kc_scale(app, 144);
+    int h2_min = kc_scale(app, 186);
+    int h3_min = kc_scale(app, 180);
     int extra = box_h - 2 * gap - (h1_min + h2_min + h3_min);
     if (extra < 0) extra = 0;
     int h1 = h1_min + extra / 3;
@@ -896,7 +898,7 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
     wcsncpy(app->page_cards[4][2].subtitle, L"Linear \x00B7 No-Accel", 63);
     app->page_cards[4][3].rc = (RECT){right_x, top3, right_x + right_w, top3 + h3};
     wcsncpy(app->page_cards[4][3].title, L"3. Official RawAccel Driver", 95);
-    wcsncpy(app->page_cards[4][3].subtitle, L"Anti-Cheat Safe", 63);
+    wcsncpy(app->page_cards[4][3].subtitle, L"Live Kernel Check", 63);
 
     /* Left Card contents */
     int lx = m + kc_scale(app, 16);
@@ -912,7 +914,7 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
     int rw = right_w - kc_scale(app, 32);
 
     /* Card 1 */
-    int row1 = top1 + kc_scale(app, 48);
+    int row1 = top1 + kc_scale(app, 46);
     int cw1 = kc_scale(app, 174);
     int cw2 = kc_scale(app, 172);
     int cw3 = rw - cw1 - cw2 - kc_scale(app, 16);
@@ -920,11 +922,11 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
     MoveWindow(kc_t5(app, IDC_AIM_START_CALIB), rx, row1, cw1, kc_scale(app, 30), TRUE);
     MoveWindow(kc_t5(app, IDC_AIM_START_AB), rx + cw1 + kc_scale(app, 8), row1, cw2, kc_scale(app, 30), TRUE);
     MoveWindow(kc_t5(app, IDC_AIM_CLEAR), rx + cw1 + cw2 + kc_scale(app, 16), row1, cw3, kc_scale(app, 30), TRUE);
-    MoveWindow(kc_t5(app, IDC_AIM_AB_LBL), rx, row1 + kc_scale(app, 38), rw,
-               (top1 + h1) - (row1 + kc_scale(app, 38)) - kc_scale(app, 12), TRUE);
+    MoveWindow(kc_t5(app, IDC_AIM_AB_LBL), rx, row1 + kc_scale(app, 36), rw,
+               (top1 + h1) - (row1 + kc_scale(app, 36)) - kc_scale(app, 10), TRUE);
 
     /* Card 2 */
-    int r2 = top2 + kc_scale(app, 48);
+    int r2 = top2 + kc_scale(app, 46);
     MoveWindow(kc_t5(app, 973), rx, r2 + kc_scale(app, 4), kc_scale(app, 68), kc_scale(app, 20), TRUE);
     int val_w = kc_scale(app, 46);
     int sl_w = rw - kc_scale(app, 78) - val_w;
@@ -932,20 +934,22 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
     MoveWindow(kc_t5(app, IDC_AIM_STRENGTH_SL), rx + kc_scale(app, 72), r2, sl_w, kc_scale(app, 28), TRUE);
     MoveWindow(kc_t5(app, IDC_AIM_STRENGTH_VAL), rx + rw - val_w, r2 + kc_scale(app, 4), val_w, kc_scale(app, 20), TRUE);
 
-    r2 += kc_scale(app, 32);
-    MoveWindow(kc_t5(app, IDC_AIM_ROT_ONLY), rx, r2, rw, kc_scale(app, 24), TRUE);
-    r2 += kc_scale(app, 25);
-    MoveWindow(kc_t5(app, IDC_AIM_M7_ONLY), rx, r2, rw, kc_scale(app, 24), TRUE);
-    r2 += kc_scale(app, 28);
-    MoveWindow(kc_t5(app, IDC_AIM_PARAMS_ED), rx, r2, rw, (top2 + h2) - r2 - kc_scale(app, 12), TRUE);
+    r2 += kc_scale(app, 30);
+    MoveWindow(kc_t5(app, IDC_AIM_ROT_ONLY), rx, r2, rw, kc_scale(app, 22), TRUE);
+    r2 += kc_scale(app, 24);
+    MoveWindow(kc_t5(app, IDC_AIM_M7_ONLY), rx, r2, rw, kc_scale(app, 22), TRUE);
+    r2 += kc_scale(app, 26);
+    MoveWindow(kc_t5(app, IDC_AIM_PARAMS_ED), rx, r2, rw, (top2 + h2) - r2 - kc_scale(app, 10), TRUE);
 
     /* Card 3 */
-    int r3 = top3 + kc_scale(app, 46);
-    MoveWindow(kc_t5(app, IDC_AIM_RA_STATUS), rx, r3, rw, kc_scale(app, 34), TRUE);
-    r3 += kc_scale(app, 38);
-    int b1w = kc_scale(app, 162);
-    int b2w = kc_scale(app, 176);
-    int b3w = kc_scale(app, 102);
+    int r3 = top3 + kc_scale(app, 44);
+    int banner_h = kc_scale(app, 52);
+    MoveWindow(kc_t5(app, IDC_AIM_RA_STATUS), rx, r3, rw, banner_h, TRUE);
+    r3 += banner_h + kc_scale(app, 8);
+    int b1w = kc_scale(app, 168);
+    int b2w = kc_scale(app, 182);
+    int b3w = rw - b1w - b2w - kc_scale(app, 16);
+    if (b3w < kc_scale(app, 102)) b3w = kc_scale(app, 102);
     MoveWindow(kc_t5(app, IDC_AIM_RA_APPLY), rx, r3, b1w, kc_scale(app, 30), TRUE);
     MoveWindow(kc_t5(app, IDC_AIM_RA_EXPORT), rx + b1w + kc_scale(app, 8), r3, b2w, kc_scale(app, 30), TRUE);
     MoveWindow(kc_t5(app, IDC_AIM_RA_RESET), rx + b1w + b2w + kc_scale(app, 16), r3, b3w, kc_scale(app, 30), TRUE);
@@ -953,6 +957,210 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
     r3 += kc_scale(app, 36);
     MoveWindow(kc_t5(app, IDC_AIM_RA_BROWSE), rx, r3, b1w, kc_scale(app, 28), TRUE);
     MoveWindow(kc_t5(app, IDC_AIM_RA_GET), rx + b1w + kc_scale(app, 8), r3, b2w, kc_scale(app, 28), TRUE);
+    MoveWindow(kc_t5(app, IDC_AIM_RA_VERIFY), rx + b1w + b2w + kc_scale(app, 16), r3, b3w, kc_scale(app, 28), TRUE);
+}
+
+static const wchar_t *kc_t5_accel_label_w(kc_ra_accel_mode_t mode) {
+    switch (mode) {
+        case KC_RA_ACCEL_CLASSIC:     return L"Classic";
+        case KC_RA_ACCEL_JUMP:        return L"Jump";
+        case KC_RA_ACCEL_NATURAL:     return L"Natural";
+        case KC_RA_ACCEL_SYNCHRONOUS: return L"Sync";
+        case KC_RA_ACCEL_POWER:       return L"Power";
+        case KC_RA_ACCEL_LOOKUP:      return L"LUT";
+        case KC_RA_ACCEL_NOACCEL:     return L"NoAccel";
+        default:                      return L"Custom";
+    }
+}
+
+static void kc_t5_format_ra_banner(const kc_gui_app_t *app,
+                                   wchar_t title[96],
+                                   wchar_t meta[96],
+                                   wchar_t detail[224],
+                                   COLORREF *out_tone) {
+    const kc_ra_live_info_t *lv = &app->ra_status.live;
+    const kc_gui_theme_t *th = &app->theme;
+    kc_ra_profile_fields_t target;
+    kc_t5_active_cfg(app, &target);
+
+    if (!lv->driver_installed) {
+        wcsncpy(meta, L"Driver missing", 95);
+    } else if (lv->has_version) {
+        _snwprintf(meta, 96, L"v%d.%d.%d  \x00B7  writer.exe %ls",
+                   (int)lv->ver_major, (int)lv->ver_minor, (int)lv->ver_patch,
+                   app->ra_status.writer_found ? L"OK" : L"missing");
+    } else {
+        _snwprintf(meta, 96, L"Driver found  \x00B7  writer.exe %ls",
+                   app->ra_status.writer_found ? L"OK" : L"missing");
+    }
+    meta[95] = L'\0';
+
+    if (!lv->driver_installed) {
+        wcsncpy(title, L"DRIVER NOT INSTALLED", 95);
+        wcsncpy(detail, L"Install official signed RawAccel to apply globally (Aim Lab & Blind A/B work offline).", 223);
+        *out_tone = th->text_muted;
+    } else if (lv->state == KC_RA_DRV_UNSUPPORTED_VER) {
+        wcsncpy(title, L"INSTALLED \x00B7 LIVE CHECK UNSUPPORTED", 95);
+        if (lv->has_version) {
+            _snwprintf(detail, 224,
+                       L"Detected RawAccel v%d.%d.%d; live kernel readback requires v1.7.x.%ls",
+                       (int)lv->ver_major, (int)lv->ver_minor, (int)lv->ver_patch,
+                       app->ra_status.writer_found ? L"" : L" Locate writer.exe to apply.");
+        } else {
+            _snwprintf(detail, 224,
+                       L"Driver handle opened, but version query failed (live readback requires v1.7.x).%ls",
+                       app->ra_status.writer_found ? L"" : L" Locate writer.exe.");
+        }
+        *out_tone = th->warning;
+    } else if (lv->state == KC_RA_DRV_EMPTY) {
+        wcsncpy(title, L"NOT APPLIED \x00B7 DRIVER EMPTY (1:1 RAW)", 95);
+        wcsncpy(detail, L"Kernel driver has no active profile loaded (resets on reboot). Click Apply to load.", 223);
+        *out_tone = th->text_muted;
+    } else if (lv->state == KC_RA_DRV_BYPASSED_M7) {
+        wcsncpy(title, L"BYPASSED FOR M7 \x00B7 1:1 RAW", 95);
+        wcsncpy(detail, L"RawAccel has a profile loaded, but Keychron M7 is disabled in device settings.", 223);
+        *out_tone = th->warning;
+    } else if (lv->state == KC_RA_DRV_IDENTITY_1TO1) {
+        wcsncpy(title, L"1:1 RAW \x00B7 IDENTITY PROFILE", 95);
+        wcsncpy(detail, L"Driver active with 1:1 identity settings (NoAccel, Rot +0.00\u00B0, DPI 1000, Ratios 1.000).", 223);
+        *out_tone = th->text_muted;
+    } else {
+        bool matches = app->aim.analysis.valid &&
+                       kc_ra_live_matches_aim(lv, &target, app->aim.m7_only);
+        if (matches) {
+            wcsncpy(title, L"APPLIED \x00B7 MATCHES AIM LAB", 95);
+            *out_tone = th->success;
+        } else if (app->aim.analysis.valid) {
+            wcsncpy(title, L"ACTIVE \x00B7 DIFFERS FROM AIM LAB", 95);
+            *out_tone = th->warning;
+        } else {
+            wcsncpy(title, L"ACTIVE \x00B7 CUSTOM RAWACCEL PROFILE", 95);
+            *out_tone = th->info;
+        }
+        const wchar_t *scope_w = lv->m7_only_scope ? L"M7 only"
+                               : (lv->default_disabled ? L"Custom devices" : L"Global");
+        const wchar_t *mode_base = kc_t5_accel_label_w(lv->accel_x_mode);
+        wchar_t mode_w[32];
+        if (!lv->whole_accel) {
+            _snwprintf(mode_w, 32, L"%ls By-Comp", mode_base);
+        } else {
+            wcsncpy(mode_w, mode_base, 31);
+        }
+        mode_w[31] = L'\0';
+        if (lv->input_dpi > 0) {
+            _snwprintf(detail, 224,
+                       L"Live: %ls \x00B7 %ls \x00B7 Rot %+.2f\u00B0 \x00B7 Sens %.3fx \x00B7 Y/X %.3f \x00B7 L/R %.3f \x00B7 U/D %.3f",
+                       scope_w, mode_w, lv->cfg.rotation_deg, lv->effective_sens_mult,
+                       lv->cfg.yx_ratio, lv->cfg.lr_ratio, lv->cfg.ud_ratio);
+        } else {
+            _snwprintf(detail, 224,
+                       L"Live: %ls \x00B7 %ls \x00B7 Rot %+.2f\u00B0 \x00B7 DPI %.0f \x00B7 Y/X %.3f \x00B7 L/R %.3f \x00B7 U/D %.3f",
+                       scope_w, mode_w, lv->cfg.rotation_deg, lv->cfg.output_dpi,
+                       lv->cfg.yx_ratio, lv->cfg.lr_ratio, lv->cfg.ud_ratio);
+        }
+    }
+    title[95] = L'\0';
+    detail[223] = L'\0';
+}
+
+static void kc_t5_draw_ra_banner(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
+    const kc_gui_theme_t *th = &app->theme;
+    const RECT *rc = &dis->rcItem;
+    int w = rc->right - rc->left;
+    int h = rc->bottom - rc->top;
+    if (w <= 8 || h <= 8) return;
+
+    HDC mem = CreateCompatibleDC(dis->hDC);
+    HBITMAP bmp = CreateCompatibleBitmap(dis->hDC, w, h);
+    if (!mem || !bmp) {
+        if (bmp) DeleteObject(bmp);
+        if (mem) DeleteDC(mem);
+        return;
+    }
+    HGDIOBJ obmp = SelectObject(mem, bmp);
+
+    RECT full = {0, 0, w, h};
+    FillRect(mem, &full, th->br_card);
+
+    wchar_t title[96], meta[96], detail[224];
+    COLORREF tone = th->text_muted;
+    kc_t5_format_ra_banner(app, title, meta, detail, &tone);
+
+    bool muted = (tone == th->text_muted);
+    COLORREF fill_c = muted ? th->bg_readonly : kc_theme_blend(tone, th->bg_readonly, th->dark ? 10 : 7);
+    COLORREF bord_c = muted ? th->border_ctrl : kc_theme_blend(tone, th->border_ctrl, 45);
+    COLORREF dot_c = muted ? th->text_muted : tone;
+    COLORREF title_c = muted ? th->text_primary : tone;
+
+    int pad_x = kc_scale(app, 12);
+    int dot_d = kc_scale(app, 8);
+    int line1_y = kc_scale(app, 6);
+    int line1_h = kc_scale(app, 20);
+    int dot_y = line1_y + (line1_h - dot_d) / 2;
+
+    kc_aa2x_t aa;
+    if (kc_theme_aa2x_begin(&aa, dis->hDC, w, h, th->bg_card)) {
+        int s = 2;
+        int rad = kc_scale(app, 6) * s;
+        HBRUSH br = CreateSolidBrush(fill_c);
+        HPEN pen = CreatePen(PS_SOLID, s, bord_c);
+        HGDIOBJ ob = SelectObject(aa.dc, br);
+        HGDIOBJ op = SelectObject(aa.dc, pen);
+        RoundRect(aa.dc, 1, 1, w * s - 1, h * s - 1, rad, rad);
+        SelectObject(aa.dc, ob);
+        SelectObject(aa.dc, op);
+        DeleteObject(br);
+        DeleteObject(pen);
+
+        HBRUSH dbr = CreateSolidBrush(dot_c);
+        HPEN dpen = CreatePen(PS_SOLID, 1, dot_c);
+        ob = SelectObject(aa.dc, dbr);
+        op = SelectObject(aa.dc, dpen);
+        Ellipse(aa.dc, pad_x * s, dot_y * s, (pad_x + dot_d) * s, (dot_y + dot_d) * s);
+        SelectObject(aa.dc, ob);
+        SelectObject(aa.dc, op);
+        DeleteObject(dbr);
+        DeleteObject(dpen);
+
+        kc_theme_aa2x_end(&aa, mem, 0, 0);
+    } else {
+        HBRUSH br = CreateSolidBrush(fill_c);
+        HPEN pen = CreatePen(PS_SOLID, 1, bord_c);
+        HGDIOBJ ob = SelectObject(mem, br);
+        HGDIOBJ op = SelectObject(mem, pen);
+        RoundRect(mem, 0, 0, w, h, kc_scale(app, 6), kc_scale(app, 6));
+        SelectObject(mem, ob);
+        SelectObject(mem, op);
+        DeleteObject(br);
+        DeleteObject(pen);
+    }
+
+    SetBkMode(mem, TRANSPARENT);
+    HFONT of = (HFONT)SelectObject(mem, app->font_small);
+    SIZE msz = {0, 0};
+    GetTextExtentPoint32W(mem, meta, (int)wcslen(meta), &msz);
+    int meta_left = w - pad_x - msz.cx - kc_scale(app, 4);
+    if (meta_left < w / 2) meta_left = w / 2;
+    RECT meta_rc = {meta_left, line1_y, w - pad_x, line1_y + line1_h};
+    SetTextColor(mem, th->text_secondary);
+    DrawTextW(mem, meta, -1, &meta_rc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    SelectObject(mem, app->font_bold);
+    SetTextColor(mem, title_c);
+    RECT title_rc = {pad_x + dot_d + kc_scale(app, 8), line1_y, meta_rc.left - kc_scale(app, 8), line1_y + line1_h};
+    if (title_rc.right < title_rc.left) title_rc.right = title_rc.left;
+    DrawTextW(mem, title, -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    SelectObject(mem, app->font_small);
+    SetTextColor(mem, th->text_secondary);
+    RECT det_rc = {pad_x, kc_scale(app, 26), w - pad_x, h - kc_scale(app, 5)};
+    DrawTextW(mem, detail, -1, &det_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    SelectObject(mem, of);
+    BitBlt(dis->hDC, rc->left, rc->top, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, obmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
 }
 
 void kc_gui_aim_sync(kc_gui_app_t *app) {
@@ -1029,23 +1237,14 @@ void kc_gui_aim_sync(kc_gui_app_t *app) {
     par_w[255] = L'\0';
     SetWindowTextW(kc_t5(app, IDC_AIM_PARAMS_ED), par_w);
 
-    /* RawAccel Driver Status */
-    wchar_t st_w[256];
-    if (app->ra_status.driver_installed && app->ra_status.writer_found) {
-        _snwprintf(st_w, 256,
-                   L"RawAccel Driver: INSTALLED (active)   |   writer.exe: FOUND\n"
-                   L"%ls", app->ra_status.writer_path);
-    } else if (app->ra_status.driver_installed) {
-        _snwprintf(st_w, 256,
-                   L"RawAccel Driver: INSTALLED   |   writer.exe not located yet\n"
-                   L"Click 'Locate writer.exe...' to enable 1-click Apply & Reset 1:1.");
-    } else {
-        _snwprintf(st_w, 256,
-                   L"RawAccel Driver: NOT INSTALLED (Trainer & Blind A/B work without it)\n"
-                   L"Install official signed RawAccel to apply these settings globally to Windows.");
-    }
-    st_w[255] = L'\0';
-    SetWindowTextW(kc_t5(app, IDC_AIM_RA_STATUS), st_w);
+    /* RawAccel Driver Live Verification Banner */
+    wchar_t ra_title[96], ra_meta[96], ra_detail[224], ra_acc[320];
+    COLORREF ra_tone = app->theme.text_muted;
+    kc_t5_format_ra_banner(app, ra_title, ra_meta, ra_detail, &ra_tone);
+    _snwprintf(ra_acc, 320, L"%ls (%ls) — %ls", ra_title, ra_meta, ra_detail);
+    ra_acc[319] = L'\0';
+    SetWindowTextW(kc_t5(app, IDC_AIM_RA_STATUS), ra_acc);
+    InvalidateRect(kc_t5(app, IDC_AIM_RA_STATUS), NULL, FALSE);
 
     bool is_busy = false;
     EnterCriticalSection(&app->q_lock);
@@ -1060,7 +1259,14 @@ void kc_gui_aim_sync(kc_gui_app_t *app) {
 }
 
 bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
-    if (!app || !dis || dis->CtlType != ODT_BUTTON || dis->CtlID != IDC_AIM_POLAR_CHART) {
+    if (!app || !dis || dis->CtlType != ODT_BUTTON) {
+        return false;
+    }
+    if (dis->CtlID == IDC_AIM_RA_STATUS) {
+        kc_t5_draw_ra_banner(app, dis);
+        return true;
+    }
+    if (dis->CtlID != IDC_AIM_POLAR_CHART) {
         return false;
     }
 
@@ -1277,6 +1483,7 @@ bool kc_gui_aim_handle_scroll(kc_gui_app_t *app, HWND bar, WORD sb_code) {
                        cfg.yx_ratio, cfg.lr_ratio, cfg.ud_ratio);
             par_w[255] = L'\0';
             SetWindowTextW(kc_t5(app, IDC_AIM_PARAMS_ED), par_w);
+            InvalidateRect(kc_t5(app, IDC_AIM_RA_STATUS), NULL, FALSE);
         } else {
             kc_gui_aim_sync(app);
             if (sb_code == TB_ENDTRACK) {
@@ -1465,6 +1672,18 @@ bool kc_gui_aim_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl)
                       L"https://github.com/RawAccelOfficial/rawaccel/releases/latest",
                       NULL, NULL, SW_SHOWNORMAL);
         kc_gui_set_status(app, L"Opened official RawAccel releases page.");
+        return true;
+    }
+
+    if (id == IDC_AIM_RA_VERIFY && code == BN_CLICKED) {
+        kc_ra_probe_status(app->aim.writer_path, &app->ra_status);
+        kc_gui_aim_sync(app);
+        wchar_t vt[96], vm[96], vd[224], vmsg[256];
+        COLORREF vtone = app->theme.text_muted;
+        kc_t5_format_ra_banner(app, vt, vm, vd, &vtone);
+        _snwprintf(vmsg, 256, L"RawAccel live check: %ls \x2014 %ls", vt, vd);
+        vmsg[255] = L'\0';
+        kc_gui_set_status(app, vmsg);
         return true;
     }
 

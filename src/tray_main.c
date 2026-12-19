@@ -1,3 +1,4 @@
+#include "aim_rawaccel_win.h"
 #include "hid_win.h"
 #include "icon_render.h"
 #include "m7_hid_win.h"
@@ -52,6 +53,7 @@
 #define IDM_CHECK_UPDATES     1008U
 #define IDM_CONFIGURE_MOUSE   1009U
 #define IDM_STATUS_TELEM      1010U
+#define IDM_RAWACCEL_STATUS   1011U
 
 #define KC_WIDE2(x)           L##x
 #define KC_WIDE(x)            KC_WIDE2(x)
@@ -1755,15 +1757,22 @@ static void kc_ipc_handle_line(kc_tray_app_t *app, const char *req_line, char *r
                     rate_led_s = pled.name ? pled.name : "";
                 }
             }
+            kc_ra_live_info_t ra_live;
+            kc_ra_probe_driver_live(&ra_live);
+            const char *ra_state_s = ra_live.driver_installed
+                ? kc_ra_driver_state_name(ra_live.state)
+                : "none";
             snprintf(resp, resp_cap,
                      "{\"ok\":true,\"online\":%s,\"battery\":%u,\"charging\":%s,\"link\":\"%s\","
                      "\"protocol\":\"%s\",\"profile\":%u,\"dpi\":%u,\"dpi_led\":\"%s\","
-                     "\"rate\":%u,\"rate_led\":\"%s\",\"fps20k\":%s,\"assist\":%s,\"osd\":%s}\n",
+                     "\"rate\":%u,\"rate_led\":\"%s\",\"fps20k\":%s,\"assist\":%s,\"osd\":%s,"
+                     "\"rawaccel\":\"%s\"}\n",
                      online ? "true" : "false", (unsigned)pct, chg ? "true" : "false",
                      kc_hid_link_label_a(link), kc_proto_name(proto),
                      telem_v ? (unsigned)prof + 1U : 0U, (unsigned)dpi, dpi_led_s,
                      (unsigned)hz, rate_led_s, fps20k ? "true" : "false",
-                     assist_en ? "true" : "false", osd_en ? "true" : "false");
+                     assist_en ? "true" : "false", osd_en ? "true" : "false",
+                     ra_state_s);
             break;
         }
         case KC_IPC_REFRESH:
@@ -2182,13 +2191,42 @@ static void kc_copy_diagnostics(kc_tray_app_t *app) {
                  (unsigned)telem.polling_hz);
     }
 
-    char json[2048];
+    kc_ra_live_info_t ra_live;
+    kc_ra_probe_driver_live(&ra_live);
+    char ra_buf[320];
+    if (!ra_live.driver_installed) {
+        snprintf(ra_buf, sizeof(ra_buf),
+                 ",\"rawaccel\":{\"installed\":false,\"state\":\"not_installed\"}");
+    } else {
+        char ra_ver[32] = "";
+        if (ra_live.has_version) {
+            snprintf(ra_ver, sizeof(ra_ver), "%d.%d.%d",
+                     (int)ra_live.ver_major, (int)ra_live.ver_minor, (int)ra_live.ver_patch);
+        }
+        const char *ra_scope = (!ra_live.live_read_ok || ra_live.profile_count == 0U) ? "none"
+                             : (ra_live.state == KC_RA_DRV_BYPASSED_M7) ? "bypassed"
+                             : (ra_live.m7_only_scope ? "m7_only"
+                                : (ra_live.default_disabled ? "custom_devices" : "global"));
+        snprintf(ra_buf, sizeof(ra_buf),
+                 ",\"rawaccel\":{\"installed\":true,\"version\":\"%s\",\"state\":\"%s\","
+                 "\"active_for_m7\":%s,\"rotation_deg\":%.2f,\"output_dpi\":%.1f,"
+                 "\"accel\":\"%s\",\"scope\":\"%s\"}",
+                 ra_ver,
+                 kc_ra_driver_state_name(ra_live.state),
+                 (ra_live.state == KC_RA_DRV_ACTIVE) ? "true" : "false",
+                 ra_live.cfg.rotation_deg,
+                 ra_live.cfg.output_dpi,
+                 kc_ra_accel_mode_name(ra_live.accel_x_mode),
+                 ra_scope);
+    }
+
+    char json[2560];
     int jn = snprintf(json, sizeof(json),
                       "{\"version\":\"%s\",\"vid\":\"0x%04x\",\"pid\":\"0x%04x\",\"interface\":%d,"
                       "\"link\":\"%s\",\"product\":\"%s\"%s,\"has_reading\":%s,\"battery\":%u,"
                       "\"charging\":%s,\"status\":\"%s\",\"failures\":%u,\"raw_wake_armed\":%s%s%s,"
                       "\"protector_mode\":\"%s\",\"calibrating\":%s,\"cycles\":%u.%u,"
-                      "\"days_since_cal\":%u,\"cal_due\":%s,\"assist_enabled\":%s,\"assist_rules\":%u%s}",
+                      "\"days_since_cal\":%u,\"cal_due\":%s,\"assist_enabled\":%s,\"assist_rules\":%u%s%s}",
                       KC_APP_VERSION, (unsigned)vid, (unsigned)pid, iface,
                       link_str, prod_esc, paired_buf,
                       has_reading ? "true" : "false", (unsigned)pct,
@@ -2197,7 +2235,7 @@ static void kc_copy_diagnostics(kc_tray_app_t *app) {
                       prot_mode_s, prot.calibrating ? "true" : "false",
                       (unsigned)(cal_cyc_x10 / 10U), (unsigned)(cal_cyc_x10 % 10U),
                       (unsigned)cal_days, cal_due ? "true" : "false",
-                      assist_en ? "true" : "false", (unsigned)assist_rules, host_buf);
+                      assist_en ? "true" : "false", (unsigned)assist_rules, host_buf, ra_buf);
     if (jn <= 0 || (size_t)jn >= sizeof(json)) {
         return;
     }
@@ -2502,6 +2540,41 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
     if (has_est) {
         AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_STATUS_EST, est_line);
     }
+    kc_ra_live_info_t ra_live;
+    kc_ra_probe_driver_live(&ra_live);
+    if (ra_live.driver_installed) {
+        wchar_t ra_raw[128];
+        switch (ra_live.state) {
+            case KC_RA_DRV_ACTIVE: {
+                const wchar_t *sc_w = ra_live.m7_only_scope ? L"M7 only"
+                                    : (ra_live.default_disabled ? L"Custom" : L"Global");
+                if (ra_live.accel_x_mode != KC_RA_ACCEL_NOACCEL) {
+                    _snwprintf(ra_raw, 128, L"RawAccel: Active (%hs \x00B7 %ls)",
+                               kc_ra_accel_mode_name(ra_live.accel_x_mode), sc_w);
+                } else {
+                    _snwprintf(ra_raw, 128, L"RawAccel: Active (%+.2f\u00B0 \x00B7 %ls)",
+                               ra_live.cfg.rotation_deg, sc_w);
+                }
+                break;
+            }
+            case KC_RA_DRV_EMPTY:
+                wcsncpy(ra_raw, L"RawAccel: Not applied (driver empty)", 127);
+                break;
+            case KC_RA_DRV_IDENTITY_1TO1:
+                wcsncpy(ra_raw, L"RawAccel: 1:1 raw (identity)", 127);
+                break;
+            case KC_RA_DRV_BYPASSED_M7:
+                wcsncpy(ra_raw, L"RawAccel: Bypassed for M7 (1:1 raw)", 127);
+                break;
+            default:
+                wcsncpy(ra_raw, L"RawAccel: Installed (live check unsupported)", 127);
+                break;
+        }
+        ra_raw[127] = L'\0';
+        wchar_t ra_esc[160];
+        kc_escape_menu_amp(ra_raw, ra_esc, 160U);
+        AppendMenuW(menu, MF_STRING, IDM_RAWACCEL_STATUS, ra_esc);
+    }
     AppendMenuW(menu, MF_STRING, IDM_REFRESH, L"Refresh now");
     AppendMenuW(menu, MF_STRING, IDM_CONFIGURE_MOUSE, L"Configure Mouse...");
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)prof_sub, prof_menu_title);
@@ -2670,6 +2743,9 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
             break;
         case IDM_CONFIGURE_MOUSE:
             kc_launch_mouse_gui(app, NULL);
+            break;
+        case IDM_RAWACCEL_STATUS:
+            kc_launch_mouse_gui(app, L"--tab aim");
             break;
         case IDM_COPY_DIAG:
             kc_copy_diagnostics(app);

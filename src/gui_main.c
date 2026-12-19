@@ -1188,7 +1188,29 @@ static DWORD WINAPI kc_gui_worker_proc(LPVOID param) {
                     wcsncpy(res->message, err[0] ? err : L"RawAccel writer.exe apply failed.", 191);
                 } else {
                     res->status = KC_HID_OK;
-                    wcsncpy(res->message, L"Applied calibrated directional curve to RawAccel driver.", 191);
+                    kc_ra_live_info_t live;
+                    kc_ra_probe_driver_live(&live);
+                    if (live.live_read_ok) {
+                        bool matched = kc_ra_is_identity_cfg(&job.ra_cfg)
+                            ? (live.state == KC_RA_DRV_IDENTITY_1TO1)
+                            : kc_ra_live_matches_aim(&live, &job.ra_cfg, job.ra_m7_only);
+                        if (matched) {
+                            _snwprintf(res->message, 192,
+                                       L"Verified live in RawAccel v%d.%d.%d driver (Rot %+.2f\u00B0, %ls).",
+                                       (int)live.ver_major, (int)live.ver_minor, (int)live.ver_patch,
+                                       live.cfg.rotation_deg,
+                                       job.ra_m7_only ? L"M7 only" : L"Global");
+                        } else {
+                            wcsncpy(res->message,
+                                    L"Warning: writer.exe succeeded, but RawAccel kernel readback did not match expected curve.",
+                                    191);
+                        }
+                    } else {
+                        wcsncpy(res->message,
+                                L"Applied calibrated curve via RawAccel writer.exe (live readback unsupported for this driver version).",
+                                191);
+                    }
+                    res->message[191] = L'\0';
                 }
                 break;
             }
@@ -1203,7 +1225,23 @@ static DWORD WINAPI kc_gui_worker_proc(LPVOID param) {
                     wcsncpy(res->message, err[0] ? err : L"RawAccel writer.exe reset failed.", 191);
                 } else {
                     res->status = KC_HID_OK;
-                    wcsncpy(res->message, L"Reset RawAccel driver back to 1:1 raw linear.", 191);
+                    kc_ra_live_info_t live;
+                    kc_ra_probe_driver_live(&live);
+                    if (live.live_read_ok &&
+                        (live.state == KC_RA_DRV_IDENTITY_1TO1 ||
+                         live.state == KC_RA_DRV_EMPTY ||
+                         live.state == KC_RA_DRV_BYPASSED_M7)) {
+                        _snwprintf(res->message, 192,
+                                   L"Verified live: RawAccel v%d.%d.%d reset to 1:1 raw linear.",
+                                   (int)live.ver_major, (int)live.ver_minor, (int)live.ver_patch);
+                    } else if (live.live_read_ok) {
+                        wcsncpy(res->message,
+                                L"Warning: writer.exe exited 0, but RawAccel driver still reports non-1:1 settings.",
+                                191);
+                    } else {
+                        wcsncpy(res->message, L"Reset RawAccel driver back to 1:1 raw linear.", 191);
+                    }
+                    res->message[191] = L'\0';
                 }
                 break;
             }
@@ -1353,7 +1391,7 @@ static LRESULT CALLBACK kc_tab_page_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
                     return (LRESULT)th->br_readonly;
                 }
                 int cid = ctrl ? GetDlgCtrlID(ctrl) : 0;
-                bool muted = (cid == IDC_AIM_STATS_LBL || cid == IDC_AIM_RA_STATUS ||
+                bool muted = (cid == IDC_AIM_STATS_LBL ||
                               cid == IDC_PERF_FACTORY_DESC || cid == IDC_AST_TRAY_LBL);
                 SetBkMode(dc, OPAQUE);
                 SetBkColor(dc, th->bg_card);

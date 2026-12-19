@@ -595,6 +595,21 @@ int main(void) {
         SetEnvironmentVariableW(L"APPDATA", (orig_len > 0U && orig_len < MAX_PATH) ? orig_appdata : NULL);
     }
 
+    /* Read-only RawAccel kernel driver live probe smoke test. */
+    {
+        kc_ra_live_info_t live;
+        kc_ra_probe_driver_live(&live);
+        kc_ra_status_t st;
+        kc_ra_probe_status(NULL, &st);
+        KC_CHECK(st.driver_installed == st.live.driver_installed);
+        KC_CHECK(st.live.state == live.state);
+        if (st.live.driver_installed) {
+            KC_CHECK(st.live.has_version || st.live.state == KC_RA_DRV_UNSUPPORTED_VER);
+        } else {
+            KC_CHECK(st.live.state == KC_RA_DRV_NOT_INSTALLED);
+        }
+    }
+
 #ifdef KC_TEST_CLI_EXE
     /* Verify keychron-battery CLI flags and error handling via subprocess invocation. */
     {
@@ -606,10 +621,13 @@ int main(void) {
             const wchar_t *args;
             DWORD expect_zero;
             const char *expect_substr;
-        } k_cli_cases[11] = {
+        } k_cli_cases[14] = {
             {L"--version", 1U, KC_APP_VERSION},
             {L"--help", 1U, "--pipe-cmd"},
             {L"--help", 1U, "--set-dpi"},
+            {L"--help", 1U, "--rawaccel"},
+            {L"--rawaccel --json", 1U, "\"driver_installed\":"},
+            {L"--rawaccel --list", 0U, NULL},
             {L"--watch -5", 0U, NULL},
             {L"--vid 0", 0U, NULL},
             {L"--raw --json", 0U, NULL},
@@ -620,7 +638,7 @@ int main(void) {
             {L"--pipe-cmd bad_cmd_xyz", 0U, NULL}
         };
 
-        for (size_t ci = 0U; ci < 11U; ++ci) {
+        for (size_t ci = 0U; ci < 14U; ++ci) {
             SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
             HANDLE h_rd = NULL, h_wr = NULL;
             KC_CHECK(CreatePipe(&h_rd, &h_wr, &sa, 0U) != FALSE);

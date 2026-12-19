@@ -167,6 +167,7 @@
 #define IDC_AIM_RA_RESET    614
 #define IDC_AIM_RA_BROWSE   615
 #define IDC_AIM_RA_GET      616
+#define IDC_AIM_RA_VERIFY   617
 
 /* Tab 6: Auto-Switch (Keychron Assist) */
 #define IDC_AST_ENABLE      700
