@@ -402,6 +402,15 @@ int main(void) {
         KC_CHECK(osd.pill_w <= MulDiv(112, (int)osd.dpi, 96));
         KC_CHECK(osd.pill_h == MulDiv(64, (int)osd.dpi, 96));
 
+        /* Verify smoked/frosted glass body transparency with interior shadow knocked out. */
+        {
+            int gx = osd.pad_x + MulDiv(8, (int)osd.dpi, 96);
+            int gy = osd.pad_top + MulDiv(8, (int)osd.dpi, 96);
+            uint32_t glass_px = osd.surf_px[(size_t)gy * (size_t)osd.surf_w + (size_t)gx];
+            uint32_t ga = (glass_px >> 24) & 0xFFU;
+            KC_CHECK(ga >= 160U && ga <= 225U);
+        }
+
         int w_1600 = osd.pill_w;
         if (osd.dark_mode) {
             int dot_d = MulDiv(6, (int)osd.dpi, 96);

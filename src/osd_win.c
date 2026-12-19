@@ -533,11 +533,10 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     float sh_sigma = (float)kc_osd_scale(osd, 6);
     if (sh_sigma < 1.0f) sh_sigma = 1.0f;
     float inv_2s2 = 1.0f / (2.0f * sh_sigma * sh_sigma);
-    float sh_peak = osd->dark_mode ? 0.48f : 0.22f;
+    float sh_peak = osd->dark_mode ? 0.50f : 0.24f;
 
-    COLORREF bg_c = osd->dark_mode ? RGB(24, 24, 28) : RGB(252, 252, 254);
-    uint8_t bg_a = osd->dark_mode ? 242U : 245U;
-    COLORREF bd_c = osd->dark_mode ? RGB(66, 66, 76) : RGB(206, 206, 216);
+    COLORREF bg_c = osd->dark_mode ? RGB(16, 17, 22) : RGB(250, 251, 254);
+    uint8_t bg_a = osd->dark_mode ? 186U : 202U;
     COLORREF glow_c = (osd->led_count > 0U) ? osd->led_colors[0]
                     : ((osd->accent != 0U) ? osd->accent : RGB(255, 107, 58));
 
@@ -587,7 +586,7 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
             dx_cur += sw_slot + slot_gap;
         }
         glow_r = (float)kc_osd_scale(osd, 30);
-        glow_peak = (osd->dark_mode ? 0.19f : 0.10f) / (float)(glow_cnt > 0 ? glow_cnt : 1);
+        glow_peak = (osd->dark_mode ? 0.24f : 0.12f) / (float)(glow_cnt > 0 ? glow_cnt : 1);
     } else {
         glow_x[0] = bar_cx;
         glow_y[0] = pill_cy;
@@ -596,96 +595,125 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
         glow_bc[0] = (float)GetBValue(glow_c);
         glow_cnt = 1;
         glow_r = (float)kc_osd_scale(osd, 38);
-        glow_peak = osd->dark_mode ? 0.14f : 0.09f;
+        glow_peak = osd->dark_mode ? 0.18f : 0.10f;
     }
     float glow_r2 = glow_r * glow_r;
 
     float bg_r = (float)GetRValue(bg_c);
     float bg_g = (float)GetGValue(bg_c);
     float bg_b = (float)GetBValue(bg_c);
-    float bd_r = (float)GetRValue(bd_c);
-    float bd_g = (float)GetGValue(bd_c);
-    float bd_b = (float)GetBValue(bd_c);
+    float inv_ph = (ph > 0) ? (1.0f / (float)ph) : 0.0f;
 
-    /* Pass 1: Soft Gaussian shadow + rounded pill + ambient LED glow + hairline border & top sheen */
+    /* Pass 1: Diffused shadow (knocked out under pill) + smoked/frosted glass + ambient LED glow + specular rim */
     for (int y = 0; y < h; ++y) {
         float fy = (float)y + 0.5f;
+        float vy = kc_osd_clampf((fy - (float)py0) * inv_ph, 0.0f, 1.0f);
         uint32_t *row = osd->surf_px + (size_t)y * (size_t)w;
         for (int x = 0; x < w; ++x) {
             float fx = (float)x + 0.5f;
-            float ds = kc_osd_sdf_round_rect(fx, fy, pill_cx, pill_cy + sh_dy, pill_hw, pill_hh, pill_r);
-            if (ds >= 0.0f) {
-                float s = expf(-(ds * ds) * inv_2s2);
-                int sh_a = (int)(s * sh_peak * 255.0f + 0.5f);
+            float d = kc_osd_sdf_round_rect(fx, fy, pill_cx, pill_cy, pill_hw, pill_hh, pill_r);
+            float cov = kc_osd_clampf(0.5f - d, 0.0f, 1.0f);
+
+            if (cov < 1.0f) {
+                float ds = kc_osd_sdf_round_rect(fx, fy, pill_cx, pill_cy + sh_dy, pill_hw, pill_hh, pill_r);
+                float s = (ds >= 0.0f) ? expf(-(ds * ds) * inv_2s2) : 1.0f;
+                int sh_a = (int)(s * sh_peak * (1.0f - cov) * 255.0f + 0.5f);
                 if (sh_a > 0) {
                     if (sh_a > 255) sh_a = 255;
                     row[x] = ((uint32_t)sh_a << 24);
                 }
-            } else {
-                int sh_a = (int)(sh_peak * 255.0f + 0.5f);
-                row[x] = ((uint32_t)sh_a << 24);
             }
 
-            float d = kc_osd_sdf_round_rect(fx, fy, pill_cx, pill_cy, pill_hw, pill_hh, pill_r);
-            if (d < 1.0f) {
-                float cov = kc_osd_clampf(0.5f - d, 0.0f, 1.0f);
-                if (cov > 0.0f) {
-                    float pr = bg_r;
-                    float pg = bg_g;
-                    float pb = bg_b;
+            if (d < 1.0f && cov > 0.0f) {
+                float pr = bg_r;
+                float pg = bg_g;
+                float pb = bg_b;
+                float px_a = (float)bg_a;
 
-                    if (glow_cnt > 0) {
-                        float ga_sum = 0.0f;
-                        float gr_sum = 0.0f;
-                        float gg_sum = 0.0f;
-                        float gb_sum = 0.0f;
-                        for (int g = 0; g < glow_cnt; ++g) {
-                            float gdx = fx - glow_x[g];
-                            float gdy = fy - glow_y[g];
-                            float gdist2 = gdx * gdx + gdy * gdy;
-                            if (gdist2 < glow_r2) {
-                                float gt = 1.0f - sqrtf(gdist2) / glow_r;
-                                float ga = gt * gt * glow_peak;
-                                gr_sum += glow_rc[g] * ga;
-                                gg_sum += glow_gc[g] * ga;
-                                gb_sum += glow_bc[g] * ga;
-                                ga_sum += ga;
-                            }
-                        }
-                        if (ga_sum > 0.0f) {
-                            float inv_ga = 1.0f / ga_sum;
-                            float k = (ga_sum > 0.35f) ? 0.35f : ga_sum;
-                            pr = pr * (1.0f - k) + (gr_sum * inv_ga) * k;
-                            pg = pg * (1.0f - k) + (gg_sum * inv_ga) * k;
-                            pb = pb * (1.0f - k) + (gb_sum * inv_ga) * k;
-                        }
-                    }
-
-                    if (osd->dark_mode && fy < (float)py0 + pill_r * 0.5f && d >= -1.8f && d <= -0.4f) {
-                        float hl = 1.0f - fabsf(d + 1.1f) / 0.7f;
-                        if (hl > 0.0f) {
-                            pr += 18.0f * hl;
-                            pg += 18.0f * hl;
-                            pb += 20.0f * hl;
-                        }
-                    }
-
-                    if (d >= -1.25f && d <= 0.25f) {
-                        float ba = kc_osd_clampf(1.0f - fabsf(d + 0.5f) / 0.75f, 0.0f, 1.0f) * 0.85f;
-                        pr = pr * (1.0f - ba) + bd_r * ba;
-                        pg = pg * (1.0f - ba) + bd_g * ba;
-                        pb = pb * (1.0f - ba) + bd_b * ba;
-                    }
-
-                    int ir = (int)(pr + 0.5f);
-                    int ig = (int)(pg + 0.5f);
-                    int ib = (int)(pb + 0.5f);
-                    if (ir > 255) ir = 255;
-                    if (ig > 255) ig = 255;
-                    if (ib > 255) ib = 255;
-                    uint8_t sa = (uint8_t)((float)bg_a * cov + 0.5f);
-                    kc_osd_blend_over(&row[x], (uint8_t)ir, (uint8_t)ig, (uint8_t)ib, sa);
+                if (osd->dark_mode) {
+                    float lift = (1.0f - vy) * 11.0f;
+                    pr += lift;
+                    pg += lift;
+                    pb += lift * 1.15f;
+                } else {
+                    float lift = (1.0f - vy) * 4.0f;
+                    pr += lift;
+                    pg += lift;
+                    pb += lift;
                 }
+
+                if (glow_cnt > 0) {
+                    float ga_sum = 0.0f;
+                    float gr_sum = 0.0f;
+                    float gg_sum = 0.0f;
+                    float gb_sum = 0.0f;
+                    for (int g = 0; g < glow_cnt; ++g) {
+                        float gdx = fx - glow_x[g];
+                        float gdy = fy - glow_y[g];
+                        float gdist2 = gdx * gdx + gdy * gdy;
+                        if (gdist2 < glow_r2) {
+                            float gt = 1.0f - sqrtf(gdist2) / glow_r;
+                            float ga = gt * gt * glow_peak;
+                            gr_sum += glow_rc[g] * ga;
+                            gg_sum += glow_gc[g] * ga;
+                            gb_sum += glow_bc[g] * ga;
+                            ga_sum += ga;
+                        }
+                    }
+                    if (ga_sum > 0.0f) {
+                        float inv_ga = 1.0f / ga_sum;
+                        float k = (ga_sum > 0.35f) ? 0.35f : ga_sum;
+                        pr = pr * (1.0f - k) + (gr_sum * inv_ga) * k;
+                        pg = pg * (1.0f - k) + (gg_sum * inv_ga) * k;
+                        pb = pb * (1.0f - k) + (gb_sum * inv_ga) * k;
+                        px_a += k * (osd->dark_mode ? 28.0f : 18.0f);
+                    }
+                }
+
+                if (fy < (float)py0 + pill_r * 0.65f && d >= -2.0f && d <= -0.4f) {
+                    float hl = 1.0f - fabsf(d + 1.2f) / 0.8f;
+                    if (hl > 0.0f) {
+                        if (osd->dark_mode) {
+                            pr += 26.0f * hl;
+                            pg += 27.0f * hl;
+                            pb += 32.0f * hl;
+                            px_a += 18.0f * hl;
+                        } else {
+                            pr += 12.0f * hl;
+                            pg += 12.0f * hl;
+                            pb += 12.0f * hl;
+                            px_a += 14.0f * hl;
+                        }
+                    }
+                }
+
+                if (d >= -1.25f && d <= 0.25f) {
+                    float ba = kc_osd_clampf(1.0f - fabsf(d + 0.5f) / 0.75f, 0.0f, 1.0f) * 0.88f;
+                    float rim_r, rim_g, rim_b, rim_a;
+                    if (osd->dark_mode) {
+                        rim_r = 145.0f + (74.0f - 145.0f) * vy;
+                        rim_g = 148.0f + (76.0f - 148.0f) * vy;
+                        rim_b = 165.0f + (90.0f - 165.0f) * vy;
+                        rim_a = 228.0f;
+                    } else {
+                        rim_r = 255.0f + (186.0f - 255.0f) * vy;
+                        rim_g = 255.0f + (190.0f - 255.0f) * vy;
+                        rim_b = 255.0f + (204.0f - 255.0f) * vy;
+                        rim_a = 236.0f;
+                    }
+                    pr = pr * (1.0f - ba) + rim_r * ba;
+                    pg = pg * (1.0f - ba) + rim_g * ba;
+                    pb = pb * (1.0f - ba) + rim_b * ba;
+                    px_a = px_a * (1.0f - ba) + rim_a * ba;
+                }
+
+                int ir = (int)(pr + 0.5f); if (ir > 255) ir = 255;
+                int ig = (int)(pg + 0.5f); if (ig > 255) ig = 255;
+                int ib = (int)(pb + 0.5f); if (ib > 255) ib = 255;
+                if (px_a < 0.0f) px_a = 0.0f;
+                if (px_a > 255.0f) px_a = 255.0f;
+                uint8_t sa = (uint8_t)(px_a * cov + 0.5f);
+                kc_osd_blend_over(&row[x], (uint8_t)ir, (uint8_t)ig, (uint8_t)ib, sa);
             }
         }
     }
@@ -748,7 +776,8 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
         float adj_w = osd->dark_mode ? 0.26f : 0.15f;
         float far_w = osd->dark_mode ? 0.03f : 0.015f;
         float bleed_cap = osd->dark_mode ? 0.34f : 0.20f;
-        COLORREF c_ina = osd->dark_mode ? RGB(54, 54, 64) : RGB(196, 196, 208);
+        COLORREF c_ina = osd->dark_mode ? RGB(72, 74, 88) : RGB(186, 188, 202);
+        float una = osd->dark_mode ? 208.0f : 214.0f;
         float ina_r = (float)GetRValue(c_ina);
         float ina_g = (float)GetGValue(c_ina);
         float ina_b = (float)GetBValue(c_ina);
@@ -814,7 +843,7 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
                     if (d < 0.7f) {
                         float ca = kc_osd_clampf(0.5f - d, 0.0f, 1.0f);
                         if (ca > 0.0f) {
-                            kc_osd_blend_over(&row[x], ur, ug, ub, (uint8_t)(ca * 255.0f + 0.5f));
+                            kc_osd_blend_over(&row[x], ur, ug, ub, (uint8_t)(ca * una + 0.5f));
                         }
                     }
                 }
@@ -874,9 +903,9 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     }
 
     /* Pass 4: 2x supersampled grayscale anti-aliased text (zero ClearType fringes) */
-    COLORREF fg_title = osd->dark_mode ? RGB(246, 246, 250) : RGB(22, 22, 26);
-    COLORREF fg_unit = osd->dark_mode ? RGB(156, 156, 170) : RGB(104, 104, 118);
-    COLORREF fg_sub = osd->dark_mode ? RGB(176, 176, 188) : RGB(96, 96, 110);
+    COLORREF fg_title = osd->dark_mode ? RGB(250, 250, 254) : RGB(18, 18, 24);
+    COLORREF fg_unit = osd->dark_mode ? RGB(172, 174, 188) : RGB(96, 98, 114);
+    COLORREF fg_sub = osd->dark_mode ? RGB(192, 195, 208) : RGB(82, 84, 98);
 
     size_t num_len = 0U;
     const wchar_t *unit_str = NULL;

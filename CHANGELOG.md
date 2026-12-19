@@ -2,6 +2,17 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.8.5] - 2026-12-20
+
+### Changed
+- **Smoked & Frosted Glass OSD Transparency (`src/osd_win.c`)**:
+  - Added per-pixel translucency to the OSD pill body (`~73%` dark smoked glass / `~79%` light frosted glass) with a subtle overhead glass gradient, inner top sheen, and a luminous top-lit chamfered glass rim (`RGB(145,148,165)` → `RGB(74,76,90)` dark; white → `RGB(186,190,204)` light).
+  - Knocked out the diffused drop shadow underneath the pill interior (`1 - cov`) so lowering opacity reveals no dark shadow seam behind the glass.
+  - Slightly inset unlit LED cutouts (`~82%` alpha) while keeping all text and glowing lit LEDs at crisp `100%` opacity with boosted dark-mode subtitle brightness for effortless readability over bright or textured wallpapers.
+
+### Tests
+- Added an explicit smoked/frosted glass alpha check (`160 <= a <= 225`) in `keychron_win_tests`.
+
 ## [2.8.4] - 2026-12-20
 
 ### Fixed
