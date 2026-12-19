@@ -863,12 +863,18 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
     int h = rc->bottom - rc->top;
     int m = kc_scale(app, 14);
     int cgap = kc_scale(app, 12);
-    int left_w = kc_scale(app, 384);
+    int left_w = (w * 38) / 100;
+    int min_lw = kc_scale(app, 368);
+    int max_lw = kc_scale(app, 520);
+    if (left_w < min_lw) left_w = min_lw;
+    if (left_w > max_lw) left_w = max_lw;
     int right_x = m + left_w + cgap;
     int right_w = w - right_x - m;
-    if (right_w < 320) right_w = 320;
+    int min_rw = kc_scale(app, 320);
+    if (right_w < min_rw) right_w = min_rw;
     int box_h = h - 2 * m;
-    if (box_h < 360) box_h = 360;
+    int min_bh = kc_scale(app, 360);
+    if (box_h < min_bh) box_h = min_bh;
 
     /* Right column 3 stacked cards */
     int gap = kc_scale(app, 10);
@@ -906,7 +912,8 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
     int stats_h = kc_scale(app, 64);
     int chart_y = m + kc_scale(app, 50);
     int chart_h = box_h - kc_scale(app, 70) - stats_h;
-    if (chart_h < 180) chart_h = 180;
+    int min_ch = kc_scale(app, 180);
+    if (chart_h < min_ch) chart_h = min_ch;
     MoveWindow(kc_t5(app, IDC_AIM_POLAR_CHART), lx, chart_y, lw, chart_h, TRUE);
     MoveWindow(kc_t5(app, IDC_AIM_STATS_LBL), lx, chart_y + chart_h + kc_scale(app, 10), lw, stats_h, TRUE);
 
@@ -915,13 +922,15 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
 
     /* Card 1 */
     int row1 = top1 + kc_scale(app, 46);
-    int cw1 = kc_scale(app, 174);
-    int cw2 = kc_scale(app, 172);
-    int cw3 = rw - cw1 - cw2 - kc_scale(app, 16);
+    int bgap = kc_scale(app, 8);
+    int bavail = rw - bgap * 2;
+    int cw1 = (bavail * 34) / 100;
+    int cw2 = (bavail * 36) / 100;
+    int cw3 = bavail - cw1 - cw2;
     if (cw3 < kc_scale(app, 76)) cw3 = kc_scale(app, 76);
     MoveWindow(kc_t5(app, IDC_AIM_START_CALIB), rx, row1, cw1, kc_scale(app, 30), TRUE);
-    MoveWindow(kc_t5(app, IDC_AIM_START_AB), rx + cw1 + kc_scale(app, 8), row1, cw2, kc_scale(app, 30), TRUE);
-    MoveWindow(kc_t5(app, IDC_AIM_CLEAR), rx + cw1 + cw2 + kc_scale(app, 16), row1, cw3, kc_scale(app, 30), TRUE);
+    MoveWindow(kc_t5(app, IDC_AIM_START_AB), rx + cw1 + bgap, row1, cw2, kc_scale(app, 30), TRUE);
+    MoveWindow(kc_t5(app, IDC_AIM_CLEAR), rx + cw1 + cw2 + bgap * 2, row1, cw3, kc_scale(app, 30), TRUE);
     MoveWindow(kc_t5(app, IDC_AIM_AB_LBL), rx, row1 + kc_scale(app, 36), rw,
                (top1 + h1) - (row1 + kc_scale(app, 36)) - kc_scale(app, 10), TRUE);
 
@@ -930,7 +939,8 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
     MoveWindow(kc_t5(app, 973), rx, r2 + kc_scale(app, 4), kc_scale(app, 68), kc_scale(app, 20), TRUE);
     int val_w = kc_scale(app, 46);
     int sl_w = rw - kc_scale(app, 78) - val_w;
-    if (sl_w < 100) sl_w = 100;
+    int min_sl = kc_scale(app, 100);
+    if (sl_w < min_sl) sl_w = min_sl;
     MoveWindow(kc_t5(app, IDC_AIM_STRENGTH_SL), rx + kc_scale(app, 72), r2, sl_w, kc_scale(app, 28), TRUE);
     MoveWindow(kc_t5(app, IDC_AIM_STRENGTH_VAL), rx + rw - val_w, r2 + kc_scale(app, 4), val_w, kc_scale(app, 20), TRUE);
 
@@ -946,18 +956,18 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
     int banner_h = kc_scale(app, 52);
     MoveWindow(kc_t5(app, IDC_AIM_RA_STATUS), rx, r3, rw, banner_h, TRUE);
     r3 += banner_h + kc_scale(app, 8);
-    int b1w = kc_scale(app, 168);
-    int b2w = kc_scale(app, 182);
-    int b3w = rw - b1w - b2w - kc_scale(app, 16);
-    if (b3w < kc_scale(app, 102)) b3w = kc_scale(app, 102);
+    int b1w = (bavail * 34) / 100;
+    int b2w = (bavail * 36) / 100;
+    int b3w = bavail - b1w - b2w;
+    if (b3w < kc_scale(app, 96)) b3w = kc_scale(app, 96);
     MoveWindow(kc_t5(app, IDC_AIM_RA_APPLY), rx, r3, b1w, kc_scale(app, 30), TRUE);
-    MoveWindow(kc_t5(app, IDC_AIM_RA_EXPORT), rx + b1w + kc_scale(app, 8), r3, b2w, kc_scale(app, 30), TRUE);
-    MoveWindow(kc_t5(app, IDC_AIM_RA_RESET), rx + b1w + b2w + kc_scale(app, 16), r3, b3w, kc_scale(app, 30), TRUE);
+    MoveWindow(kc_t5(app, IDC_AIM_RA_EXPORT), rx + b1w + bgap, r3, b2w, kc_scale(app, 30), TRUE);
+    MoveWindow(kc_t5(app, IDC_AIM_RA_RESET), rx + b1w + b2w + bgap * 2, r3, b3w, kc_scale(app, 30), TRUE);
 
     r3 += kc_scale(app, 36);
     MoveWindow(kc_t5(app, IDC_AIM_RA_BROWSE), rx, r3, b1w, kc_scale(app, 28), TRUE);
-    MoveWindow(kc_t5(app, IDC_AIM_RA_GET), rx + b1w + kc_scale(app, 8), r3, b2w, kc_scale(app, 28), TRUE);
-    MoveWindow(kc_t5(app, IDC_AIM_RA_VERIFY), rx + b1w + b2w + kc_scale(app, 16), r3, b3w, kc_scale(app, 28), TRUE);
+    MoveWindow(kc_t5(app, IDC_AIM_RA_GET), rx + b1w + bgap, r3, b2w, kc_scale(app, 28), TRUE);
+    MoveWindow(kc_t5(app, IDC_AIM_RA_VERIFY), rx + b1w + b2w + bgap * 2, r3, b3w, kc_scale(app, 28), TRUE);
 }
 
 static const wchar_t *kc_t5_accel_label_w(kc_ra_accel_mode_t mode) {

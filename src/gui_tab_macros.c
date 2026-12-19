@@ -310,12 +310,18 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
     int h = rc->bottom - rc->top;
     int m = kc_scale(app, 14);
     int cgap = kc_scale(app, 12);
-    int left_w = kc_scale(app, 256);
+    int left_w = (w * 25) / 100;
+    int min_lw = kc_scale(app, 256);
+    int max_lw = kc_scale(app, 336);
+    if (left_w < min_lw) left_w = min_lw;
+    if (left_w > max_lw) left_w = max_lw;
     int right_x = m + left_w + cgap;
     int right_w = w - right_x - m;
-    if (right_w < 420) right_w = 420;
+    int min_rw = kc_scale(app, 420);
+    if (right_w < min_rw) right_w = min_rw;
     int box_h = h - 2 * m;
-    if (box_h < 360) box_h = 360;
+    int min_bh = kc_scale(app, 360);
+    if (box_h < min_bh) box_h = min_bh;
 
     app->page_card_count[3] = 2;
     app->page_cards[3][0].rc = (RECT){m, m, m + left_w, m + box_h};
@@ -329,7 +335,8 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
     int lw = left_w - kc_scale(app, 32);
     int list_y = m + kc_scale(app, 50);
     int list_h = box_h - kc_scale(app, 236);
-    if (list_h < 100) list_h = 100;
+    int min_lh = kc_scale(app, 80);
+    if (list_h < min_lh) list_h = min_lh;
     MoveWindow(kc_t4(app, IDC_MAC_LIST), lx, list_y, lw, list_h, TRUE);
 
     int ly = list_y + list_h + kc_scale(app, 10);
@@ -357,12 +364,18 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
     int rw = right_w - kc_scale(app, 32);
     int steps_y = m + kc_scale(app, 50);
     int steps_h = box_h - kc_scale(app, 244);
-    if (steps_h < 110) steps_h = 110;
+    int min_sh = kc_scale(app, 90);
+    if (steps_h < min_sh) steps_h = min_sh;
     HWND lv = kc_t4(app, IDC_MAC_STEPS);
     MoveWindow(lv, rx, steps_y, rw, steps_h, TRUE);
     RECT lcrc;
     GetClientRect(lv, &lcrc);
     int lcw = lcrc.right - lcrc.left;
+    if ((GetWindowLongPtrW(lv, GWL_STYLE) & WS_VSCROLL) != 0) {
+        UINT dpi = (app->dpi >= 96U) ? app->dpi : 96U;
+        int vscr = GetSystemMetricsForDpi(SM_CXVSCROLL, dpi);
+        if (lcw > vscr + kc_scale(app, 260)) lcw -= vscr;
+    }
     int c0 = kc_scale(app, 42), c1 = kc_scale(app, 92), c2 = kc_scale(app, 84);
     int c3 = lcw - c0 - c1 - c2;
     if (c3 < kc_scale(app, 96)) c3 = kc_scale(app, 96);

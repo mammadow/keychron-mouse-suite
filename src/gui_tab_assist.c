@@ -287,16 +287,24 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
     int m = kc_scale(app, 14);
     int cgap = kc_scale(app, 12);
     int inner_w = w - 2 * m;
-    if (inner_w < 300) inner_w = 300;
+    int min_iw = kc_scale(app, 300);
+    if (inner_w < min_iw) inner_w = min_iw;
     int avail_h = h - 2 * m - 2 * cgap;
-    if (avail_h < 420) avail_h = 420;
+    int min_ah = kc_scale(app, 420);
+    if (avail_h < min_ah) avail_h = min_ah;
 
-    int c1_h = kc_scale(app, 134);
+    int c1_h = kc_scale(app, 122);
     int rem_h = avail_h - c1_h;
-    int c2_h = (rem_h * 56) / 100;
-    if (c2_h < kc_scale(app, 184)) c2_h = kc_scale(app, 184);
+    int c2_h = (rem_h * 58) / 100;
+    int c2_min = kc_scale(app, 180);
+    int c3_min = kc_scale(app, 144);
+    if (c2_h < c2_min) c2_h = c2_min;
     int c3_h = rem_h - c2_h;
-    if (c3_h < kc_scale(app, 150)) c3_h = kc_scale(app, 150);
+    if (c3_h < c3_min) {
+        c3_h = c3_min;
+        c2_h = rem_h - c3_h;
+        if (c2_h < c2_min) c2_h = c2_min;
+    }
     int c2_y = m + c1_h + cgap;
     int c3_y = c2_y + c2_h + cgap;
 
@@ -317,35 +325,48 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
                (unsigned)app->library.quick_launch_count, (unsigned)KC_M7_MAX_QUICK_LAUNCH);
     app->page_cards[5][2].subtitle[63] = L'\0';
 
+    UINT dpi = (app->dpi >= 96U) ? app->dpi : 96U;
+    int vscr_w = GetSystemMetricsForDpi(SM_CXVSCROLL, dpi);
+
     /* Card 1 interior */
     int x = m + kc_scale(app, 18);
     int cw = inner_w - kc_scale(app, 36);
-    int y = m + kc_scale(app, 50);
+    int y = m + kc_scale(app, 46);
 
-    MoveWindow(kc_t6(app, IDC_AST_ENABLE), x, y, kc_scale(app, 420), kc_scale(app, 24), TRUE);
     int st_btn_w = kc_scale(app, 96);
+    int en_w = cw - st_btn_w - kc_scale(app, 12);
+    if (en_w > kc_scale(app, 420)) en_w = kc_scale(app, 420);
+    MoveWindow(kc_t6(app, IDC_AST_ENABLE), x, y, en_w, kc_scale(app, 24), TRUE);
     MoveWindow(kc_t6(app, IDC_AST_START_TRAY), x + cw - st_btn_w, y - kc_scale(app, 2), st_btn_w, kc_scale(app, 28), TRUE);
 
-    y += kc_scale(app, 30);
+    y += kc_scale(app, 28);
     MoveWindow(kc_t6(app, IDC_AST_DEF_LBL), x, y + kc_scale(app, 4), kc_scale(app, 186), kc_scale(app, 20), TRUE);
     MoveWindow(kc_t6(app, IDC_AST_DEF_PROF), x + kc_scale(app, 190), y, kc_scale(app, 210), kc_scale(app, 180), TRUE);
+    int rst_chk_w = cw - kc_scale(app, 418);
+    if (rst_chk_w < kc_scale(app, 80)) rst_chk_w = kc_scale(app, 80);
     MoveWindow(kc_t6(app, IDC_AST_RESTORE), x + kc_scale(app, 418), y + kc_scale(app, 2),
-               cw - kc_scale(app, 418), kc_scale(app, 24), TRUE);
+               rst_chk_w, kc_scale(app, 24), TRUE);
 
-    y += kc_scale(app, 32);
-    MoveWindow(kc_t6(app, IDC_AST_TRAY_LBL), x, y, cw, kc_scale(app, 20), TRUE);
+    y += kc_scale(app, 30);
+    MoveWindow(kc_t6(app, IDC_AST_TRAY_LBL), x, y, cw, kc_scale(app, 18), TRUE);
 
-    /* Card 2 interior */
-    int ey = c2_y + c2_h - kc_scale(app, 80);
-    int lv_y = c2_y + kc_scale(app, 50);
-    int lv_h = ey - lv_y - kc_scale(app, 12);
-    if (lv_h < kc_scale(app, 90)) lv_h = kc_scale(app, 90);
+    /* Card 2 interior — ListView NEVER overlaps Editor Row 1 */
+    int lv_y = c2_y + kc_scale(app, 46);
+    int ey = c2_y + c2_h - kc_scale(app, 78);
+    int lv_h = ey - lv_y - kc_scale(app, 10);
+    int lv_min = kc_scale(app, 40);
+    if (lv_h < lv_min) lv_h = lv_min;
+    int lv_max = (ey - kc_scale(app, 6)) - lv_y;
+    if (lv_h > lv_max) lv_h = (lv_max > 24) ? lv_max : 24;
 
     HWND lv = kc_t6(app, IDC_AST_LIST);
     MoveWindow(lv, x, lv_y, cw, lv_h, TRUE);
     RECT lcrc;
     GetClientRect(lv, &lcrc);
     int lv_cw = lcrc.right - lcrc.left;
+    if ((GetWindowLongPtrW(lv, GWL_STYLE) & WS_VSCROLL) != 0 && lv_cw > vscr_w + kc_scale(app, 120)) {
+        lv_cw -= vscr_w;
+    }
     int col_w0 = (lv_cw * 44) / 100;
     int col_w1 = (lv_cw * 38) / 100;
     int col_w2 = lv_cw - col_w0 - col_w1;
@@ -354,23 +375,35 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
     ListView_SetColumnWidth(lv, 1, col_w1);
     ListView_SetColumnWidth(lv, 2, col_w2);
 
-    /* Editor Row 1: Executable + Browse + Running App + Refresh */
-    MoveWindow(kc_t6(app, IDC_AST_EXE_LBL), x, ey + kc_scale(app, 4), kc_scale(app, 128), kc_scale(app, 20), TRUE);
-    int br_w = kc_scale(app, 84);
-    int ed_w = kc_scale(app, 210);
-    MoveWindow(kc_t6(app, IDC_AST_EXE_ED), x + kc_scale(app, 132), ey, ed_w, kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t6(app, IDC_AST_BROWSE), x + kc_scale(app, 138) + ed_w, ey, br_w, kc_scale(app, 26), TRUE);
+    /* Editor Row 1: flex Executable + Browse + Running App + Refresh (zero overlap) */
+    int exe_lw = kc_scale(app, 114);
+    int br_w = kc_scale(app, 80);
+    int run_lw = kc_scale(app, 86);
+    int ref_w = kc_scale(app, 72);
+    int row_gaps = kc_scale(app, 4 + 6 + 14 + 4 + 6);
+    int flex_w = cw - (exe_lw + br_w + run_lw + ref_w + row_gaps);
+    int min_flex = kc_scale(app, 160);
+    if (flex_w < min_flex) flex_w = min_flex;
+    int ed_w = (flex_w * 42) / 100;
+    int rcb_w = flex_w - ed_w;
 
-    int rx = x + kc_scale(app, 152) + ed_w + br_w;
-    int ref_w = kc_scale(app, 74);
-    MoveWindow(kc_t6(app, IDC_AST_RUN_LBL), rx, ey + kc_scale(app, 4), kc_scale(app, 94), kc_scale(app, 20), TRUE);
-    int rcb_w = (x + cw) - (rx + kc_scale(app, 96)) - ref_w - kc_scale(app, 6);
-    if (rcb_w < 100) rcb_w = 100;
-    MoveWindow(kc_t6(app, IDC_AST_RUNNING_CB), rx + kc_scale(app, 96), ey, rcb_w, kc_scale(app, 200), TRUE);
-    MoveWindow(kc_t6(app, IDC_AST_REF_APPS), x + cw - ref_w, ey, ref_w, kc_scale(app, 26), TRUE);
+    int cur_x = x;
+    MoveWindow(kc_t6(app, IDC_AST_EXE_LBL), cur_x, ey + kc_scale(app, 4), exe_lw, kc_scale(app, 20), TRUE);
+    cur_x += exe_lw + kc_scale(app, 4);
+    MoveWindow(kc_t6(app, IDC_AST_EXE_ED), cur_x, ey, ed_w, kc_scale(app, 26), TRUE);
+    cur_x += ed_w + kc_scale(app, 6);
+    MoveWindow(kc_t6(app, IDC_AST_BROWSE), cur_x, ey, br_w, kc_scale(app, 26), TRUE);
+    cur_x += br_w + kc_scale(app, 14);
+    MoveWindow(kc_t6(app, IDC_AST_RUN_LBL), cur_x, ey + kc_scale(app, 4), run_lw, kc_scale(app, 20), TRUE);
+    cur_x += run_lw + kc_scale(app, 4);
+    int ref_x = x + cw - ref_w;
+    int max_rcb_w = ref_x - kc_scale(app, 6) - cur_x;
+    if (max_rcb_w > kc_scale(app, 60) && rcb_w > max_rcb_w) rcb_w = max_rcb_w;
+    MoveWindow(kc_t6(app, IDC_AST_RUNNING_CB), cur_x, ey, rcb_w, kc_scale(app, 200), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_REF_APPS), ref_x, ey, ref_w, kc_scale(app, 26), TRUE);
 
     /* Editor Row 2: Target Profile + Action Buttons */
-    int ay = ey + kc_scale(app, 36);
+    int ay = ey + kc_scale(app, 34);
     MoveWindow(kc_t6(app, IDC_AST_PROF_LBL), x, ay + kc_scale(app, 5), kc_scale(app, 100), kc_scale(app, 20), TRUE);
     MoveWindow(kc_t6(app, IDC_AST_RULE_PROF), x + kc_scale(app, 104), ay + kc_scale(app, 1),
                kc_scale(app, 220), kc_scale(app, 180), TRUE);
@@ -383,34 +416,48 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
     MoveWindow(kc_t6(app, IDC_AST_TOGGLE), bx + add_w + kc_scale(app, 8), ay, tog_w, kc_scale(app, 30), TRUE);
     MoveWindow(kc_t6(app, IDC_AST_REMOVE), bx + add_w + tog_w + kc_scale(app, 16), ay, rem_w, kc_scale(app, 30), TRUE);
 
-    /* Card 3 interior: Quick Launch */
-    int qly = c3_y + kc_scale(app, 48);
-    int qey = c3_y + c3_h - kc_scale(app, 42);
+    /* Card 3 interior: Quick Launch — NEVER overlaps bottom row */
+    int qly = c3_y + kc_scale(app, 46);
+    int qey = c3_y + c3_h - kc_scale(app, 40);
     int ql_h = qey - qly - kc_scale(app, 8);
-    if (ql_h < kc_scale(app, 58)) ql_h = kc_scale(app, 58);
+    int ql_min = kc_scale(app, 36);
+    if (ql_h < ql_min) ql_h = ql_min;
+    int ql_max = (qey - kc_scale(app, 6)) - qly;
+    if (ql_h > ql_max) ql_h = (ql_max > 24) ? ql_max : 24;
     HWND qlv = kc_t6(app, IDC_AST_QL_LIST);
     MoveWindow(qlv, x, qly, cw, ql_h, TRUE);
     RECT qrc;
     GetClientRect(qlv, &qrc);
     int ql_cw = qrc.right - qrc.left;
+    if ((GetWindowLongPtrW(qlv, GWL_STYLE) & WS_VSCROLL) != 0 && ql_cw > vscr_w + kc_scale(app, 120)) {
+        ql_cw -= vscr_w;
+    }
     int qc0 = (ql_cw * 26) / 100;
     int qc1 = (ql_cw * 58) / 100;
     ListView_SetColumnWidth(qlv, 0, qc0);
     ListView_SetColumnWidth(qlv, 1, qc1);
     ListView_SetColumnWidth(qlv, 2, ql_cw - qc0 - qc1);
 
-    MoveWindow(kc_t6(app, IDC_AST_QL_NLBL), x, qey + kc_scale(app, 4), kc_scale(app, 46), kc_scale(app, 20), TRUE);
-    MoveWindow(kc_t6(app, IDC_AST_QL_NAME), x + kc_scale(app, 48), qey, kc_scale(app, 126), kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t6(app, IDC_AST_QL_TLBL), x + kc_scale(app, 182), qey + kc_scale(app, 4), kc_scale(app, 68), kc_scale(app, 20), TRUE);
-    int qbtn_total = kc_scale(app, 80 + 120 + 98 + 80 + 24);
-    int qtw = cw - kc_scale(app, 254) - qbtn_total;
-    if (qtw < 100) qtw = 100;
-    MoveWindow(kc_t6(app, IDC_AST_QL_TARGET), x + kc_scale(app, 252), qey, qtw, kc_scale(app, 26), TRUE);
-    int qbx = x + kc_scale(app, 258) + qtw;
-    MoveWindow(kc_t6(app, IDC_AST_QL_BROWSE), qbx, qey, kc_scale(app, 80), kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t6(app, IDC_AST_QL_ADD), qbx + kc_scale(app, 86), qey, kc_scale(app, 120), kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t6(app, IDC_AST_QL_LAUNCH), qbx + kc_scale(app, 212), qey, kc_scale(app, 98), kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t6(app, IDC_AST_QL_REMOVE), qbx + kc_scale(app, 316), qey, kc_scale(app, 80), kc_scale(app, 26), TRUE);
+    int qb0 = kc_scale(app, 80);
+    int qb1 = kc_scale(app, 116);
+    int qb2 = kc_scale(app, 96);
+    int qb3 = kc_scale(app, 76);
+    int qbgap = kc_scale(app, 6);
+    int qbtn_total = qb0 + qb1 + qb2 + qb3 + qbgap * 3;
+    int qbx = x + cw - qbtn_total;
+
+    MoveWindow(kc_t6(app, IDC_AST_QL_NLBL), x, qey + kc_scale(app, 4), kc_scale(app, 44), kc_scale(app, 20), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_QL_NAME), x + kc_scale(app, 46), qey, kc_scale(app, 124), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_QL_TLBL), x + kc_scale(app, 178), qey + kc_scale(app, 4), kc_scale(app, 68), kc_scale(app, 20), TRUE);
+    int qt_x = x + kc_scale(app, 250);
+    int qtw = (qbx - kc_scale(app, 8)) - qt_x;
+    int qtw_min = kc_scale(app, 80);
+    if (qtw < qtw_min) qtw = qtw_min;
+    MoveWindow(kc_t6(app, IDC_AST_QL_TARGET), qt_x, qey, qtw, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_QL_BROWSE), qbx, qey, qb0, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_QL_ADD), qbx + qb0 + qbgap, qey, qb1, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_QL_LAUNCH), qbx + qb0 + qb1 + qbgap * 2, qey, qb2, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t6(app, IDC_AST_QL_REMOVE), qbx + qb0 + qb1 + qb2 + qbgap * 3, qey, qb3, kc_scale(app, 26), TRUE);
 }
 
 void kc_gui_assist_sync(kc_gui_app_t *app) {

@@ -145,7 +145,11 @@ void kc_gui_cross_layout(kc_gui_app_t *app, const RECT *page_rc) {
     int gap = kc_scale(app, 12);
     int w = (page_rc->right - page_rc->left) - 2 * pad;
     int h = (page_rc->bottom - page_rc->top) - 2 * pad;
-    if (w < 400) w = 400;
+    int min_w = kc_scale(app, 400);
+    if (w < min_w) w = min_w;
+
+    UINT dpi = (app->dpi >= 96U) ? app->dpi : 96U;
+    int vscr_w = GetSystemMetricsForDpi(SM_CXVSCROLL, dpi);
 
     int top_h = kc_scale(app, 192);
     int bot_y = pad + top_h + gap;
@@ -186,6 +190,9 @@ void kc_gui_cross_layout(kc_gui_app_t *app, const RECT *page_rc) {
     RECT prc_lv;
     GetClientRect(lv_p, &prc_lv);
     int pcw = prc_lv.right - prc_lv.left;
+    if ((GetWindowLongPtrW(lv_p, GWL_STYLE) & WS_VSCROLL) != 0 && pcw > vscr_w + kc_scale(app, 160)) {
+        pcw -= vscr_w;
+    }
     int pc0 = (pcw * 32) / 100;
     int pc1 = (pcw * 30) / 100;
     int pc2 = (pcw * 14) / 100;
@@ -195,14 +202,16 @@ void kc_gui_cross_layout(kc_gui_app_t *app, const RECT *page_rc) {
     ListView_SetColumnWidth(lv_p, 3, pcw - pc0 - pc1 - pc2);
     ly += lv_h + kc_scale(app, 10);
 
-    MoveWindow(kc_t7(app, IDC_XSCR_IP_LBL), lx, ly + kc_scale(app, 4), kc_scale(app, 96), kc_scale(app, 18), TRUE);
-    int btn_c_w = kc_scale(app, 94);
-    int btn_d_w = kc_scale(app, 98);
-    int port_w = kc_scale(app, 54);
-    int ip_w = lwin - kc_scale(app, 100) - port_w - btn_c_w - btn_d_w - kc_scale(app, 18);
-    if (ip_w < 84) ip_w = 84;
-    MoveWindow(kc_t7(app, IDC_XSCR_IP_ED), lx + kc_scale(app, 98), ly, ip_w, kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_PORT_ED), lx + kc_scale(app, 104) + ip_w, ly, port_w, kc_scale(app, 26), TRUE);
+    int ip_lw = kc_scale(app, 76);
+    int btn_c_w = kc_scale(app, 82);
+    int btn_d_w = kc_scale(app, 86);
+    int port_w = kc_scale(app, 50);
+    MoveWindow(kc_t7(app, IDC_XSCR_IP_LBL), lx, ly + kc_scale(app, 4), ip_lw, kc_scale(app, 18), TRUE);
+    int ip_w = lwin - ip_lw - port_w - btn_c_w - btn_d_w - kc_scale(app, 22);
+    int min_ip = kc_scale(app, 70);
+    if (ip_w < min_ip) ip_w = min_ip;
+    MoveWindow(kc_t7(app, IDC_XSCR_IP_ED), lx + ip_lw + kc_scale(app, 4), ly, ip_w, kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t7(app, IDC_XSCR_PORT_ED), lx + ip_lw + kc_scale(app, 10) + ip_w, ly, port_w, kc_scale(app, 26), TRUE);
     MoveWindow(kc_t7(app, IDC_XSCR_CONNECT_BTN), lx + lwin - btn_d_w - btn_c_w - kc_scale(app, 6), ly, btn_c_w, kc_scale(app, 26), TRUE);
     MoveWindow(kc_t7(app, IDC_XSCR_DISCONN_BTN), lx + lwin - btn_d_w, ly, btn_d_w, kc_scale(app, 26), TRUE);
     ly += kc_scale(app, 32);
@@ -246,6 +255,9 @@ void kc_gui_cross_layout(kc_gui_app_t *app, const RECT *page_rc) {
     RECT trc_lv;
     GetClientRect(lv_t, &trc_lv);
     int tcw = trc_lv.right - trc_lv.left;
+    if ((GetWindowLongPtrW(lv_t, GWL_STYLE) & WS_VSCROLL) != 0 && tcw > vscr_w + kc_scale(app, 120)) {
+        tcw -= vscr_w;
+    }
     int tc0 = (tcw * 38) / 100;
     int tc1 = (tcw * 34) / 100;
     ListView_SetColumnWidth(lv_t, 0, tc0);

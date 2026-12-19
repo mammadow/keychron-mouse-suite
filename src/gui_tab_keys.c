@@ -1,5 +1,6 @@
 #include "gui_state.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -272,7 +273,9 @@ static void kc_m7_callout_rects(const kc_gui_app_t *app, const RECT *area, RECT 
     int pad = kc_scale(app, 10);
     int bw = (w * 28) / 100;
     int min_bw = kc_scale(app, 96);
+    int max_bw = kc_scale(app, 132);
     if (bw < min_bw) bw = min_bw;
+    if (bw > max_bw) bw = max_bw;
     int bh = kc_scale(app, 28);
     if (bh > (h - 5 * pad) / 4) bh = (h - 5 * pad) / 4;
 
@@ -305,7 +308,9 @@ static void kc_m7_photo_rect_and_anchors(const kc_gui_app_t *app,
     int pad = kc_scale(app, 10);
     int callout_bw = (w * 28) / 100;
     int min_bw = kc_scale(app, 96);
+    int max_bw = kc_scale(app, 132);
     if (callout_bw < min_bw) callout_bw = min_bw;
+    if (callout_bw > max_bw) callout_bw = max_bw;
 
     int src_w = (app->device_img_w > 0) ? app->device_img_w : 226;
     int src_h = (app->device_img_h > 0) ? app->device_img_h : 400;
@@ -499,13 +504,19 @@ void kc_gui_keys_layout(kc_gui_app_t *app, const RECT *rc) {
     int h = rc->bottom - rc->top;
     int m = kc_scale(app, 14);
     int cgap = kc_scale(app, 12);
-    int left_w = kc_scale(app, 424);
+    int left_w = (w * 42) / 100;
+    int min_lw = kc_scale(app, 404);
+    int max_lw = kc_scale(app, 540);
+    if (left_w < min_lw) left_w = min_lw;
+    if (left_w > max_lw) left_w = max_lw;
     int right_x = m + left_w + cgap;
     int right_w = w - right_x - m;
-    if (right_w < 280) right_w = 280;
+    int min_rw = kc_scale(app, 280);
+    if (right_w < min_rw) right_w = min_rw;
 
     int box_h = h - 2 * m;
-    if (box_h < 360) box_h = 360;
+    int min_bh = kc_scale(app, 360);
+    if (box_h < min_bh) box_h = min_bh;
 
     app->page_card_count[2] = 2;
     app->page_cards[2][0].rc = (RECT){m, m, m + left_w, m + box_h};
@@ -518,13 +529,19 @@ void kc_gui_keys_layout(kc_gui_app_t *app, const RECT *rc) {
     int lx = m + kc_scale(app, 16);
     int lw = left_w - kc_scale(app, 32);
     int sch_y = m + kc_scale(app, 50);
-    int sch_h = kc_scale(app, 272);
-    if (sch_h > (box_h - kc_scale(app, 224))) sch_h = box_h - kc_scale(app, 224);
+    int sch_h = ((box_h - kc_scale(app, 64)) * 56) / 100;
+    int min_sh = kc_scale(app, 236);
+    int max_sh = kc_scale(app, 430);
+    if (sch_h < min_sh) sch_h = min_sh;
+    if (sch_h > max_sh) sch_h = max_sh;
+    int max_for_lv = box_h - kc_scale(app, 210);
+    if (max_for_lv < kc_scale(app, 180)) max_for_lv = kc_scale(app, 180);
+    if (sch_h > max_for_lv) sch_h = max_for_lv;
     MoveWindow(kc_t3(app, IDC_KEY_SCHEMATIC), lx, sch_y, lw, sch_h, TRUE);
 
     int lv_y = sch_y + sch_h + kc_scale(app, 10);
     int lv_h = (m + box_h - kc_scale(app, 14)) - lv_y;
-    if (lv_h < 120) lv_h = 120;
+    if (lv_h < kc_scale(app, 80)) lv_h = kc_scale(app, 80);
     HWND lv = kc_t3(app, IDC_KEY_LIST);
     MoveWindow(lv, lx, lv_y, lw, lv_h, TRUE);
     RECT lcrc;
@@ -577,8 +594,15 @@ void kc_gui_keys_layout(kc_gui_app_t *app, const RECT *rc) {
     MoveWindow(kc_t3(app, IDC_KEY_GAME_CNT), rx + kc_scale(app, 118), ry + kc_scale(app, 1), kc_scale(app, 94), kc_scale(app, 26), TRUE);
 
     int ay = m + box_h - kc_scale(app, 46);
-    MoveWindow(kc_t3(app, IDC_KEY_APPLY), rx, ay, kc_scale(app, 166), kc_scale(app, 32), TRUE);
-    MoveWindow(kc_t3(app, IDC_KEY_RESET_ALL), rx + kc_scale(app, 178), ay, kc_scale(app, 205), kc_scale(app, 32), TRUE);
+    int kapp_w = kc_scale(app, 166);
+    int krst_w = kc_scale(app, 205);
+    int kgap = kc_scale(app, 12);
+    if (kapp_w + kgap + krst_w > rw) {
+        krst_w = rw - kapp_w - kgap;
+        if (krst_w < kc_scale(app, 120)) krst_w = kc_scale(app, 120);
+    }
+    MoveWindow(kc_t3(app, IDC_KEY_APPLY), rx, ay, kapp_w, kc_scale(app, 32), TRUE);
+    MoveWindow(kc_t3(app, IDC_KEY_RESET_ALL), rx + kapp_w + kgap, ay, krst_w, kc_scale(app, 32), TRUE);
 }
 
 void kc_gui_keys_sync(kc_gui_app_t *app) {
@@ -820,25 +844,50 @@ bool kc_gui_keys_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         DeleteObject(p_panel);
 
         if (has_photo) {
-            if (th->dark) {
-                /* Subtle studio halo so matte-black M7 8K shell stands out cleanly */
-                int glow_rx = ((img_rc.right - img_rc.left) * 62) / 100;
-                int glow_ry = ((img_rc.bottom - img_rc.top) * 52) / 100;
-                int gcx = (img_rc.left + img_rc.right) / 2;
-                int gcy = (img_rc.top + img_rc.bottom) / 2;
-                COLORREF gcol = kc_theme_blend(RGB(255, 255, 255), th->bg_readonly, 8);
-                HBRUSH gbr = CreateSolidBrush(gcol);
-                HPEN gpen = CreatePen(PS_NULL, 0, gcol);
-                ob = SelectObject(aa.dc, gbr);
-                op = SelectObject(aa.dc, gpen);
-                Ellipse(aa.dc, (gcx - glow_rx) * s, (gcy - glow_ry) * s,
-                        (gcx + glow_rx) * s, (gcy + glow_ry) * s);
-                SelectObject(aa.dc, ob);
-                SelectObject(aa.dc, op);
-                DeleteObject(gbr);
-                DeleteObject(gpen);
-            }
             GdiFlush();
+            if (th->dark) {
+                /* True per-pixel smooth radial studio glow fading to 0% inside panel */
+                int buf_w = aa.w * s;
+                int buf_h = aa.h * s;
+                uint32_t panel_rgb = ((uint32_t)GetRValue(th->bg_readonly) << 16) |
+                                     ((uint32_t)GetGValue(th->bg_readonly) << 8) |
+                                     (uint32_t)GetBValue(th->bg_readonly);
+                float pr0 = (float)GetRValue(th->bg_readonly);
+                float pg0 = (float)GetGValue(th->bg_readonly);
+                float pb0 = (float)GetBValue(th->bg_readonly);
+                float gcx = (float)(img_rc.left + img_rc.right) * 0.5f * (float)s;
+                float gcy = (float)(img_rc.top + img_rc.bottom) * 0.5f * (float)s;
+                float grx = (float)(img_rc.right - img_rc.left) * 0.85f * (float)s;
+                float gry = (float)(img_rc.bottom - img_rc.top) * 0.62f * (float)s;
+                if (grx > 1.0f && gry > 1.0f) {
+                    int gx0 = (int)floorf(gcx - grx); if (gx0 < 4) gx0 = 4;
+                    int gx1 = (int)ceilf(gcx + grx);  if (gx1 > buf_w - 4) gx1 = buf_w - 4;
+                    int gy0 = (int)floorf(gcy - gry); if (gy0 < 4) gy0 = 4;
+                    int gy1 = (int)ceilf(gcy + gry);  if (gy1 > buf_h - 4) gy1 = buf_h - 4;
+                    for (int y = gy0; y < gy1; ++y) {
+                        float dy = ((float)y + 0.5f - gcy) / gry;
+                        float dy2 = dy * dy;
+                        if (dy2 >= 1.0f) continue;
+                        uint32_t *drow = aa.px + (size_t)y * (size_t)buf_w;
+                        for (int x = gx0; x < gx1; ++x) {
+                            if ((drow[x] & 0x00FFFFFFU) != panel_rgb) continue;
+                            float dx = ((float)x + 0.5f - gcx) / grx;
+                            float r2 = dx * dx + dy2;
+                            if (r2 < 1.0f) {
+                                float t = 1.0f - sqrtf(r2);
+                                float k = t * t * t * 0.13f;
+                                uint32_t nr = (uint32_t)(pr0 + (255.0f - pr0) * k + 0.5f);
+                                uint32_t ng = (uint32_t)(pg0 + (255.0f - pg0) * k + 0.5f);
+                                uint32_t nb = (uint32_t)(pb0 + (255.0f - pb0) * k + 0.5f);
+                                if (nr > 255U) nr = 255U;
+                                if (ng > 255U) ng = 255U;
+                                if (nb > 255U) nb = 255U;
+                                drow[x] = (nr << 16) | (ng << 8) | nb;
+                            }
+                        }
+                    }
+                }
+            }
             kc_theme_blit_rgba(aa.px, aa.w * s, aa.h * s,
                                app->device_img_px, app->device_img_w, app->device_img_h,
                                img_rc.left * s, img_rc.top * s,

@@ -610,13 +610,23 @@ static void kc_gui_layout(kc_gui_app_t *app) {
 
     /* Segmented Navigation Bar Buttons */
     static const int k_nav_widths[KC_GUI_TAB_COUNT] = {122, 162, 86, 86, 90, 108, 120, 82};
+    int nav_gap = kc_scale(app, 4);
+    int nav_total = 0;
+    for (int i = 0; i < KC_GUI_TAB_COUNT; ++i) {
+        nav_total += kc_scale(app, k_nav_widths[i]);
+    }
+    int avail_nav = w - kc_scale(app, 28) - nav_gap * (KC_GUI_TAB_COUNT - 1);
+    if (avail_nav < 100) avail_nav = 100;
     int nx = kc_scale(app, 14);
     int ny = hdr_h + 1;
     int nh = nav_h - 1;
     for (int i = 0; i < KC_GUI_TAB_COUNT; ++i) {
         int nw = kc_scale(app, k_nav_widths[i]);
+        if (nav_total > avail_nav && nav_total > 0) {
+            nw = (nw * avail_nav) / nav_total;
+        }
         MoveWindow(app->nav_tabs[i], nx, ny, nw, nh, TRUE);
-        nx += nw + kc_scale(app, 4);
+        nx += nw + nav_gap;
     }
 
     int page_y = hdr_h + nav_h;
@@ -625,7 +635,7 @@ static void kc_gui_layout(kc_gui_app_t *app) {
 
     for (int i = 0; i < KC_GUI_TAB_COUNT; ++i) {
         if (app->tab_pages[i]) {
-            MoveWindow(app->tab_pages[i], 0, page_y, w, page_h, TRUE);
+            MoveWindow(app->tab_pages[i], 0, page_y, w, page_h, FALSE);
         }
     }
     RECT page_rc = {0, 0, w, page_h};
@@ -636,6 +646,10 @@ static void kc_gui_layout(kc_gui_app_t *app) {
     kc_gui_assist_layout(app, &page_rc);
     kc_gui_cross_layout(app, &page_rc);
     kc_gui_tools_layout(app, &page_rc);
+    if (app->active_tab >= 0 && app->active_tab < KC_GUI_TAB_COUNT && app->tab_pages[app->active_tab]) {
+        RedrawWindow(app->tab_pages[app->active_tab], NULL, NULL,
+                     RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
 }
 
 static void kc_gui_ensure_cross_started(kc_gui_app_t *app) {
@@ -2140,6 +2154,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     WNDCLASSEXW pwc;
     memset(&pwc, 0, sizeof(pwc));
     pwc.cbSize = sizeof(pwc);
+    pwc.style = CS_HREDRAW | CS_VREDRAW;
     pwc.lpfnWndProc = kc_tab_page_wnd_proc;
     pwc.hInstance = hinst;
     pwc.hCursor = LoadCursorW(NULL, IDC_ARROW);
@@ -2149,6 +2164,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     WNDCLASSEXW wc;
     memset(&wc, 0, sizeof(wc));
     wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = kc_gui_wnd_proc;
     wc.hInstance = hinst;
     wc.hIcon = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(IDI_GUI_ICON), IMAGE_ICON,

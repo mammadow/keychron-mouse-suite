@@ -228,7 +228,8 @@ void kc_gui_tools_layout(kc_gui_app_t *app, const RECT *page_rc) {
     int gap = kc_scale(app, 12);
     int w = (page_rc->right - page_rc->left) - 2 * pad;
     int h = (page_rc->bottom - page_rc->top) - 2 * pad;
-    if (w < 400) w = 400;
+    int min_w = kc_scale(app, 400);
+    if (w < min_w) w = min_w;
 
     int top_h = kc_scale(app, 226);
     int lw = (w - gap) / 2;

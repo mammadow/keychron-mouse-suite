@@ -1,11 +1,11 @@
 {
-  "version": "2.8.3",
+  "version": "2.8.4",
   "description": "Lightweight native C17/Win32 Windows suite for Keychron wireless mice: battery tray & Battery Protector, LED indicators, Auto-Switch + OSD toast, Dynamic DPI curves, Cross-Screen LAN KVM, Tools Hub, Named Pipe IPC & CLI triggers, discharge history analytics, multi-protocol configurator, 8000 Hz Tester, and Aim Lab with RawAccel",
   "homepage": "https://github.com/mammadow/keychron-mouse-suite",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/mammadow/keychron-mouse-suite/releases/download/v2.8.3/keychron-mouse-suite-win64-v2.8.3.zip",
+      "url": "https://github.com/mammadow/keychron-mouse-suite/releases/download/v2.8.4/keychron-mouse-suite-win64-v2.8.4.zip",
       "hash": "REPLACE_WITH_RELEASE_ZIP_SHA256"
     }
   },

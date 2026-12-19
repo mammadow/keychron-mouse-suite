@@ -303,16 +303,18 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     int m = kc_scale(app, 14);
     int cgap = kc_scale(app, 12);
     int inner_w = w - 2 * m;
-    if (inner_w < 300) inner_w = 300;
+    int min_iw = kc_scale(app, 300);
+    if (inner_w < min_iw) inner_w = min_iw;
     int avail_h = h - 2 * m - cgap;
-    if (avail_h < 360) avail_h = 360;
+    int min_ah = kc_scale(app, 360);
+    if (avail_h < min_ah) avail_h = min_ah;
 
     bool xy_sup = app->dev.features.dpi_separate_support;
 
     /* ---- Tab 1 Cards & Layout ---- */
     int g1_y = m;
-    int g1_min = xy_sup ? kc_scale(app, 294) : kc_scale(app, 252);
-    int g2_min = kc_scale(app, 240);
+    int g1_min = xy_sup ? kc_scale(app, 282) : kc_scale(app, 240);
+    int g2_min = kc_scale(app, 232);
     int g1_h = (avail_h * 54) / 100;
     if (g1_h < g1_min) g1_h = g1_min;
     int g2_h = avail_h - g1_h;
@@ -349,7 +351,9 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     int py = y0 + kc_scale(app, 36);
     int gap = kc_scale(app, 10);
     int pill_w = (cw_in - 4 * gap) / 5;
-    int pill_h = kc_scale(app, 66);
+    int pill_h = kc_scale(app, 66) + (g1_h > g1_min ? (g1_h - g1_min) / 4 : 0);
+    int max_pill_h = kc_scale(app, 84);
+    if (pill_h > max_pill_h) pill_h = max_pill_h;
     for (int i = 0; i < (int)KC_M7_MAX_DPI_STAGES; ++i) {
         MoveWindow(kc_t1(app, IDC_DPI_STAGE_0 + i), x + i * (pill_w + gap), py, pill_w, pill_h, TRUE);
     }
@@ -359,19 +363,24 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     int ed_w = kc_scale(app, 74);
     int step_w = kc_scale(app, 46);
     int sl_w = cw_in - kc_scale(app, 140) - ed_w - 2 * step_w - kc_scale(app, 26);
-    if (sl_w < 120) sl_w = 120;
+    int min_sl_w = kc_scale(app, 120);
+    if (sl_w < min_sl_w) sl_w = min_sl_w;
     MoveWindow(kc_t1(app, IDC_DPI_SLIDER), x + kc_scale(app, 138), sy, sl_w, kc_scale(app, 42), TRUE);
     int ex = x + kc_scale(app, 138) + sl_w + kc_scale(app, 10);
     MoveWindow(kc_t1(app, IDC_DPI_EDIT), ex, sy + kc_scale(app, 1), ed_w, kc_scale(app, 26), TRUE);
     MoveWindow(kc_t1(app, IDC_DPI_SUB), ex + ed_w + kc_scale(app, 6), sy + kc_scale(app, 1), step_w, kc_scale(app, 26), TRUE);
     MoveWindow(kc_t1(app, IDC_DPI_ADD), ex + ed_w + step_w + kc_scale(app, 10), sy + kc_scale(app, 1), step_w, kc_scale(app, 26), TRUE);
 
-    int xyy = sy + kc_scale(app, 46);
+    int xyy = sy + kc_scale(app, 44);
     MoveWindow(kc_t1(app, IDC_DPI_XY_CHK), x, xyy + kc_scale(app, 3), kc_scale(app, 174), kc_scale(app, 22), TRUE);
     MoveWindow(kc_t1(app, IDC_DPI_Y_SLIDER), x + kc_scale(app, 178), xyy, sl_w - kc_scale(app, 40), kc_scale(app, 28), TRUE);
     MoveWindow(kc_t1(app, IDC_DPI_Y_EDIT), ex, xyy + kc_scale(app, 1), ed_w, kc_scale(app, 26), TRUE);
 
-    int aby = g1_y + g1_h - kc_scale(app, 44);
+    int ctrl_bot = xy_sup ? (xyy + kc_scale(app, 28)) : (sy + kc_scale(app, 42));
+    int aby = g1_y + g1_h - kc_scale(app, 42);
+    if (g1_h > kc_scale(app, 330) && aby > ctrl_bot + kc_scale(app, 22)) {
+        aby = ctrl_bot + kc_scale(app, 22);
+    }
     MoveWindow(kc_t1(app, IDC_DPI_APPLY), x, aby, kc_scale(app, 176), kc_scale(app, 30), TRUE);
     MoveWindow(kc_t1(app, IDC_DPI_RESET), x + kc_scale(app, 186), aby, kc_scale(app, 162), kc_scale(app, 30), TRUE);
     MoveWindow(kc_t1(app, IDC_DPI_PRESETS), x + kc_scale(app, 358), aby, kc_scale(app, 152), kc_scale(app, 30), TRUE);
@@ -386,7 +395,9 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
 
     int ppy = p2y + kc_scale(app, 34);
     int ppill_w = (cw_in - 5 * gap) / 6;
-    int ppill_h = kc_scale(app, 64);
+    int ppill_h = kc_scale(app, 64) + (g2_h > g2_min ? (g2_h - g2_min) / 4 : 0);
+    int max_ppill_h = kc_scale(app, 82);
+    if (ppill_h > max_ppill_h) ppill_h = max_ppill_h;
     for (int i = 0; i < (int)KC_M7_MAX_POLL_STAGES; ++i) {
         MoveWindow(kc_t1(app, IDC_POLL_STAGE_0 + i), x + i * (ppill_w + gap), ppy, ppill_w, ppill_h, TRUE);
     }
@@ -397,7 +408,10 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     MoveWindow(kc_t1(app, IDC_POLL_20K_CHK), x + kc_scale(app, 264), hzy + kc_scale(app, 2),
                cw_in - kc_scale(app, 268), kc_scale(app, 24), TRUE);
 
-    int pay = g2_y + g2_h - kc_scale(app, 44);
+    int pay = g2_y + g2_h - kc_scale(app, 42);
+    if (g2_h > kc_scale(app, 290) && pay > hzy + kc_scale(app, 48)) {
+        pay = hzy + kc_scale(app, 48);
+    }
     MoveWindow(kc_t1(app, IDC_POLL_APPLY), x, pay, kc_scale(app, 176), kc_scale(app, 30), TRUE);
     MoveWindow(kc_t1(app, IDC_POLL_RESET), x + kc_scale(app, 186), pay, kc_scale(app, 176), kc_scale(app, 30), TRUE);
     MoveWindow(kc_t1(app, IDC_POLL_TEST), x + kc_scale(app, 372), pay, kc_scale(app, 192), kc_scale(app, 30), TRUE);
@@ -405,8 +419,8 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     /* ---- Tab 2 Cards & Layout ---- */
     int col_w = (inner_w - cgap) / 2;
     bool ang_sup = app->dev.online && app->dev.features.angle_support;
-    int t2_h1_min = kc_scale(app, 332);
-    int bh_min = kc_scale(app, 176);
+    int t2_h1_min = kc_scale(app, 326);
+    int bh_min = kc_scale(app, 174);
     int t2_h1 = (avail_h * 57) / 100;
     if (t2_h1 < t2_h1_min) t2_h1 = t2_h1_min;
     int bh = avail_h - t2_h1;
@@ -472,7 +486,8 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     int deb_btn_w = kc_scale(app, 134);
     int deb_ed_w = kc_scale(app, 54);
     int deb_sl_w = rcw - deb_btn_w - deb_ed_w - kc_scale(app, 18);
-    if (deb_sl_w < 80) deb_sl_w = 80;
+    int min_deb_sl = kc_scale(app, 80);
+    if (deb_sl_w < min_deb_sl) deb_sl_w = min_deb_sl;
     MoveWindow(kc_t2(app, IDC_DEB_SLIDER), rx, ry + kc_scale(app, 1), deb_sl_w, kc_scale(app, 28), TRUE);
     MoveWindow(kc_t2(app, IDC_DEB_EDIT), rx + deb_sl_w + kc_scale(app, 8), ry + kc_scale(app, 2), deb_ed_w, kc_scale(app, 26), TRUE);
     MoveWindow(kc_t2(app, IDC_DEB_APPLY), rx + rcw - deb_btn_w, ry, deb_btn_w, kc_scale(app, 30), TRUE);
@@ -493,30 +508,31 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     ry += kc_scale(app, 42);
     MoveWindow(kc_t2(app, IDC_SCR_GUARD_LBL), rx, ry, rcw, kc_scale(app, 18), TRUE);
     ry += kc_scale(app, 20);
-    MoveWindow(kc_t2(app, IDC_SCR_ENH_CHK), rx, ry + kc_scale(app, 2), kc_scale(app, 128), kc_scale(app, 22), TRUE);
-    MoveWindow(kc_t2(app, IDC_SCR_SPD_CB), rx + kc_scale(app, 132), ry, kc_scale(app, 60), kc_scale(app, 160), TRUE);
-    MoveWindow(kc_t2(app, IDC_SCR_SHIFT_H), rx + kc_scale(app, 198), ry + kc_scale(app, 2), kc_scale(app, 126), kc_scale(app, 22), TRUE);
-    MoveWindow(kc_t2(app, IDC_SCR_SW_GUARD), rx + kc_scale(app, 328), ry + kc_scale(app, 2), rcw - kc_scale(app, 328), kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_ENH_CHK), rx, ry + kc_scale(app, 2), kc_scale(app, 126), kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_SPD_CB), rx + kc_scale(app, 128), ry, kc_scale(app, 54), kc_scale(app, 160), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_SHIFT_H), rx + kc_scale(app, 184), ry + kc_scale(app, 2), kc_scale(app, 124), kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_SW_GUARD), rx + kc_scale(app, 310), ry + kc_scale(app, 2), rcw - kc_scale(app, 310), kc_scale(app, 22), TRUE);
     ry += kc_scale(app, 28);
-    MoveWindow(kc_t2(app, IDC_SCR_HW_GUARD), rx, ry + kc_scale(app, 2), kc_scale(app, 140), kc_scale(app, 22), TRUE);
-    MoveWindow(kc_t2(app, IDC_SCR_WL_ENH), rx + kc_scale(app, 146), ry + kc_scale(app, 2), kc_scale(app, 86), kc_scale(app, 22), TRUE);
-    MoveWindow(kc_t2(app, IDC_SCR_BATT_LED), rx + kc_scale(app, 236), ry + kc_scale(app, 2), kc_scale(app, 102), kc_scale(app, 22), TRUE);
-    MoveWindow(kc_t2(app, IDC_SCR_APPLY), rx + rcw - kc_scale(app, 114), ry, kc_scale(app, 114), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_HW_GUARD), rx, ry + kc_scale(app, 2), kc_scale(app, 134), kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_WL_ENH), rx + kc_scale(app, 138), ry + kc_scale(app, 2), kc_scale(app, 84), kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_BATT_LED), rx + kc_scale(app, 226), ry + kc_scale(app, 2), kc_scale(app, 104), kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_APPLY), rx + rcw - kc_scale(app, 104), ry, kc_scale(app, 104), kc_scale(app, 26), TRUE);
 
     /* Bottom wide card: Power, Pairing & Factory Reset */
     int bx = m + kc_scale(app, 18);
     int bcw = inner_w - kc_scale(app, 36);
-    int iy = by + kc_scale(app, 52);
+    int iy = by + kc_scale(app, 46);
     MoveWindow(kc_t2(app, 941), bx, iy + kc_scale(app, 5), kc_scale(app, 186), kc_scale(app, 20), TRUE);
     int slp_btn_w = kc_scale(app, 124);
     int slp_ed_w = kc_scale(app, 58);
     int bsl_w = bcw - kc_scale(app, 192) - slp_ed_w - slp_btn_w - kc_scale(app, 20);
-    if (bsl_w < 140) bsl_w = 140;
+    int min_bsl = kc_scale(app, 140);
+    if (bsl_w < min_bsl) bsl_w = min_bsl;
     MoveWindow(kc_t2(app, IDC_SLEEP_SLIDER), bx + kc_scale(app, 192), iy + kc_scale(app, 1), bsl_w, kc_scale(app, 28), TRUE);
     MoveWindow(kc_t2(app, IDC_SLEEP_EDIT), bx + kc_scale(app, 200) + bsl_w, iy + kc_scale(app, 2), slp_ed_w, kc_scale(app, 26), TRUE);
     MoveWindow(kc_t2(app, IDC_SLEEP_APPLY), bx + bcw - slp_btn_w, iy, slp_btn_w, kc_scale(app, 30), TRUE);
 
-    iy += kc_scale(app, 46);
+    iy += kc_scale(app, 42);
     int pair_lbl_w = kc_scale(app, 246);
     int pair_btn_w = kc_scale(app, 134);
     MoveWindow(kc_t2(app, 942), bx, iy + kc_scale(app, 5), pair_lbl_w, kc_scale(app, 20), TRUE);
@@ -528,7 +544,7 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     }
     MoveWindow(kc_t2(app, IDC_PAIR_APPLY), bx + bcw - pair_btn_w, iy, pair_btn_w, kc_scale(app, 30), TRUE);
 
-    iy += kc_scale(app, 48);
+    iy += kc_scale(app, 44);
     int rst_w = kc_scale(app, 196);
     int hist_w = kc_scale(app, 168);
     MoveWindow(kc_t2(app, IDC_FACTORY_RESET), bx, iy, rst_w, kc_scale(app, 32), TRUE);

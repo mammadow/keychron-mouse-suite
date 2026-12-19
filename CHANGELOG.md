@@ -2,6 +2,16 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.8.4] - 2026-12-20
+
+### Fixed
+- **Smooth Radial Glow Behind M7 8K Photo (`src/gui_tab_keys.c`)**: replaced the flat hard-edged dark-mode `Ellipse()` backdrop with a per-pixel cubic-falloff elliptical radial studio glow fading cleanly to `0%` inside the panel.
+- **Auto-Switch (`Application Rules` & `Quick Launch`) Overlaps (`src/gui_tab_assist.c`)**: fixed `lv_h`/`ql_h` upward clamping that pushed both ListViews underneath the editor rows at default height (`760 px`), added flex width calculation for `Executable (.exe)` / `Running App` / `Refresh`, right-anchored Quick Launch buttons cleanly, and subtracted `SM_CXVSCROLL` from ListView column widths.
+- **GUI Resize Smearing & Multi-Tab Layout Polish (`src/gui_main.c`, `src/gui_tab_perf.c`, `src/gui_tab_keys.c`, `src/gui_tab_macros.c`, `src/gui_tab_aim.c`, `src/gui_tab_cross.c`, `src/gui_tab_tools.c`)**:
+  - Added `CS_HREDRAW | CS_VREDRAW` to `KC_PAGE_WND_CLASS` and `KC_GUI_WND_CLASS`, updated `kc_gui_layout` to compute card rectangles before issuing a single `RedrawWindow(..., RDW_INVALIDATE | RDW_ALLCHILDREN)` on the active page, and scaled nav tab widths proportionally on narrow windows.
+  - Fixed Tab 2 `Battery LED` / `Apply Extras` horizontal overlap and tightened bottom card vertical spacing; prevented Tab 1 bottom overflow and capped tall-window button voids.
+  - Scaled Tab 3 schematic/callout widths, Tab 4/5 left panels, Tab 5 button splits, Tab 7 IP/Connect row spacing, ListView scrollbar widths, and all HiDPI `kc_scale()` floor clamps across every tab.
+
 ## [2.8.3] - 2026-12-20
 
 ### Changed
