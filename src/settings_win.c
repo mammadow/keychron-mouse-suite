@@ -11,8 +11,10 @@
 #define KC_SETTINGS_SUBKEY        L"Software\\KeychronMouseSuite"
 #define KC_SETTINGS_LEGACY_SUBKEY L"Software\\KeychronBatteryTray"
 #define KC_RUN_SUBKEY             L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+#define KC_RUN_APPROVED_SUBKEY    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
 #define KC_RUN_VALUE              L"KeychronMouseSuite"
 #define KC_RUN_LEGACY_VALUE       L"KeychronBatteryTray"
+#define KC_MAX_LONG_PATH_CHARS    32768U
 
 static bool kc_reg_read_dword_at(const wchar_t *subkey, const wchar_t *name, DWORD *out) {
     DWORD val = 0;
@@ -147,80 +149,435 @@ void kc_settings_save(const kc_tray_settings_t *s) {
     kc_settings_save_at(KC_SETTINGS_SUBKEY, s);
 }
 
-static bool kc_run_value_present(const wchar_t *name) {
-    DWORD size = 0;
+static wchar_t *kc_get_module_path_alloc(void) {
+    size_t cap = (size_t)MAX_PATH;
+    while (cap <= KC_MAX_LONG_PATH_CHARS) {
+        wchar_t *buf = (wchar_t *)malloc(cap * sizeof(wchar_t));
+        if (!buf) {
+            return NULL;
+        }
+        DWORD len = GetModuleFileNameW(NULL, buf, (DWORD)cap);
+        if (len == 0U) {
+            free(buf);
+            return NULL;
+        }
+        if ((size_t)len < cap - 1U) {
+            buf[len] = L'\0';
+            return buf;
+        }
+        free(buf);
+        if (cap == KC_MAX_LONG_PATH_CHARS) {
+            break;
+        }
+        cap = (cap * 2U > KC_MAX_LONG_PATH_CHARS) ? KC_MAX_LONG_PATH_CHARS : (cap * 2U);
+    }
+    return NULL;
+}
+
+static wchar_t *kc_reg_read_sz_alloc(const wchar_t *subkey, const wchar_t *name) {
+    if (!subkey || !name) {
+        return NULL;
+    }
+    DWORD bytes = 0U;
     LSTATUS st = RegGetValueW(
         HKEY_CURRENT_USER,
-        KC_RUN_SUBKEY,
+        subkey,
         name,
         RRF_RT_REG_SZ,
         NULL,
         NULL,
-        &size);
-    if (st != ERROR_SUCCESS && st != ERROR_MORE_DATA) {
+        &bytes);
+    if ((st != ERROR_SUCCESS && st != ERROR_MORE_DATA) ||
+        bytes <= sizeof(wchar_t) ||
+        bytes > (DWORD)(KC_MAX_LONG_PATH_CHARS * sizeof(wchar_t))) {
+        return NULL;
+    }
+    size_t alloc_bytes = (size_t)bytes + sizeof(wchar_t);
+    wchar_t *buf = (wchar_t *)malloc(alloc_bytes);
+    if (!buf) {
+        return NULL;
+    }
+    DWORD read_bytes = bytes;
+    st = RegGetValueW(
+        HKEY_CURRENT_USER,
+        subkey,
+        name,
+        RRF_RT_REG_SZ,
+        NULL,
+        buf,
+        &read_bytes);
+    if (st != ERROR_SUCCESS || read_bytes <= sizeof(wchar_t)) {
+        free(buf);
+        return NULL;
+    }
+    buf[read_bytes / sizeof(wchar_t)] = L'\0';
+    if (buf[0] == L'\0') {
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
+static bool kc_startup_approved_at(const wchar_t *approved_subkey, const wchar_t *name) {
+    if (!approved_subkey || !name) {
+        return true;
+    }
+    uint8_t stack_buf[32];
+    DWORD sz = sizeof(stack_buf);
+    LSTATUS st = RegGetValueW(
+        HKEY_CURRENT_USER,
+        approved_subkey,
+        name,
+        RRF_RT_REG_BINARY,
+        NULL,
+        stack_buf,
+        &sz);
+    uint8_t first_byte = 0U;
+    if (st == ERROR_SUCCESS) {
+        if (sz < 4U) {
+            return true;
+        }
+        first_byte = stack_buf[0];
+    } else if (st == ERROR_MORE_DATA && sz > 0U && sz <= 4096U) {
+        uint8_t *heap_buf = (uint8_t *)malloc((size_t)sz);
+        if (!heap_buf) {
+            return true;
+        }
+        DWORD read_sz = sz;
+        st = RegGetValueW(
+            HKEY_CURRENT_USER,
+            approved_subkey,
+            name,
+            RRF_RT_REG_BINARY,
+            NULL,
+            heap_buf,
+            &read_sz);
+        bool have = (st == ERROR_SUCCESS && read_sz >= 4U);
+        if (have) {
+            first_byte = heap_buf[0];
+        }
+        free(heap_buf);
+        if (!have) {
+            return true;
+        }
+    } else {
+        return true;
+    }
+    /* Windows stores odd leading byte (0x03/0x07...) when disabled in Task Manager / Settings. */
+    return (first_byte & 0x01U) == 0U;
+}
+
+static wchar_t *kc_extract_cmd_exe_alloc(const wchar_t *cmd) {
+    if (!cmd) {
+        return NULL;
+    }
+    const wchar_t *p = cmd;
+    while (*p == L' ' || *p == L'\t') {
+        p++;
+    }
+    if (*p == L'\0') {
+        return NULL;
+    }
+
+    const wchar_t *end = NULL;
+    if (*p == L'"') {
+        p++;
+        const wchar_t *q = wcschr(p, L'"');
+        if (!q || q == p) {
+            return NULL;
+        }
+        end = q;
+    } else {
+        const wchar_t *s = p;
+        while (*s != L'\0') {
+            if (s[0] == L'.' &&
+                (s[1] == L'e' || s[1] == L'E') &&
+                (s[2] == L'x' || s[2] == L'X') &&
+                (s[3] == L'e' || s[3] == L'E') &&
+                (s[4] == L'\0' || s[4] == L' ' || s[4] == L'\t')) {
+                end = s + 4;
+                break;
+            }
+            s++;
+        }
+        if (!end) {
+            s = p;
+            while (*s != L'\0' && *s != L' ' && *s != L'\t') {
+                s++;
+            }
+            end = s;
+        }
+        if (end == p) {
+            return NULL;
+        }
+    }
+
+    size_t len = (size_t)(end - p);
+    wchar_t *out = (wchar_t *)malloc((len + 1U) * sizeof(wchar_t));
+    if (!out) {
+        return NULL;
+    }
+    memcpy(out, p, len * sizeof(wchar_t));
+    out[len] = L'\0';
+    return out;
+}
+
+static wchar_t *kc_normalize_path_alloc(const wchar_t *path) {
+    if (!path || path[0] == L'\0') {
+        return NULL;
+    }
+    const wchar_t *p = path;
+    if (p[0] == L'\\' && p[1] == L'\\' && p[2] == L'?' && p[3] == L'\\' &&
+        p[4] != L'\0' && p[5] == L':') {
+        p += 4;
+    }
+    size_t len = wcslen(p);
+    if (len == 0U) {
+        return NULL;
+    }
+    wchar_t *out = (wchar_t *)malloc((len + 1U) * sizeof(wchar_t));
+    if (!out) {
+        return NULL;
+    }
+    for (size_t i = 0U; i < len; ++i) {
+        out[i] = (p[i] == L'/') ? L'\\' : p[i];
+    }
+    out[len] = L'\0';
+    return out;
+}
+
+static bool kc_paths_equal_w(const wchar_t *a, const wchar_t *b) {
+    wchar_t *na = kc_normalize_path_alloc(a);
+    wchar_t *nb = kc_normalize_path_alloc(b);
+    bool eq = false;
+    if (na && nb) {
+        eq = (CompareStringOrdinal(na, -1, nb, -1, TRUE) == CSTR_EQUAL);
+    }
+    free(na);
+    free(nb);
+    return eq;
+}
+
+static bool kc_run_entry_matches_exe(const wchar_t *run_subkey,
+                                     const wchar_t *name,
+                                     const wchar_t *exe_path) {
+    wchar_t *cmd = kc_reg_read_sz_alloc(run_subkey, name);
+    if (!cmd) {
         return false;
     }
-    return size > sizeof(wchar_t);
-}
-
-bool kc_autostart_is_enabled(void) {
-    return kc_run_value_present(KC_RUN_VALUE) || kc_run_value_present(KC_RUN_LEGACY_VALUE);
-}
-
-bool kc_autostart_set(bool enable, uint16_t vid, uint16_t pid, int interface_num) {
-    HKEY key = NULL;
-    LSTATUS open_st;
-    if (enable) {
-        open_st = RegCreateKeyExW(HKEY_CURRENT_USER, KC_RUN_SUBKEY, 0, NULL, 0,
-                                  KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &key, NULL);
-    } else {
-        open_st = RegOpenKeyExW(HKEY_CURRENT_USER, KC_RUN_SUBKEY, 0,
-                                KEY_QUERY_VALUE | KEY_SET_VALUE, &key);
+    wchar_t *stored = kc_extract_cmd_exe_alloc(cmd);
+    free(cmd);
+    if (!stored) {
+        return false;
     }
-    if (open_st != ERROR_SUCCESS) {
-        return !enable && (open_st == ERROR_FILE_NOT_FOUND);
+    bool eq = kc_paths_equal_w(stored, exe_path);
+    free(stored);
+    return eq;
+}
+
+bool kc_autostart_is_enabled_at(const wchar_t *run_subkey,
+                                const wchar_t *approved_subkey,
+                                const wchar_t *exe_path) {
+    if (!run_subkey || !exe_path || exe_path[0] == L'\0') {
+        return false;
+    }
+    wchar_t *primary = kc_reg_read_sz_alloc(run_subkey, KC_RUN_VALUE);
+    if (primary) {
+        free(primary);
+        return kc_startup_approved_at(approved_subkey, KC_RUN_VALUE) &&
+               kc_run_entry_matches_exe(run_subkey, KC_RUN_VALUE, exe_path);
+    }
+    wchar_t *legacy = kc_reg_read_sz_alloc(run_subkey, KC_RUN_LEGACY_VALUE);
+    if (legacy) {
+        free(legacy);
+        return kc_startup_approved_at(approved_subkey, KC_RUN_LEGACY_VALUE) &&
+               kc_run_entry_matches_exe(run_subkey, KC_RUN_LEGACY_VALUE, exe_path);
+    }
+    return false;
+}
+
+bool kc_autostart_set_at(const wchar_t *run_subkey,
+                         const wchar_t *approved_subkey,
+                         const wchar_t *exe_path,
+                         bool enable,
+                         uint16_t vid,
+                         uint16_t pid,
+                         int interface_num) {
+    if (!run_subkey) {
+        return false;
     }
 
     if (!enable) {
-        RegDeleteValueW(key, KC_RUN_VALUE);
-        RegDeleteValueW(key, KC_RUN_LEGACY_VALUE);
-        RegCloseKey(key);
-        return true;
-    }
-
-    bool ok = false;
-    wchar_t exe_path[MAX_PATH];
-    DWORD len = GetModuleFileNameW(NULL, exe_path, MAX_PATH);
-    if (len > 0U && len < MAX_PATH) {
-        wchar_t cmd[MAX_PATH + 80];
-        size_t cap = sizeof(cmd) / sizeof(cmd[0]);
-        int pos = _snwprintf(cmd, cap, L"\"%ls\"", exe_path);
-        if (pos > 0 && (size_t)pos < cap && vid != KEYCHRON_VID && vid != 0U) {
-            int n = _snwprintf(cmd + pos, cap - (size_t)pos, L" --vid 0x%04x", vid);
-            if (n > 0) pos += n;
-        }
-        if (pos > 0 && (size_t)pos < cap && pid != 0U) {
-            int n = _snwprintf(cmd + pos, cap - (size_t)pos, L" --pid 0x%04x", pid);
-            if (n > 0) pos += n;
-        }
-        if (pos > 0 && (size_t)pos < cap && interface_num >= 0 && interface_num <= 255) {
-            _snwprintf(cmd + pos, cap - (size_t)pos, L" --interface %d", interface_num);
-        }
-        cmd[cap - 1U] = L'\0';
-        DWORD bytes = (DWORD)((wcslen(cmd) + 1U) * sizeof(wchar_t));
-        if (RegSetValueExW(key, KC_RUN_VALUE, 0, REG_SZ, (const BYTE *)cmd, bytes) == ERROR_SUCCESS) {
-            RegDeleteValueW(key, KC_RUN_LEGACY_VALUE);
+        HKEY key = NULL;
+        LSTATUS open_st = RegOpenKeyExW(HKEY_CURRENT_USER, run_subkey, 0,
+                                        KEY_QUERY_VALUE | KEY_SET_VALUE, &key);
+        bool ok = false;
+        if (open_st == ERROR_SUCCESS) {
+            LSTATUS d1 = RegDeleteValueW(key, KC_RUN_VALUE);
+            LSTATUS d2 = RegDeleteValueW(key, KC_RUN_LEGACY_VALUE);
+            RegCloseKey(key);
+            ok = (d1 == ERROR_SUCCESS || d1 == ERROR_FILE_NOT_FOUND) &&
+                 (d2 == ERROR_SUCCESS || d2 == ERROR_FILE_NOT_FOUND);
+        } else if (open_st == ERROR_FILE_NOT_FOUND) {
             ok = true;
         }
+        if (approved_subkey) {
+            HKEY akey = NULL;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, approved_subkey, 0,
+                              KEY_SET_VALUE, &akey) == ERROR_SUCCESS) {
+                RegDeleteValueW(akey, KC_RUN_VALUE);
+                RegDeleteValueW(akey, KC_RUN_LEGACY_VALUE);
+                RegCloseKey(akey);
+            }
+        }
+        return ok;
+    }
+
+    if (!exe_path || exe_path[0] == L'\0' || wcschr(exe_path, L'"') != NULL) {
+        return false;
+    }
+    size_t exe_len = wcslen(exe_path);
+    if (exe_len == 0U || exe_len >= KC_MAX_LONG_PATH_CHARS - 96U) {
+        return false;
+    }
+
+    size_t cap = exe_len + 96U;
+    wchar_t *cmd = (wchar_t *)malloc(cap * sizeof(wchar_t));
+    if (!cmd) {
+        return false;
+    }
+    int pos = _snwprintf(cmd, cap, L"\"%ls\"", exe_path);
+    if (pos <= 0 || (size_t)pos >= cap) {
+        free(cmd);
+        return false;
+    }
+    if (vid != KEYCHRON_VID && vid != 0U) {
+        int n = _snwprintf(cmd + pos, cap - (size_t)pos, L" --vid 0x%04x", vid);
+        if (n <= 0 || (size_t)(pos + n) >= cap) {
+            free(cmd);
+            return false;
+        }
+        pos += n;
+    }
+    if (pid != 0U) {
+        int n = _snwprintf(cmd + pos, cap - (size_t)pos, L" --pid 0x%04x", pid);
+        if (n <= 0 || (size_t)(pos + n) >= cap) {
+            free(cmd);
+            return false;
+        }
+        pos += n;
+    }
+    if (interface_num >= 0 && interface_num <= 255) {
+        int n = _snwprintf(cmd + pos, cap - (size_t)pos, L" --interface %d", interface_num);
+        if (n <= 0 || (size_t)(pos + n) >= cap) {
+            free(cmd);
+            return false;
+        }
+        pos += n;
+    }
+    cmd[cap - 1U] = L'\0';
+
+    HKEY key = NULL;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, run_subkey, 0, NULL, 0,
+                        KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &key, NULL) != ERROR_SUCCESS) {
+        free(cmd);
+        return false;
+    }
+    DWORD bytes = (DWORD)((wcslen(cmd) + 1U) * sizeof(wchar_t));
+    bool wrote = (RegSetValueExW(key, KC_RUN_VALUE, 0, REG_SZ, (const BYTE *)cmd, bytes) == ERROR_SUCCESS);
+    if (wrote) {
+        RegDeleteValueW(key, KC_RUN_LEGACY_VALUE);
     }
     RegCloseKey(key);
+    free(cmd);
+    if (!wrote) {
+        return false;
+    }
+
+    if (approved_subkey) {
+        HKEY akey = NULL;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, approved_subkey, 0,
+                          KEY_SET_VALUE, &akey) == ERROR_SUCCESS) {
+            RegDeleteValueW(akey, KC_RUN_VALUE);
+            RegDeleteValueW(akey, KC_RUN_LEGACY_VALUE);
+            RegCloseKey(akey);
+        }
+        if (!kc_startup_approved_at(approved_subkey, KC_RUN_VALUE)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void kc_autostart_migrate_at(const wchar_t *run_subkey,
+                             const wchar_t *approved_subkey,
+                             const wchar_t *exe_path,
+                             uint16_t vid,
+                             uint16_t pid,
+                             int interface_num) {
+    if (!run_subkey || !exe_path || exe_path[0] == L'\0') {
+        return;
+    }
+    wchar_t *primary = kc_reg_read_sz_alloc(run_subkey, KC_RUN_VALUE);
+    if (primary) {
+        if (kc_startup_approved_at(approved_subkey, KC_RUN_VALUE)) {
+            wchar_t *stored = kc_extract_cmd_exe_alloc(primary);
+            if (stored && !kc_paths_equal_w(stored, exe_path)) {
+                DWORD attr = GetFileAttributesW(stored);
+                bool exists = (attr != INVALID_FILE_ATTRIBUTES &&
+                               (attr & FILE_ATTRIBUTE_DIRECTORY) == 0U);
+                if (!exists) {
+                    (void)kc_autostart_set_at(run_subkey, approved_subkey, exe_path,
+                                              true, vid, pid, interface_num);
+                }
+            }
+            free(stored);
+        }
+        free(primary);
+        return;
+    }
+    wchar_t *legacy = kc_reg_read_sz_alloc(run_subkey, KC_RUN_LEGACY_VALUE);
+    if (legacy) {
+        free(legacy);
+        if (kc_startup_approved_at(approved_subkey, KC_RUN_LEGACY_VALUE)) {
+            (void)kc_autostart_set_at(run_subkey, approved_subkey, exe_path,
+                                      true, vid, pid, interface_num);
+        }
+    }
+}
+
+bool kc_autostart_is_enabled(void) {
+    wchar_t *exe = kc_get_module_path_alloc();
+    if (!exe) {
+        return false;
+    }
+    bool en = kc_autostart_is_enabled_at(KC_RUN_SUBKEY, KC_RUN_APPROVED_SUBKEY, exe);
+    free(exe);
+    return en;
+}
+
+bool kc_autostart_set(bool enable, uint16_t vid, uint16_t pid, int interface_num) {
+    if (!enable) {
+        return kc_autostart_set_at(KC_RUN_SUBKEY, KC_RUN_APPROVED_SUBKEY, NULL,
+                                   false, vid, pid, interface_num);
+    }
+    wchar_t *exe = kc_get_module_path_alloc();
+    if (!exe) {
+        return false;
+    }
+    bool ok = kc_autostart_set_at(KC_RUN_SUBKEY, KC_RUN_APPROVED_SUBKEY, exe,
+                                  true, vid, pid, interface_num);
+    free(exe);
     return ok;
 }
 
 void kc_autostart_migrate_legacy_if_needed(uint16_t vid, uint16_t pid, int interface_num) {
-    if (!kc_run_value_present(KC_RUN_VALUE) && kc_run_value_present(KC_RUN_LEGACY_VALUE)) {
-        (void)kc_autostart_set(true, vid, pid, interface_num);
+    wchar_t *exe = kc_get_module_path_alloc();
+    if (!exe) {
+        return;
     }
+    kc_autostart_migrate_at(KC_RUN_SUBKEY, KC_RUN_APPROVED_SUBKEY, exe, vid, pid, interface_num);
+    free(exe);
 }
 
 void kc_protector_load_migrating(const wchar_t *primary_subkey,

@@ -42,6 +42,24 @@ bool kc_autostart_is_enabled(void);
 bool kc_autostart_set(bool enable, uint16_t vid, uint16_t pid, int interface_num);
 void kc_autostart_migrate_legacy_if_needed(uint16_t vid, uint16_t pid, int interface_num);
 
+/** Testable subkey- and executable-parameterized variants of Windows startup registration. */
+bool kc_autostart_is_enabled_at(const wchar_t *run_subkey,
+                                const wchar_t *approved_subkey,
+                                const wchar_t *exe_path);
+bool kc_autostart_set_at(const wchar_t *run_subkey,
+                         const wchar_t *approved_subkey,
+                         const wchar_t *exe_path,
+                         bool enable,
+                         uint16_t vid,
+                         uint16_t pid,
+                         int interface_num);
+void kc_autostart_migrate_at(const wchar_t *run_subkey,
+                             const wchar_t *approved_subkey,
+                             const wchar_t *exe_path,
+                             uint16_t vid,
+                             uint16_t pid,
+                             int interface_num);
+
 /** Write UTF-8 payload atomically using a temporary file and Write-Through rename. */
 bool kc_write_file_atomic_w(const wchar_t *path, const char *data, size_t len);
 

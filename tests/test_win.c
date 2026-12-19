@@ -373,6 +373,120 @@ int main(void) {
         RegDeleteKeyW(HKEY_CURRENT_USER, s_new);
     }
 
+    /* Verify Windows autostart registration on PID-isolated Run & StartupApproved subkeys. */
+    {
+        wchar_t r_key[96], a_key[96];
+        _snwprintf(r_key, 96, L"Software\\KeychronMouseSuite_TestRun_%lu", (unsigned long)pid);
+        _snwprintf(a_key, 96, L"Software\\KeychronMouseSuite_TestApproved_%lu", (unsigned long)pid);
+        r_key[95] = L'\0';
+        a_key[95] = L'\0';
+        RegDeleteKeyW(HKEY_CURRENT_USER, r_key);
+        RegDeleteKeyW(HKEY_CURRENT_USER, a_key);
+
+        const wchar_t *exe_main = L"C:\\Program Files\\Keychron Mouse Suite\\keychron-battery-tray.exe";
+        const wchar_t *exe_alt_fmt = L"c:/program files/keychron mouse suite/KEYCHRON-BATTERY-TRAY.EXE";
+        const wchar_t *exe_moved_old = L"C:\\nonexistent_kc_moved_999\\keychron-battery-tray.exe";
+
+        /* 1. Fresh keys absent */
+        KC_CHECK(!kc_autostart_is_enabled_at(r_key, a_key, exe_main));
+        KC_CHECK(kc_autostart_set_at(r_key, a_key, exe_main, false, KEYCHRON_VID, 0U, -1));
+
+        /* 2. Enable with spaces + pinned PID/interface */
+        KC_CHECK(kc_autostart_set_at(r_key, a_key, exe_main, true, KEYCHRON_VID, 0xD028U, 4));
+        KC_CHECK(kc_autostart_is_enabled_at(r_key, a_key, exe_main));
+        KC_CHECK(kc_autostart_is_enabled_at(r_key, a_key, exe_alt_fmt));
+        KC_CHECK(!kc_autostart_is_enabled_at(r_key, a_key, exe_moved_old));
+        wchar_t raw_cmd[512] = L"";
+        DWORD raw_sz = sizeof(raw_cmd);
+        KC_CHECK(RegGetValueW(HKEY_CURRENT_USER, r_key, L"KeychronMouseSuite",
+                              RRF_RT_REG_SZ, NULL, raw_cmd, &raw_sz) == ERROR_SUCCESS);
+        KC_CHECK(wcscmp(raw_cmd,
+                        L"\"C:\\Program Files\\Keychron Mouse Suite\\keychron-battery-tray.exe\" --pid 0xd028 --interface 4") == 0);
+
+        /* 3. StartupApproved\Run disabled (0x03...) and re-enable clears it */
+        uint8_t dis_bytes[12] = {0x03U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U};
+        uint8_t en_bytes[12] = {0x02U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U};
+        HKEY ah = NULL;
+        KC_CHECK(RegCreateKeyExW(HKEY_CURRENT_USER, a_key, 0, NULL, 0, KEY_SET_VALUE, NULL, &ah, NULL) == ERROR_SUCCESS);
+        KC_CHECK(RegSetValueExW(ah, L"KeychronMouseSuite", 0, REG_BINARY, dis_bytes, sizeof(dis_bytes)) == ERROR_SUCCESS);
+        RegCloseKey(ah);
+        KC_CHECK(!kc_autostart_is_enabled_at(r_key, a_key, exe_main));
+        kc_autostart_migrate_at(r_key, a_key, exe_main, KEYCHRON_VID, 0U, -1);
+        KC_CHECK(!kc_autostart_is_enabled_at(r_key, a_key, exe_main));
+        KC_CHECK(kc_autostart_set_at(r_key, a_key, exe_main, true, KEYCHRON_VID, 0U, -1));
+        KC_CHECK(kc_autostart_is_enabled_at(r_key, a_key, exe_main));
+        KC_CHECK(RegCreateKeyExW(HKEY_CURRENT_USER, a_key, 0, NULL, 0, KEY_SET_VALUE, NULL, &ah, NULL) == ERROR_SUCCESS);
+        KC_CHECK(RegSetValueExW(ah, L"KeychronMouseSuite", 0, REG_BINARY, en_bytes, sizeof(en_bytes)) == ERROR_SUCCESS);
+        RegCloseKey(ah);
+        KC_CHECK(kc_autostart_is_enabled_at(r_key, a_key, exe_main));
+
+        /* 4. Moved dead path auto-heals; existing other install is NOT hijacked */
+        KC_CHECK(kc_autostart_set_at(r_key, a_key, exe_moved_old, true, KEYCHRON_VID, 0U, -1));
+        KC_CHECK(!kc_autostart_is_enabled_at(r_key, a_key, exe_main));
+        kc_autostart_migrate_at(r_key, a_key, exe_main, KEYCHRON_VID, 0U, -1);
+        KC_CHECK(kc_autostart_is_enabled_at(r_key, a_key, exe_main));
+
+        wchar_t other_exe[MAX_PATH];
+        _snwprintf(other_exe, MAX_PATH, L"%ls\\kc_other_tray_%lu.exe", tmp_dir, (unsigned long)pid);
+        other_exe[MAX_PATH - 1U] = L'\0';
+        HANDLE ho = CreateFileW(other_exe, GENERIC_WRITE, 0U, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        KC_CHECK(ho != INVALID_HANDLE_VALUE);
+        CloseHandle(ho);
+        KC_CHECK(kc_autostart_set_at(r_key, a_key, other_exe, true, KEYCHRON_VID, 0U, -1));
+        kc_autostart_migrate_at(r_key, a_key, exe_main, KEYCHRON_VID, 0U, -1);
+        KC_CHECK(kc_autostart_is_enabled_at(r_key, a_key, other_exe));
+        KC_CHECK(!kc_autostart_is_enabled_at(r_key, a_key, exe_main));
+        DeleteFileW(other_exe);
+
+        /* 5. Legacy KeychronBatteryTray migration respects StartupApproved\Run */
+        KC_CHECK(kc_autostart_set_at(r_key, a_key, NULL, false, KEYCHRON_VID, 0U, -1));
+        HKEY rh = NULL;
+        const wchar_t *leg_cmd = L"\"C:\\old\\keychron-battery-tray.exe\"";
+        KC_CHECK(RegCreateKeyExW(HKEY_CURRENT_USER, r_key, 0, NULL, 0, KEY_SET_VALUE, NULL, &rh, NULL) == ERROR_SUCCESS);
+        KC_CHECK(RegSetValueExW(rh, L"KeychronBatteryTray", 0, REG_SZ,
+                                (const BYTE *)leg_cmd, (DWORD)((wcslen(leg_cmd) + 1U) * sizeof(wchar_t))) == ERROR_SUCCESS);
+        RegCloseKey(rh);
+        KC_CHECK(RegCreateKeyExW(HKEY_CURRENT_USER, a_key, 0, NULL, 0, KEY_SET_VALUE, NULL, &ah, NULL) == ERROR_SUCCESS);
+        KC_CHECK(RegSetValueExW(ah, L"KeychronBatteryTray", 0, REG_BINARY, dis_bytes, sizeof(dis_bytes)) == ERROR_SUCCESS);
+        RegCloseKey(ah);
+        kc_autostart_migrate_at(r_key, a_key, exe_main, KEYCHRON_VID, 0U, -1);
+        KC_CHECK(!kc_autostart_is_enabled_at(r_key, a_key, exe_main));
+        KC_CHECK(RegOpenKeyExW(HKEY_CURRENT_USER, a_key, 0, KEY_SET_VALUE, &ah) == ERROR_SUCCESS);
+        RegDeleteValueW(ah, L"KeychronBatteryTray");
+        RegCloseKey(ah);
+        kc_autostart_migrate_at(r_key, a_key, exe_main, KEYCHRON_VID, 0U, -1);
+        KC_CHECK(kc_autostart_is_enabled_at(r_key, a_key, exe_main));
+        DWORD leg_sz = 0U;
+        KC_CHECK(RegGetValueW(HKEY_CURRENT_USER, r_key, L"KeychronBatteryTray",
+                              RRF_RT_REG_SZ, NULL, NULL, &leg_sz) == ERROR_FILE_NOT_FOUND);
+
+        /* 6. Long path (> MAX_PATH) + quote-injection rejection + disable cleanup */
+        wchar_t long_path[384];
+        size_t lp_pos = (size_t)_snwprintf(long_path, 384, L"C:\\");
+        while (lp_pos + 24U < 296U) {
+            int n = _snwprintf(long_path + lp_pos, 384U - lp_pos, L"nested_folder_segment\\");
+            KC_CHECK(n > 0);
+            lp_pos += (size_t)n;
+        }
+        _snwprintf(long_path + lp_pos, 384U - lp_pos, L"keychron-battery-tray.exe");
+        long_path[383] = L'\0';
+        KC_CHECK(wcslen(long_path) > (size_t)MAX_PATH);
+        KC_CHECK(kc_autostart_set_at(r_key, a_key, long_path, true, KEYCHRON_VID, 0U, -1));
+        KC_CHECK(kc_autostart_is_enabled_at(r_key, a_key, long_path));
+        KC_CHECK(!kc_autostart_set_at(r_key, a_key, L"C:\\bad\"path\\tray.exe", true, KEYCHRON_VID, 0U, -1));
+        KC_CHECK(RegCreateKeyExW(HKEY_CURRENT_USER, a_key, 0, NULL, 0, KEY_SET_VALUE, NULL, &ah, NULL) == ERROR_SUCCESS);
+        KC_CHECK(RegSetValueExW(ah, L"KeychronMouseSuite", 0, REG_BINARY, dis_bytes, sizeof(dis_bytes)) == ERROR_SUCCESS);
+        RegCloseKey(ah);
+        KC_CHECK(kc_autostart_set_at(r_key, a_key, NULL, false, KEYCHRON_VID, 0U, -1));
+        KC_CHECK(!kc_autostart_is_enabled_at(r_key, a_key, long_path));
+        DWORD ap_sz = 0U;
+        KC_CHECK(RegGetValueW(HKEY_CURRENT_USER, a_key, L"KeychronMouseSuite",
+                              RRF_RT_REG_BINARY, NULL, NULL, &ap_sz) == ERROR_FILE_NOT_FOUND);
+
+        RegDeleteKeyW(HKEY_CURRENT_USER, a_key);
+        RegDeleteKeyW(HKEY_CURRENT_USER, r_key);
+    }
+
     /* Verify SHA-256 on empty file and nonexistent file, plus UTF-8/16 truncation preservation. */
     {
         wchar_t empty_f[MAX_PATH];

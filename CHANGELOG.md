@@ -2,6 +2,15 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.4.1] - 2026-12-20
+
+### Fixed
+- **Windows Startup Detection, `StartupApproved`, Relocation & Long Paths (`src/settings_win.h`, `src/settings_win.c`, `tests/test_win.c`)**:
+  - Added `kc_autostart_is_enabled_at`, `kc_autostart_set_at`, and `kc_autostart_migrate_at` to accurately inspect and clear Task Manager `StartupApproved\Run` disable flags when checking or enabling Run at Windows startup.
+  - Switched executable path matching to case-insensitive normalized `CompareStringOrdinal`, and auto-healed moved/missing startup entries on launch without hijacking another existing installation.
+  - Replaced fixed `MAX_PATH` buffers with dynamic allocation up to `32,768` characters and rejected embedded quotes to prevent command-line quote injection.
+  - Added PID-isolated Registry tests covering all startup edge cases.
+
 ## [2.4.0] - 2026-12-19
 
 ### Added
