@@ -8,33 +8,145 @@
 #define KC_OSD_FADE_IN_MS     120ULL
 #define KC_OSD_HOLD_MS        1500ULL
 #define KC_OSD_FADE_OUT_MS    250ULL
-#define KC_OSD_TARGET_ALPHA   242U
+#define KC_OSD_TARGET_ALPHA   250U
 
 static int kc_osd_scale(const kc_osd_t *osd, int px) {
     UINT dpi = (osd && osd->dpi >= 96U) ? osd->dpi : 96U;
     return MulDiv(px, (int)dpi, 96);
 }
 
-static COLORREF kc_osd_blend(COLORREF fg, COLORREF bg, int pct) {
-    int inv = 100 - pct;
-    BYTE r = (BYTE)((GetRValue(fg) * pct + GetRValue(bg) * inv + 50) / 100);
-    BYTE g = (BYTE)((GetGValue(fg) * pct + GetGValue(bg) * inv + 50) / 100);
-    BYTE b = (BYTE)((GetBValue(fg) * pct + GetBValue(bg) * inv + 50) / 100);
-    return RGB(r, g, b);
+typedef struct kc_osd_aa2x {
+    HDC dc;
+    HBITMAP bmp;
+    HGDIOBJ old_bmp;
+    uint32_t *px;
+    int w;
+    int h;
+} kc_osd_aa2x_t;
+
+static bool kc_osd_aa2x_begin(kc_osd_aa2x_t *aa, HDC ref_hdc, int w, int h, COLORREF bg) {
+    memset(aa, 0, sizeof(*aa));
+    if (!ref_hdc || w <= 0 || h <= 0) {
+        return false;
+    }
+    int sw = w * 2;
+    int sh = h * 2;
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = sw;
+    bi.bmiHeader.biHeight = -sh;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void *bits = NULL;
+    aa->bmp = CreateDIBSection(ref_hdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!aa->bmp || !bits) {
+        if (aa->bmp) DeleteObject(aa->bmp);
+        memset(aa, 0, sizeof(*aa));
+        return false;
+    }
+    aa->dc = CreateCompatibleDC(ref_hdc);
+    if (!aa->dc) {
+        DeleteObject(aa->bmp);
+        memset(aa, 0, sizeof(*aa));
+        return false;
+    }
+    aa->old_bmp = SelectObject(aa->dc, aa->bmp);
+    aa->px = (uint32_t *)bits;
+    aa->w = sw;
+    aa->h = sh;
+
+    uint32_t fill = 0xFF000000U |
+                    ((uint32_t)GetRValue(bg) << 16) |
+                    ((uint32_t)GetGValue(bg) << 8) |
+                    (uint32_t)GetBValue(bg);
+    size_t n = (size_t)sw * (size_t)sh;
+    for (size_t i = 0U; i < n; ++i) {
+        aa->px[i] = fill;
+    }
+    return true;
 }
 
-static int kc_osd_led_area_width(const kc_osd_t *osd, int *out_cap_w) {
-    if (!osd || osd->led_count == 0U) {
-        if (out_cap_w) *out_cap_w = 0;
-        return 0;
+static void kc_osd_aa2x_end(kc_osd_aa2x_t *aa, HDC dst_hdc, int dst_x, int dst_y) {
+    if (!aa || !aa->dc || !aa->px || !dst_hdc) {
+        return;
     }
-    int n = (osd->led_count <= KC_OSD_MAX_LEDS) ? (int)osd->led_count : (int)KC_OSD_MAX_LEDS;
-    int dot_d = kc_osd_scale(osd, 12);
-    int dot_gap = kc_osd_scale(osd, 7);
-    int cap_pad = kc_osd_scale(osd, 10);
-    int cap_w = 2 * cap_pad + n * dot_d + (n - 1) * dot_gap;
-    if (out_cap_w) *out_cap_w = cap_w;
-    return cap_w + kc_osd_scale(osd, 12);
+    GdiFlush();
+    int dw = aa->w / 2;
+    int dh = aa->h / 2;
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = dw;
+    bi.bmiHeader.biHeight = -dh;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void *dbits = NULL;
+    HBITMAP dbmp = CreateDIBSection(dst_hdc, &bi, DIB_RGB_COLORS, &dbits, NULL, 0);
+    HDC ddc = CreateCompatibleDC(dst_hdc);
+    if (dbmp && dbits && ddc) {
+        HGDIOBJ old_d = SelectObject(ddc, dbmp);
+        uint32_t *out = (uint32_t *)dbits;
+        int sw = aa->w;
+        for (int y = 0; y < dh; ++y) {
+            const uint32_t *r0 = aa->px + (size_t)(y * 2) * (size_t)sw;
+            const uint32_t *r1 = r0 + sw;
+            uint32_t *drow = out + (size_t)y * (size_t)dw;
+            for (int x = 0; x < dw; ++x) {
+                uint32_t p00 = r0[x * 2];
+                uint32_t p01 = r0[x * 2 + 1];
+                uint32_t p10 = r1[x * 2];
+                uint32_t p11 = r1[x * 2 + 1];
+                uint32_t r = (((p00 >> 16) & 0xFFU) + ((p01 >> 16) & 0xFFU) +
+                              ((p10 >> 16) & 0xFFU) + ((p11 >> 16) & 0xFFU) + 2U) >> 2;
+                uint32_t g = (((p00 >> 8) & 0xFFU) + ((p01 >> 8) & 0xFFU) +
+                              ((p10 >> 8) & 0xFFU) + ((p11 >> 8) & 0xFFU) + 2U) >> 2;
+                uint32_t b = ((p00 & 0xFFU) + (p01 & 0xFFU) +
+                              (p10 & 0xFFU) + (p11 & 0xFFU) + 2U) >> 2;
+                drow[x] = 0xFF000000U | (r << 16) | (g << 8) | b;
+            }
+        }
+        BitBlt(dst_hdc, dst_x, dst_y, dw, dh, ddc, 0, 0, SRCCOPY);
+        SelectObject(ddc, old_d);
+    }
+    if (ddc) DeleteDC(ddc);
+    if (dbmp) DeleteObject(dbmp);
+    SelectObject(aa->dc, aa->old_bmp);
+    DeleteObject(aa->bmp);
+    DeleteDC(aa->dc);
+    memset(aa, 0, sizeof(*aa));
+}
+
+static int CALLBACK kc_osd_enum_font_cb(const LOGFONTW *lf, const TEXTMETRICW *tm,
+                                        DWORD type, LPARAM lparam) {
+    (void)lf;
+    (void)tm;
+    (void)type;
+    bool *found = (bool *)lparam;
+    *found = true;
+    return 0;
+}
+
+static const wchar_t *kc_osd_font_name(void) {
+    static bool s_checked = false;
+    static bool s_has_var = false;
+    if (!s_checked) {
+        s_checked = true;
+        HDC hdc = GetDC(NULL);
+        if (hdc) {
+            LOGFONTW lf;
+            memset(&lf, 0, sizeof(lf));
+            lf.lfCharSet = DEFAULT_CHARSET;
+            wcsncpy(lf.lfFaceName, L"Segoe UI Variable Text", LF_FACESIZE - 1);
+            EnumFontFamiliesExW(hdc, &lf, kc_osd_enum_font_cb, (LPARAM)&s_has_var, 0);
+            ReleaseDC(NULL, hdc);
+        }
+    }
+    return s_has_var ? L"Segoe UI Variable Text" : L"Segoe UI";
 }
 
 static bool kc_osd_is_dark_theme(void) {
@@ -88,12 +200,13 @@ static void kc_osd_rebuild_fonts(kc_osd_t *osd) {
         DeleteObject(osd->font_sub);
         osd->font_sub = NULL;
     }
+    const wchar_t *face = kc_osd_font_name();
     osd->font_title = CreateFontW(-kc_osd_scale(osd, 15), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    osd->font_sub = CreateFontW(-kc_osd_scale(osd, 13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
+    osd->font_sub = CreateFontW(-kc_osd_scale(osd, 12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+                                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
 }
 
 static void kc_osd_measure_and_place(kc_osd_t *osd) {
@@ -137,14 +250,14 @@ static void kc_osd_measure_and_place(kc_osd_t *osd) {
         text_w = (sz1.cx > sz2.cx) ? sz1.cx : sz2.cx;
     }
 
-    int led_area_w = kc_osd_led_area_width(osd, NULL);
-    int min_w = kc_osd_scale(osd, 220);
-    int max_w = kc_osd_scale(osd, 460);
-    int pad_w = kc_osd_scale(osd, 42);
-    int w = text_w + pad_w + led_area_w;
+    /* Single left LED indicator: pad_l(14) + bar(6) + gap(12) + text + pad_r(16) */
+    int min_w = kc_osd_scale(osd, 200);
+    int max_w = kc_osd_scale(osd, 420);
+    int pad_w = kc_osd_scale(osd, 48);
+    int w = text_w + pad_w;
     if (w < min_w) w = min_w;
     if (w > max_w) w = max_w;
-    int h = kc_osd_scale(osd, (osd->subtitle[0] != L'\0') ? 58 : 44);
+    int h = kc_osd_scale(osd, (osd->subtitle[0] != L'\0') ? 56 : 42);
 
     osd->width_px = w;
     osd->height_px = h;
@@ -179,73 +292,96 @@ static void kc_osd_paint(kc_osd_t *osd, HDC hdc) {
     }
     HGDIOBJ obmp = SelectObject(mem, bmp);
 
-    COLORREF bg = osd->dark_mode ? RGB(20, 23, 30) : RGB(248, 249, 252);
-    COLORREF border = osd->dark_mode ? RGB(52, 59, 76) : RGB(208, 214, 226);
-    COLORREF fg_title = osd->dark_mode ? RGB(244, 246, 250) : RGB(24, 28, 36);
-    COLORREF fg_sub = osd->dark_mode ? RGB(166, 175, 194) : RGB(88, 96, 114);
-    COLORREF accent = (osd->accent != 0U) ? osd->accent : RGB(255, 106, 43);
+    COLORREF bg = osd->dark_mode ? RGB(24, 24, 28) : RGB(252, 252, 254);
+    COLORREF border = osd->dark_mode ? RGB(56, 56, 64) : RGB(214, 214, 222);
+    COLORREF fg_title = osd->dark_mode ? RGB(244, 244, 247) : RGB(24, 24, 27);
+    COLORREF fg_sub = osd->dark_mode ? RGB(154, 154, 166) : RGB(100, 100, 112);
+    COLORREF accent = (osd->accent != 0U) ? osd->accent : RGB(255, 107, 58);
 
-    HBRUSH bg_br = CreateSolidBrush(bg);
-    FillRect(mem, &rc, bg_br);
-    DeleteObject(bg_br);
-
-    HBRUSH bd_br = CreateSolidBrush(border);
-    FrameRect(mem, &rc, bd_br);
-    DeleteObject(bd_br);
-
-    int bar_w = kc_osd_scale(osd, 4);
-    int bar_pad = kc_osd_scale(osd, 10);
-    RECT bar_rc = {
-        kc_osd_scale(osd, 10),
-        bar_pad,
-        kc_osd_scale(osd, 10) + bar_w,
-        h - bar_pad
-    };
     uint8_t nleds = (osd->led_count <= KC_OSD_MAX_LEDS) ? osd->led_count : (uint8_t)KC_OSD_MAX_LEDS;
-    if (nleds == 0U) {
-        HBRUSH ac_br = CreateSolidBrush(accent);
+    int pad_l = kc_osd_scale(osd, 14);
+    int bar_w = kc_osd_scale(osd, (nleds == 0U) ? 4 : 6);
+    int bar_x = pad_l;
+    int bar_total_h = kc_osd_scale(osd, 26);
+    int bar_top = (h - bar_total_h) / 2;
+
+    /* Draw background, hairline border, and crisp pure-color LED pill(s) with 2x AA */
+    kc_osd_aa2x_t aa;
+    if (kc_osd_aa2x_begin(&aa, hdc, w, h, bg)) {
+        HBRUSH bd_br = CreateSolidBrush(bg);
+        HPEN bd_pen = CreatePen(PS_SOLID, 2, border);
+        HGDIOBJ ob = SelectObject(aa.dc, bd_br);
+        HGDIOBJ op = SelectObject(aa.dc, bd_pen);
+        int corner_r = kc_osd_scale(osd, 10) * 2;
+        RoundRect(aa.dc, 1, 1, aa.w - 1, aa.h - 1, corner_r, corner_r);
+        SelectObject(aa.dc, ob);
+        SelectObject(aa.dc, op);
+        DeleteObject(bd_br);
+        DeleteObject(bd_pen);
+
+        if (nleds == 0U) {
+            HBRUSH pbr = CreateSolidBrush(accent);
+            HPEN ppen = CreatePen(PS_SOLID, 1, accent);
+            ob = SelectObject(aa.dc, pbr);
+            op = SelectObject(aa.dc, ppen);
+            RoundRect(aa.dc, bar_x * 2, bar_top * 2,
+                      (bar_x + bar_w) * 2, (bar_top + bar_total_h) * 2,
+                      bar_w * 2, bar_w * 2);
+            SelectObject(aa.dc, ob);
+            SelectObject(aa.dc, op);
+            DeleteObject(pbr);
+            DeleteObject(ppen);
+        } else {
+            int seg_gap = (nleds > 1U) ? kc_osd_scale(osd, (nleds == 2U) ? 3 : 2) : 0;
+            int total_h2 = (nleds == 2U) ? kc_osd_scale(osd, 27)
+                         : ((nleds == 3U) ? kc_osd_scale(osd, 28) : bar_total_h);
+            int top2 = (h - total_h2) / 2;
+            int seg_h = (total_h2 - (int)(nleds - 1U) * seg_gap) / (int)nleds;
+            for (uint8_t k = 0U; k < nleds; ++k) {
+                COLORREF scol = osd->led_colors[k];
+                COLORREF sbd = (!osd->dark_mode && scol == RGB(255, 255, 255))
+                    ? RGB(178, 178, 188) : scol;
+                int sy = top2 + (int)k * (seg_h + seg_gap);
+                int sy_end = (k + 1U == nleds) ? (top2 + total_h2) : (sy + seg_h);
+                HBRUSH sbr = CreateSolidBrush(scol);
+                HPEN spen = CreatePen(PS_SOLID, (!osd->dark_mode && scol == RGB(255, 255, 255)) ? 2 : 1, sbd);
+                ob = SelectObject(aa.dc, sbr);
+                op = SelectObject(aa.dc, spen);
+                RoundRect(aa.dc, bar_x * 2, sy * 2,
+                          (bar_x + bar_w) * 2, sy_end * 2,
+                          bar_w * 2, bar_w * 2);
+                SelectObject(aa.dc, ob);
+                SelectObject(aa.dc, op);
+                DeleteObject(sbr);
+                DeleteObject(spen);
+            }
+        }
+        kc_osd_aa2x_end(&aa, mem, 0, 0);
+    } else {
+        HBRUSH bg_br = CreateSolidBrush(bg);
+        FillRect(mem, &rc, bg_br);
+        DeleteObject(bg_br);
+        HBRUSH bd_br = CreateSolidBrush(border);
+        FrameRect(mem, &rc, bd_br);
+        DeleteObject(bd_br);
+        RECT bar_rc = {bar_x, bar_top, bar_x + bar_w, bar_top + bar_total_h};
+        HBRUSH ac_br = CreateSolidBrush((nleds > 0U) ? osd->led_colors[0] : accent);
         FillRect(mem, &bar_rc, ac_br);
         DeleteObject(ac_br);
-    } else {
-        int total_h = bar_rc.bottom - bar_rc.top;
-        int cur_y = bar_rc.top;
-        bool has_white = false;
-        for (uint8_t k = 0U; k < nleds; ++k) {
-            int next_y = (k + 1U == nleds)
-                ? bar_rc.bottom
-                : (bar_rc.top + (total_h * (int)(k + 1U)) / (int)nleds);
-            RECT seg = {bar_rc.left, cur_y, bar_rc.right, next_y};
-            COLORREF scol = osd->led_colors[k];
-            if (scol == RGB(255, 255, 255)) {
-                has_white = true;
-            }
-            HBRUSH sbr = CreateSolidBrush(scol);
-            FillRect(mem, &seg, sbr);
-            DeleteObject(sbr);
-            cur_y = next_y;
-        }
-        if (has_white && !osd->dark_mode) {
-            HBRUSH wbd = CreateSolidBrush(RGB(148, 163, 184));
-            FrameRect(mem, &bar_rc, wbd);
-            DeleteObject(wbd);
-        }
     }
 
-    int cap_w = 0;
-    int led_area_w = kc_osd_led_area_width(osd, &cap_w);
-
     SetBkMode(mem, TRANSPARENT);
-    int tx = bar_rc.right + kc_osd_scale(osd, 10);
-    int tw = w - tx - kc_osd_scale(osd, 14) - led_area_w;
+    int tx = bar_x + bar_w + kc_osd_scale(osd, 12);
+    int tw = w - tx - kc_osd_scale(osd, 16);
     if (tw < 20) tw = 20;
 
     if (osd->subtitle[0] != L'\0') {
-        RECT r1 = {tx, kc_osd_scale(osd, 9), tx + tw, kc_osd_scale(osd, 31)};
+        RECT r1 = {tx, kc_osd_scale(osd, 8), tx + tw, kc_osd_scale(osd, 30)};
         HGDIOBJ old_f = SelectObject(mem, osd->font_title);
         SetTextColor(mem, fg_title);
         DrawTextW(mem, osd->title, -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-        RECT r2 = {tx, kc_osd_scale(osd, 31), tx + tw, h - kc_osd_scale(osd, 8)};
+        RECT r2 = {tx, kc_osd_scale(osd, 30), tx + tw, h - kc_osd_scale(osd, 8)};
         SelectObject(mem, osd->font_sub);
         SetTextColor(mem, fg_sub);
         DrawTextW(mem, osd->subtitle, -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -256,77 +392,6 @@ static void kc_osd_paint(kc_osd_t *osd, HDC hdc) {
         SetTextColor(mem, fg_title);
         DrawTextW(mem, osd->title, -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         SelectObject(mem, old_f);
-    }
-
-    if (nleds > 0U && cap_w > 0) {
-        COLORREF cap_bg = RGB(11, 14, 20);
-        COLORREF cap_bd = osd->dark_mode ? RGB(54, 62, 80) : RGB(148, 158, 176);
-        int cap_h = kc_osd_scale(osd, 26);
-        int cap_x = w - kc_osd_scale(osd, 12) - cap_w;
-        int cap_y = (h - cap_h) / 2;
-
-        HBRUSH cbr = CreateSolidBrush(cap_bg);
-        HPEN cpen = CreatePen(PS_SOLID, 1, cap_bd);
-        HGDIOBJ ob = SelectObject(mem, cbr);
-        HGDIOBJ op = SelectObject(mem, cpen);
-        RoundRect(mem, cap_x, cap_y, cap_x + cap_w, cap_y + cap_h, cap_h, cap_h);
-        SelectObject(mem, ob);
-        SelectObject(mem, op);
-        DeleteObject(cbr);
-        DeleteObject(cpen);
-
-        int dot_d = kc_osd_scale(osd, 12);
-        int dot_gap = kc_osd_scale(osd, 7);
-        int cap_pad = kc_osd_scale(osd, 10);
-        int halo_pad = kc_osd_scale(osd, 2);
-        int cy = cap_y + cap_h / 2;
-
-        for (uint8_t k = 0U; k < nleds; ++k) {
-            COLORREF lcol = osd->led_colors[k];
-            int cx = cap_x + cap_pad + (int)k * (dot_d + dot_gap) + dot_d / 2;
-            int dl = cx - dot_d / 2;
-            int dt = cy - dot_d / 2;
-            int dr = dl + dot_d;
-            int db = dt + dot_d;
-
-            COLORREF halo_col = kc_osd_blend(lcol, cap_bg, 34);
-            HBRUSH hbr = CreateSolidBrush(halo_col);
-            HPEN hpen = CreatePen(PS_SOLID, 1, halo_col);
-            ob = SelectObject(mem, hbr);
-            op = SelectObject(mem, hpen);
-            Ellipse(mem, dl - halo_pad, dt - halo_pad, dr + halo_pad, db + halo_pad);
-            SelectObject(mem, ob);
-            SelectObject(mem, op);
-            DeleteObject(hbr);
-            DeleteObject(hpen);
-
-            COLORREF rim_col = kc_osd_blend(lcol, RGB(255, 255, 255), 18);
-            HBRUSH dbr = CreateSolidBrush(lcol);
-            HPEN dpen = CreatePen(PS_SOLID, 1, rim_col);
-            ob = SelectObject(mem, dbr);
-            op = SelectObject(mem, dpen);
-            Ellipse(mem, dl, dt, dr, db);
-            SelectObject(mem, ob);
-            SelectObject(mem, op);
-            DeleteObject(dbr);
-            DeleteObject(dpen);
-
-            int glint_d = dot_d / 3;
-            if (glint_d >= 2) {
-                int gx = dl + dot_d / 5;
-                int gy = dt + dot_d / 5;
-                COLORREF gcol = kc_osd_blend(lcol, RGB(255, 255, 255), 65);
-                HBRUSH gbr = CreateSolidBrush(gcol);
-                HPEN gpen = CreatePen(PS_SOLID, 1, gcol);
-                ob = SelectObject(mem, gbr);
-                op = SelectObject(mem, gpen);
-                Ellipse(mem, gx, gy, gx + glint_d, gy + glint_d);
-                SelectObject(mem, ob);
-                SelectObject(mem, op);
-                DeleteObject(gbr);
-                DeleteObject(gpen);
-            }
-        }
     }
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);

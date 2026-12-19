@@ -4,6 +4,7 @@
 
 #include <dbt.h>
 #include <hidsdi.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -49,22 +50,23 @@ static void kc_gui_rebuild_resources(kc_gui_app_t *app) {
     HFONT old_section = app->font_section;
     HFONT old_title = app->font_title;
     HFONT old_mono = app->font_mono;
+    const wchar_t *ui_face = kc_theme_ui_font_name();
 
     app->font_ui = CreateFontW(-kc_scale(app, 14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, ui_face);
     app->font_small = CreateFontW(-kc_scale(app, 12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, ui_face);
     app->font_bold = CreateFontW(-kc_scale(app, 14), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, ui_face);
     app->font_section = CreateFontW(-kc_scale(app, 15), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+                                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, ui_face);
     app->font_title = CreateFontW(-kc_scale(app, 20), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, ui_face);
     app->font_mono = CreateFontW(-kc_scale(app, 13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                  CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
@@ -123,8 +125,8 @@ static void kc_paint_status_pill(const kc_gui_app_t *app,
 
     kc_aa2x_t aa;
     if (kc_theme_aa2x_begin(&aa, hdc, pw, h, app->theme.bg_header)) {
-        HBRUSH br = CreateSolidBrush(RGB(27, 34, 46));
-        HPEN pen = CreatePen(PS_SOLID, 2, RGB(54, 66, 86));
+        HBRUSH br = CreateSolidBrush(RGB(31, 31, 36));
+        HPEN pen = CreatePen(PS_SOLID, 2, RGB(58, 58, 66));
         HGDIOBJ ob = SelectObject(aa.dc, br);
         HGDIOBJ op = SelectObject(aa.dc, pen);
         RoundRect(aa.dc, 1, 1, pw * 2 - 1, h * 2 - 1, h * 2, h * 2);
@@ -135,7 +137,7 @@ static void kc_paint_status_pill(const kc_gui_app_t *app,
 
         int dx = pad_l * 2;
         int dy = (h - dot_d);
-        COLORREF glow = kc_theme_blend(dot_col, RGB(27, 34, 46), 34);
+        COLORREF glow = kc_theme_blend(dot_col, RGB(31, 31, 36), 34);
         HBRUSH gbr = CreateSolidBrush(glow);
         HPEN gpen = CreatePen(PS_SOLID, 1, glow);
         ob = SelectObject(aa.dc, gbr);
@@ -157,8 +159,8 @@ static void kc_paint_status_pill(const kc_gui_app_t *app,
         DeleteObject(dpen);
         kc_theme_aa2x_end(&aa, hdc, x, y);
     } else {
-        HBRUSH br = CreateSolidBrush(RGB(27, 34, 46));
-        HPEN pen = CreatePen(PS_SOLID, 1, RGB(50, 62, 80));
+        HBRUSH br = CreateSolidBrush(RGB(31, 31, 36));
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(58, 58, 66));
         HGDIOBJ ob = SelectObject(hdc, br);
         HGDIOBJ op = SelectObject(hdc, pen);
         RoundRect(hdc, x, y, x + pw, y + h, h, h);
@@ -179,7 +181,7 @@ static void kc_paint_status_pill(const kc_gui_app_t *app,
     }
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(230, 237, 245));
+    SetTextColor(hdc, RGB(236, 236, 240));
     RECT trc = {x + pad_l + dot_d + gap, y, x + pw - pad_r, y + h};
     DrawTextW(hdc, text, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(hdc, of);
@@ -226,8 +228,8 @@ static void kc_paint_battery_pill(const kc_gui_app_t *app,
 
     kc_aa2x_t aa;
     if (kc_theme_aa2x_begin(&aa, hdc, pw, h, app->theme.bg_header)) {
-        HBRUSH br = CreateSolidBrush(RGB(27, 34, 46));
-        HPEN pen = CreatePen(PS_SOLID, 2, RGB(54, 66, 86));
+        HBRUSH br = CreateSolidBrush(RGB(31, 31, 36));
+        HPEN pen = CreatePen(PS_SOLID, 2, RGB(58, 58, 66));
         HGDIOBJ ob = SelectObject(aa.dc, br);
         HGDIOBJ op = SelectObject(aa.dc, pen);
         RoundRect(aa.dc, 1, 1, pw * 2 - 1, h * 2 - 1, h * 2, h * 2);
@@ -240,7 +242,7 @@ static void kc_paint_battery_pill(const kc_gui_app_t *app,
         int by2 = (h - bat_h);
         int bw2 = bat_w * 2;
         int bh2 = bat_h * 2;
-        HPEN bpen = CreatePen(PS_SOLID, 2, RGB(158, 174, 194));
+        HPEN bpen = CreatePen(PS_SOLID, 2, RGB(166, 166, 176));
         HGDIOBJ nbr = SelectObject(aa.dc, GetStockObject(NULL_BRUSH));
         op = SelectObject(aa.dc, bpen);
         RoundRect(aa.dc, bx2, by2, bx2 + bw2, by2 + bh2, 6, 6);
@@ -250,7 +252,7 @@ static void kc_paint_battery_pill(const kc_gui_app_t *app,
 
         RECT nub = {bx2 + bw2, by2 + kc_scale(app, 6),
                     bx2 + bw2 + kc_scale(app, 4), by2 + bh2 - kc_scale(app, 6)};
-        HBRUSH nub_br = CreateSolidBrush(RGB(158, 174, 194));
+        HBRUSH nub_br = CreateSolidBrush(RGB(166, 166, 176));
         FillRect(aa.dc, &nub, nub_br);
         DeleteObject(nub_br);
 
@@ -260,8 +262,8 @@ static void kc_paint_battery_pill(const kc_gui_app_t *app,
         DeleteObject(fbr);
         kc_theme_aa2x_end(&aa, hdc, x, y);
     } else {
-        HBRUSH br = CreateSolidBrush(RGB(27, 34, 46));
-        HPEN pen = CreatePen(PS_SOLID, 1, RGB(50, 62, 80));
+        HBRUSH br = CreateSolidBrush(RGB(31, 31, 36));
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(58, 58, 66));
         HGDIOBJ ob = SelectObject(hdc, br);
         HGDIOBJ op = SelectObject(hdc, pen);
         RoundRect(hdc, x, y, x + pw, y + h, h, h);
@@ -269,7 +271,7 @@ static void kc_paint_battery_pill(const kc_gui_app_t *app,
         SelectObject(hdc, op);
         DeleteObject(br);
         DeleteObject(pen);
-        HPEN bpen = CreatePen(PS_SOLID, 1, RGB(148, 163, 184));
+        HPEN bpen = CreatePen(PS_SOLID, 1, RGB(166, 166, 176));
         HGDIOBJ nbr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
         op = SelectObject(hdc, bpen);
         RoundRect(hdc, bx, by, bx + bat_w, by + bat_h, 3, 3);
@@ -277,7 +279,7 @@ static void kc_paint_battery_pill(const kc_gui_app_t *app,
         SelectObject(hdc, nbr);
         DeleteObject(bpen);
         RECT nub = {bx + bat_w, by + kc_scale(app, 3), bx + bat_w + kc_scale(app, 2), by + bat_h - kc_scale(app, 3)};
-        HBRUSH nub_br = CreateSolidBrush(RGB(148, 163, 184));
+        HBRUSH nub_br = CreateSolidBrush(RGB(166, 166, 176));
         FillRect(hdc, &nub, nub_br);
         DeleteObject(nub_br);
         RECT fill_r = {bx + 2, by + 2, bx + 2 + fw, by + bat_h - 2};
@@ -287,7 +289,7 @@ static void kc_paint_battery_pill(const kc_gui_app_t *app,
     }
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(230, 237, 245));
+    SetTextColor(hdc, RGB(236, 236, 240));
     RECT trc = {bx + bat_w + kc_scale(app, 2) + gap, y, x + pw - pad_r, y + h};
     DrawTextW(hdc, btxt, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(hdc, of);
@@ -312,16 +314,56 @@ static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int cl
     FillRect(mem, &bg, br_hdr);
     DeleteObject(br_hdr);
 
-    int acc_h = kc_scale(app, 2);
-    if (acc_h < 2) acc_h = 2;
-    RECT accent = {0, hdr_h - acc_h, client_w, hdr_h};
-    HBRUSH br_acc = CreateSolidBrush(th->accent);
-    FillRect(mem, &accent, br_acc);
-    DeleteObject(br_acc);
+    RECT div_line = {0, hdr_h - 1, client_w, hdr_h};
+    HBRUSH br_div = CreateSolidBrush(th->dark ? th->border_card : RGB(44, 44, 50));
+    FillRect(mem, &div_line, br_div);
+    DeleteObject(br_div);
+
+    /* Official Keychron M7 8K studio thumbnail on header left */
+    int left_x = kc_scale(app, 18);
+    if (app->device_img_px && app->device_img_w > 0 && app->device_img_h > 0) {
+        int bx = kc_scale(app, 14);
+        int by = kc_scale(app, 10);
+        int bw = kc_scale(app, 40);
+        int bh = kc_scale(app, 62);
+        kc_aa2x_t aa_dev;
+        if (kc_theme_aa2x_begin(&aa_dev, mem, bw, bh, th->bg_header)) {
+            int rad = kc_scale(app, 8) * 2;
+            HBRUSH tbr = CreateSolidBrush(RGB(28, 28, 33));
+            HPEN tpen = CreatePen(PS_SOLID, 2, RGB(48, 48, 56));
+            HGDIOBJ ob = SelectObject(aa_dev.dc, tbr);
+            HGDIOBJ op = SelectObject(aa_dev.dc, tpen);
+            RoundRect(aa_dev.dc, 1, 1, aa_dev.w * 2 - 1, aa_dev.h * 2 - 1, rad, rad);
+            SelectObject(aa_dev.dc, ob);
+            SelectObject(aa_dev.dc, op);
+            DeleteObject(tbr);
+            DeleteObject(tpen);
+            GdiFlush();
+
+            int buf_w = aa_dev.w * 2;
+            int buf_h = aa_dev.h * 2;
+            int pad = kc_scale(app, 4) * 2;
+            int avail_w = buf_w - 2 * pad;
+            int avail_h = buf_h - 2 * pad;
+            int dh = avail_h;
+            int dw = (dh * app->device_img_w) / app->device_img_h;
+            if (dw > avail_w) {
+                dw = avail_w;
+                dh = (dw * app->device_img_h) / app->device_img_w;
+            }
+            int dx = (buf_w - dw) / 2;
+            int dy = (buf_h - dh) / 2;
+            kc_theme_blit_rgba(aa_dev.px, buf_w, buf_h,
+                               app->device_img_px, app->device_img_w, app->device_img_h,
+                               dx, dy, dw, dh);
+            kc_theme_aa2x_end(&aa_dev, mem, bx, by);
+            left_x = bx + bw + kc_scale(app, 12);
+        }
+    }
 
     SetBkMode(mem, TRANSPARENT);
     HFONT old_f = (HFONT)SelectObject(mem, app->font_title);
-    SetTextColor(mem, RGB(248, 250, 252));
+    SetTextColor(mem, RGB(244, 244, 247));
 
     const char *mname = kc_model_name_for_pid(app->dev.paired_pid ? app->dev.paired_pid : KC_M7_PID);
     if (!mname) {
@@ -329,7 +371,6 @@ static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int cl
     }
     wchar_t title_w[96];
     kc_gui_utf8_to_wide(mname, title_w, 96);
-    int left_x = kc_scale(app, 18);
     SIZE tsz = {0, 0};
     GetTextExtentPoint32W(mem, title_w, (int)wcslen(title_w), &tsz);
     RECT title_rc = {left_x, kc_scale(app, 13), left_x + tsz.cx + kc_scale(app, 6), kc_scale(app, 41)};
@@ -383,14 +424,14 @@ static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int cl
                 wcsncat(sub_w, L"   \x00B7   20K FPS", 191U - slen);
             }
         }
-        SetTextColor(mem, RGB(148, 163, 184));
+        SetTextColor(mem, RGB(152, 152, 162));
     } else {
         wcsncpy(sub_w,
                 app->dev.last_error[0] ? app->dev.last_error
                                        : L"Connect Keychron M7 8K or Ultra-Link 8K and click Refresh",
                 191);
         sub_w[191] = L'\0';
-        SetTextColor(mem, RGB(251, 191, 36));
+        SetTextColor(mem, RGB(245, 185, 45));
     }
     sub_w[191] = L'\0';
     RECT sub_rc = {left_x, kc_scale(app, 45), client_w - right_cluster_w - kc_scale(app, 12), kc_scale(app, 68)};
@@ -409,7 +450,7 @@ static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int cl
     }
     plbl_w[95] = L'\0';
     SelectObject(mem, app->font_small);
-    SetTextColor(mem, RGB(148, 163, 184));
+    SetTextColor(mem, RGB(152, 152, 162));
     RECT plbl_rc = {client_w - right_cluster_w, kc_scale(app, 11), client_w - kc_scale(app, 18), kc_scale(app, 29)};
     DrawTextW(mem, plbl_w, -1, &plbl_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(mem, old_f);
@@ -1344,8 +1385,8 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                                                   : (hover ? app->theme.bg_hdr_btn_hover : app->theme.bg_hdr_btn));
                 COLORREF border = active ? app->theme.accent_hover
                                          : (focused ? app->theme.border_focus
-                                                    : (hover ? RGB(104, 122, 148)
-                                                             : (enabled ? RGB(66, 80, 100) : RGB(44, 52, 64))));
+                                                    : (hover ? RGB(108, 108, 120)
+                                                             : (enabled ? RGB(66, 66, 76) : RGB(46, 46, 52))));
 
                 int w = dis->rcItem.right - dis->rcItem.left;
                 int h = dis->rcItem.bottom - dis->rcItem.top;
@@ -1403,7 +1444,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 txt[15] = L'\0';
                 SetBkMode(mem, TRANSPARENT);
                 HFONT old_f = (HFONT)SelectObject(mem, app->font_bold);
-                SetTextColor(mem, enabled ? RGB(255, 255, 255) : RGB(105, 118, 134));
+                SetTextColor(mem, enabled ? RGB(255, 255, 255) : RGB(108, 108, 118));
                 DrawTextW(mem, txt, -1, &bg_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 SelectObject(mem, old_f);
 
@@ -1938,6 +1979,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     }
 
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    HRESULT co_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof(icc);
@@ -1946,6 +1988,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
 
     memset(&g_gui, 0, sizeof(g_gui));
     g_gui.hinst = hinst;
+    kc_theme_load_png_resource(hinst, IDR_M7_DEVICE_PNG,
+                               &g_gui.device_img_px, &g_gui.device_img_w, &g_gui.device_img_h);
     g_gui.instance_mutex = CreateMutexW(NULL, FALSE, KC_GUI_MUTEX_NAME);
     if (!g_gui.instance_mutex) {
         return 1;
@@ -2215,6 +2259,11 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     }
 
     kc_theme_destroy(&g_gui.theme);
+    free(g_gui.device_img_px);
+    g_gui.device_img_px = NULL;
+    if (SUCCEEDED(co_hr)) {
+        CoUninitialize();
+    }
     if (g_gui.font_ui) DeleteObject(g_gui.font_ui);
     if (g_gui.font_small) DeleteObject(g_gui.font_small);
     if (g_gui.font_bold) DeleteObject(g_gui.font_bold);

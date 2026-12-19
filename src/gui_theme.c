@@ -1,9 +1,12 @@
+#define COBJMACROS
 #include "gui_theme.h"
 #include "gui_state.h"
 
+#include <objbase.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wincodec.h>
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -104,75 +107,77 @@ void kc_theme_init(kc_gui_theme_t *th, bool dark) {
     th->manual_override = manual;
 
     if (dark) {
-        th->bg_canvas        = RGB(17, 21, 28);
-        th->bg_header        = RGB(13, 17, 23);
-        th->bg_nav           = RGB(21, 26, 35);
-        th->bg_card          = RGB(25, 31, 41);
-        th->bg_card_alt      = RGB(31, 39, 52);
-        th->bg_input         = RGB(15, 19, 26);
-        th->bg_readonly      = RGB(18, 23, 32);
+        /* Calm Keychron Launcher matte charcoal palette */
+        th->bg_canvas        = RGB(20, 20, 22);
+        th->bg_header        = RGB(16, 16, 18);
+        th->bg_nav           = RGB(24, 24, 27);
+        th->bg_card          = RGB(29, 29, 33);
+        th->bg_card_alt      = RGB(37, 37, 42);
+        th->bg_input         = RGB(22, 22, 25);
+        th->bg_readonly      = RGB(24, 24, 28);
 
-        th->bg_btn           = RGB(36, 44, 58);
-        th->bg_btn_hover     = RGB(47, 58, 76);
-        th->bg_btn_press     = RGB(29, 36, 48);
-        th->bg_btn_disabled  = RGB(26, 32, 42);
+        th->bg_btn           = RGB(42, 42, 48);
+        th->bg_btn_hover     = RGB(54, 54, 62);
+        th->bg_btn_press     = RGB(34, 34, 39);
+        th->bg_btn_disabled  = RGB(31, 31, 35);
 
-        th->bg_hdr_btn       = RGB(30, 38, 50);
-        th->bg_hdr_btn_hover = RGB(42, 53, 70);
-        th->bg_hdr_btn_press = RGB(24, 30, 40);
+        th->bg_hdr_btn       = RGB(34, 34, 39);
+        th->bg_hdr_btn_hover = RGB(48, 48, 55);
+        th->bg_hdr_btn_press = RGB(26, 26, 30);
 
-        th->border_card      = RGB(44, 54, 70);
-        th->border_ctrl      = RGB(58, 70, 90);
+        th->border_card      = RGB(46, 46, 53);
+        th->border_ctrl      = RGB(62, 62, 71);
         th->border_focus     = RGB(255, 107, 58);
 
         th->accent           = RGB(255, 107, 58);
         th->accent_hover     = RGB(255, 128, 84);
         th->accent_press     = RGB(224, 86, 40);
-        th->accent_soft      = RGB(54, 32, 26);
+        th->accent_soft      = RGB(48, 34, 29);
 
-        th->danger_bg        = RGB(58, 28, 34);
-        th->danger_hover     = RGB(78, 34, 42);
-        th->danger_press     = RGB(48, 22, 28);
-        th->danger_border    = RGB(148, 52, 64);
+        th->danger_bg        = RGB(52, 26, 30);
+        th->danger_hover     = RGB(70, 32, 38);
+        th->danger_press     = RGB(42, 21, 25);
+        th->danger_border    = RGB(140, 52, 60);
         th->danger_text      = RGB(252, 165, 165);
 
-        th->success          = RGB(52, 211, 153);
-        th->warning          = RGB(251, 191, 36);
-        th->info             = RGB(56, 189, 248);
+        th->success          = RGB(34, 197, 138);
+        th->warning          = RGB(245, 185, 45);
+        th->info             = RGB(56, 182, 248);
 
-        th->text_primary     = RGB(241, 245, 249);
-        th->text_secondary   = RGB(158, 174, 194);
-        th->text_muted       = RGB(100, 116, 139);
+        th->text_primary     = RGB(242, 242, 245);
+        th->text_secondary   = RGB(161, 161, 170);
+        th->text_muted       = RGB(113, 113, 122);
         th->text_on_accent   = RGB(255, 255, 255);
 
-        th->status_bg        = RGB(13, 17, 23);
-        th->status_border    = RGB(38, 46, 60);
+        th->status_bg        = RGB(16, 16, 18);
+        th->status_border    = RGB(40, 40, 46);
     } else {
-        th->bg_canvas        = RGB(241, 244, 249);
-        th->bg_header        = RGB(22, 27, 36);
+        /* Crisp neutral alabaster light palette */
+        th->bg_canvas        = RGB(245, 245, 247);
+        th->bg_header        = RGB(24, 24, 27);
         th->bg_nav           = RGB(255, 255, 255);
         th->bg_card          = RGB(255, 255, 255);
-        th->bg_card_alt      = RGB(246, 248, 252);
+        th->bg_card_alt      = RGB(244, 244, 246);
         th->bg_input         = RGB(255, 255, 255);
-        th->bg_readonly      = RGB(245, 247, 251);
+        th->bg_readonly      = RGB(246, 246, 248);
 
-        th->bg_btn           = RGB(241, 245, 249);
-        th->bg_btn_hover     = RGB(226, 232, 240);
-        th->bg_btn_press     = RGB(209, 218, 230);
-        th->bg_btn_disabled  = RGB(241, 244, 248);
+        th->bg_btn           = RGB(244, 244, 246);
+        th->bg_btn_hover     = RGB(232, 232, 236);
+        th->bg_btn_press     = RGB(218, 218, 224);
+        th->bg_btn_disabled  = RGB(244, 244, 246);
 
-        th->bg_hdr_btn       = RGB(38, 46, 58);
-        th->bg_hdr_btn_hover = RGB(52, 63, 80);
-        th->bg_hdr_btn_press = RGB(30, 37, 48);
+        th->bg_hdr_btn       = RGB(39, 39, 44);
+        th->bg_hdr_btn_hover = RGB(54, 54, 61);
+        th->bg_hdr_btn_press = RGB(30, 30, 34);
 
-        th->border_card      = RGB(216, 223, 233);
-        th->border_ctrl      = RGB(190, 200, 214);
-        th->border_focus     = RGB(245, 96, 46);
+        th->border_card      = RGB(228, 228, 231);
+        th->border_ctrl      = RGB(204, 204, 212);
+        th->border_focus     = RGB(242, 92, 42);
 
-        th->accent           = RGB(245, 96, 46);
-        th->accent_hover     = RGB(255, 115, 66);
-        th->accent_press     = RGB(214, 76, 30);
-        th->accent_soft      = RGB(255, 237, 229);
+        th->accent           = RGB(242, 92, 42);
+        th->accent_hover     = RGB(255, 112, 62);
+        th->accent_press     = RGB(212, 74, 28);
+        th->accent_soft      = RGB(255, 240, 234);
 
         th->danger_bg        = RGB(254, 242, 242);
         th->danger_hover     = RGB(254, 226, 226);
@@ -184,13 +189,13 @@ void kc_theme_init(kc_gui_theme_t *th, bool dark) {
         th->warning          = RGB(217, 119, 6);
         th->info             = RGB(14, 140, 214);
 
-        th->text_primary     = RGB(23, 30, 41);
-        th->text_secondary   = RGB(82, 96, 115);
-        th->text_muted       = RGB(138, 152, 170);
+        th->text_primary     = RGB(24, 24, 27);
+        th->text_secondary   = RGB(82, 82, 91);
+        th->text_muted       = RGB(138, 138, 150);
         th->text_on_accent   = RGB(255, 255, 255);
 
-        th->status_bg        = RGB(232, 237, 244);
-        th->status_border    = RGB(210, 218, 229);
+        th->status_bg        = RGB(238, 238, 242);
+        th->status_border    = RGB(218, 218, 224);
     }
 
     th->br_canvas   = CreateSolidBrush(th->bg_canvas);
@@ -427,8 +432,8 @@ void kc_theme_draw_card(HDC hdc, const kc_gui_app_t *app, const kc_gui_card_t *c
         if (rect_rgn) {
             CombineRgn(hdr_rgn, hdr_rgn, rect_rgn, RGN_AND);
             COLORREF hbg_col = th->dark
-                ? kc_theme_blend(th->bg_card_alt, th->bg_card, 65)
-                : kc_theme_blend(th->bg_card_alt, th->bg_card, 55);
+                ? kc_theme_blend(th->bg_card_alt, th->bg_card, 38)
+                : kc_theme_blend(th->bg_card_alt, th->bg_card, 35);
             HBRUSH hbr = CreateSolidBrush(hbg_col);
             FillRgn(hdc, hdr_rgn, hbr);
             DeleteObject(hbr);
@@ -439,7 +444,7 @@ void kc_theme_draw_card(HDC hdc, const kc_gui_app_t *app, const kc_gui_card_t *c
 
     /* Delicate top inner sheen in dark mode */
     if (th->dark) {
-        HPEN spen = CreatePen(PS_SOLID, 1, kc_theme_blend(RGB(255, 255, 255), th->bg_card, 6));
+        HPEN spen = CreatePen(PS_SOLID, 1, kc_theme_blend(RGB(255, 255, 255), th->bg_card, 5));
         op = SelectObject(hdc, spen);
         MoveToEx(hdc, rc->left + radius / 2 + 2, rc->top + 1, NULL);
         LineTo(hdc, rc->right - radius / 2 - 2, rc->top + 1);
@@ -447,9 +452,9 @@ void kc_theme_draw_card(HDC hdc, const kc_gui_app_t *app, const kc_gui_card_t *c
         DeleteObject(spen);
     }
 
-    /* Keychron Orange section accent pill */
-    int bar_w = kc_scale(app, 4);
-    int bar_h = kc_scale(app, 16);
+    /* Slimmer Keychron Orange section marker */
+    int bar_w = kc_scale(app, 3);
+    int bar_h = kc_scale(app, 14);
     int bar_y = rc->top + (hdr_h - bar_h) / 2 + 1;
     RECT pill = {rc->left + pad_x, bar_y, rc->left + pad_x + bar_w, bar_y + bar_h};
     HBRUSH abr = CreateSolidBrush(th->accent);
@@ -494,7 +499,7 @@ void kc_theme_draw_card(HDC hdc, const kc_gui_app_t *app, const kc_gui_card_t *c
     DrawTextW(hdc, card->title, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     SelectObject(hdc, of);
 
-    HPEN div_pen = CreatePen(PS_SOLID, 1, th->border_card);
+    HPEN div_pen = CreatePen(PS_SOLID, 1, kc_theme_blend(th->border_card, th->bg_card, 72));
     op = SelectObject(hdc, div_pen);
     MoveToEx(hdc, rc->left + 1, rc->top + hdr_h, NULL);
     LineTo(hdc, rc->right - 1, rc->top + hdr_h);
@@ -868,13 +873,13 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         case KC_BTN_HEADER:
         case KC_BTN_THEME_TOGGLE:
             if (disabled) {
-                bg = RGB(24, 30, 39);
-                bd = RGB(40, 48, 60);
-                fg = RGB(100, 112, 128);
+                bg = RGB(26, 26, 30);
+                bd = RGB(44, 44, 50);
+                fg = RGB(108, 108, 118);
             } else {
                 bg = pressed ? th->bg_hdr_btn_press : (hover ? th->bg_hdr_btn_hover : th->bg_hdr_btn);
-                bd = hover ? RGB(92, 108, 130) : RGB(56, 68, 86);
-                fg = RGB(241, 245, 249);
+                bd = hover ? RGB(104, 104, 116) : RGB(60, 60, 68);
+                fg = RGB(242, 242, 245);
             }
             break;
         case KC_BTN_SUBTLE:
@@ -2354,4 +2359,222 @@ void kc_theme_set_slider_dpi_scale(HWND sl, uint16_t min_dpi, uint16_t max_dpi) 
     st->min_dpi = min_dpi ? min_dpi : 50U;
     st->max_dpi = max_dpi >= 400U ? max_dpi : 30000U;
     InvalidateRect(sl, NULL, FALSE);
+}
+
+/* ============================================================================
+ * Embedded PNG Decoding (WIC), Bilinear Alpha Blitter & System UI Font Helper
+ * ============================================================================ */
+
+static const GUID kc_CLSID_WICImagingFactory = {
+    0xcacaf262U, 0x9370U, 0x4615U,
+    {0xa1U, 0x3bU, 0x9fU, 0x55U, 0x39U, 0xdaU, 0x4cU, 0x0aU}
+};
+static const GUID kc_IID_IWICImagingFactory = {
+    0xec5ec8a9U, 0xc395U, 0x4314U,
+    {0x9cU, 0x77U, 0x54U, 0xd7U, 0xa9U, 0x35U, 0xffU, 0x70U}
+};
+static const GUID kc_GUID_WICPixelFormat32bppPBGRA = {
+    0x6fddc324U, 0x4e03U, 0x4bfeU,
+    {0xb1U, 0x85U, 0x3dU, 0x77U, 0x76U, 0x8dU, 0xc9U, 0x10U}
+};
+
+bool kc_theme_load_png_resource(HINSTANCE hinst, UINT res_id,
+                                uint32_t **out_px, int *out_w, int *out_h) {
+    if (!out_px || !out_w || !out_h) {
+        return false;
+    }
+    *out_px = NULL;
+    *out_w = 0;
+    *out_h = 0;
+
+    HRSRC res = FindResourceW(hinst, MAKEINTRESOURCEW(res_id), RT_RCDATA);
+    if (!res) {
+        return false;
+    }
+    DWORD sz = SizeofResource(hinst, res);
+    HGLOBAL hg = LoadResource(hinst, res);
+    if (!hg || sz == 0U) {
+        return false;
+    }
+    void *data = LockResource(hg);
+    if (!data) {
+        return false;
+    }
+
+    IWICImagingFactory *factory = NULL;
+    IWICStream *stream = NULL;
+    IWICBitmapDecoder *decoder = NULL;
+    IWICBitmapFrameDecode *frame = NULL;
+    IWICFormatConverter *conv = NULL;
+    uint32_t *px = NULL;
+    bool ok = false;
+
+    HRESULT hr = CoCreateInstance(&kc_CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                  &kc_IID_IWICImagingFactory, (void **)&factory);
+    if (FAILED(hr) || !factory) {
+        goto cleanup;
+    }
+    hr = IWICImagingFactory_CreateStream(factory, &stream);
+    if (FAILED(hr) || !stream) {
+        goto cleanup;
+    }
+    hr = IWICStream_InitializeFromMemory(stream, (BYTE *)data, sz);
+    if (FAILED(hr)) {
+        goto cleanup;
+    }
+    hr = IWICImagingFactory_CreateDecoderFromStream(
+        factory, (IStream *)stream, NULL, WICDecodeMetadataCacheOnLoad, &decoder);
+    if (FAILED(hr) || !decoder) {
+        goto cleanup;
+    }
+    hr = IWICBitmapDecoder_GetFrame(decoder, 0, &frame);
+    if (FAILED(hr) || !frame) {
+        goto cleanup;
+    }
+    hr = IWICImagingFactory_CreateFormatConverter(factory, &conv);
+    if (FAILED(hr) || !conv) {
+        goto cleanup;
+    }
+    hr = IWICFormatConverter_Initialize(
+        conv, (IWICBitmapSource *)frame, &kc_GUID_WICPixelFormat32bppPBGRA,
+        WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) {
+        goto cleanup;
+    }
+
+    UINT w = 0U, h = 0U;
+    hr = IWICFormatConverter_GetSize(conv, &w, &h);
+    if (FAILED(hr) || w == 0U || h == 0U || w > 2048U || h > 2048U) {
+        goto cleanup;
+    }
+    size_t stride = (size_t)w * 4U;
+    size_t total = stride * (size_t)h;
+    px = (uint32_t *)malloc(total);
+    if (!px) {
+        goto cleanup;
+    }
+    hr = IWICFormatConverter_CopyPixels(conv, NULL, (UINT)stride, (UINT)total, (BYTE *)px);
+    if (FAILED(hr)) {
+        goto cleanup;
+    }
+
+    *out_px = px;
+    *out_w = (int)w;
+    *out_h = (int)h;
+    px = NULL;
+    ok = true;
+
+cleanup:
+    if (px) free(px);
+    if (conv) IWICFormatConverter_Release(conv);
+    if (frame) IWICBitmapFrameDecode_Release(frame);
+    if (decoder) IWICBitmapDecoder_Release(decoder);
+    if (stream) IWICStream_Release(stream);
+    if (factory) IWICImagingFactory_Release(factory);
+    return ok;
+}
+
+void kc_theme_blit_rgba(uint32_t *dst_px, int dst_w, int dst_h,
+                        const uint32_t *src_px, int src_w, int src_h,
+                        int dx, int dy, int dw, int dh) {
+    if (!dst_px || !src_px || dst_w <= 0 || dst_h <= 0 ||
+        src_w <= 0 || src_h <= 0 || dw <= 0 || dh <= 0) {
+        return;
+    }
+    int x0 = (dx < 0) ? 0 : dx;
+    int y0 = (dy < 0) ? 0 : dy;
+    int x1 = (dx + dw > dst_w) ? dst_w : (dx + dw);
+    int y1 = (dy + dh > dst_h) ? dst_h : (dy + dh);
+    if (x0 >= x1 || y0 >= y1) {
+        return;
+    }
+
+    for (int y = y0; y < y1; ++y) {
+        double sy = (((double)(y - dy) + 0.5) * (double)src_h / (double)dh) - 0.5;
+        if (sy < 0.0) sy = 0.0;
+        if (sy > (double)(src_h - 1)) sy = (double)(src_h - 1);
+        int iy0 = (int)sy;
+        int iy1 = (iy0 + 1 < src_h) ? (iy0 + 1) : iy0;
+        int fy = (int)((sy - (double)iy0) * 256.0 + 0.5);
+        int ify = 256 - fy;
+
+        const uint32_t *row0 = src_px + (size_t)iy0 * (size_t)src_w;
+        const uint32_t *row1 = src_px + (size_t)iy1 * (size_t)src_w;
+        uint32_t *drow = dst_px + (size_t)y * (size_t)dst_w;
+
+        for (int x = x0; x < x1; ++x) {
+            double sx = (((double)(x - dx) + 0.5) * (double)src_w / (double)dw) - 0.5;
+            if (sx < 0.0) sx = 0.0;
+            if (sx > (double)(src_w - 1)) sx = (double)(src_w - 1);
+            int ix0 = (int)sx;
+            int ix1 = (ix0 + 1 < src_w) ? (ix0 + 1) : ix0;
+            int fx = (int)((sx - (double)ix0) * 256.0 + 0.5);
+            int ifx = 256 - fx;
+
+            uint32_t p00 = row0[ix0];
+            uint32_t p10 = row0[ix1];
+            uint32_t p01 = row1[ix0];
+            uint32_t p11 = row1[ix1];
+
+            uint32_t w00 = (uint32_t)(ifx * ify);
+            uint32_t w10 = (uint32_t)(fx * ify);
+            uint32_t w01 = (uint32_t)(ifx * fy);
+            uint32_t w11 = (uint32_t)(fx * fy);
+
+            uint32_t sa = (((p00 >> 24) & 0xFFU) * w00 + ((p10 >> 24) & 0xFFU) * w10 +
+                           ((p01 >> 24) & 0xFFU) * w01 + ((p11 >> 24) & 0xFFU) * w11 + 32768U) >> 16;
+            if (sa == 0U) {
+                continue;
+            }
+            uint32_t sr = (((p00 >> 16) & 0xFFU) * w00 + ((p10 >> 16) & 0xFFU) * w10 +
+                           ((p01 >> 16) & 0xFFU) * w01 + ((p11 >> 16) & 0xFFU) * w11 + 32768U) >> 16;
+            uint32_t sg = (((p00 >> 8) & 0xFFU) * w00 + ((p10 >> 8) & 0xFFU) * w10 +
+                           ((p01 >> 8) & 0xFFU) * w01 + ((p11 >> 8) & 0xFFU) * w11 + 32768U) >> 16;
+            uint32_t sb = ((p00 & 0xFFU) * w00 + (p10 & 0xFFU) * w10 +
+                           (p01 & 0xFFU) * w01 + (p11 & 0xFFU) * w11 + 32768U) >> 16;
+
+            uint32_t dst = drow[x];
+            uint32_t inv_a = 255U - (sa > 255U ? 255U : sa);
+            uint32_t dr = sr + ((((dst >> 16) & 0xFFU) * inv_a + 127U) / 255U);
+            uint32_t dg = sg + ((((dst >> 8) & 0xFFU) * inv_a + 127U) / 255U);
+            uint32_t db = sb + (((dst & 0xFFU) * inv_a + 127U) / 255U);
+            if (dr > 255U) dr = 255U;
+            if (dg > 255U) dg = 255U;
+            if (db > 255U) db = 255U;
+            drow[x] = 0xFF000000U | (dr << 16) | (dg << 8) | db;
+        }
+    }
+}
+
+static int CALLBACK kc_enum_font_cb(const LOGFONTW *lf, const TEXTMETRICW *tm,
+                                    DWORD type, LPARAM lparam) {
+    (void)lf;
+    (void)tm;
+    (void)type;
+    bool *found = (bool *)lparam;
+    *found = true;
+    return 0;
+}
+
+static BOOL CALLBACK kc_init_ui_font_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)ctx;
+    bool *out_found = (bool *)param;
+    HDC hdc = GetDC(NULL);
+    if (hdc) {
+        LOGFONTW lf;
+        memset(&lf, 0, sizeof(lf));
+        lf.lfCharSet = DEFAULT_CHARSET;
+        wcsncpy(lf.lfFaceName, L"Segoe UI Variable Text", LF_FACESIZE - 1);
+        EnumFontFamiliesExW(hdc, &lf, kc_enum_font_cb, (LPARAM)out_found, 0);
+        ReleaseDC(NULL, hdc);
+    }
+    return TRUE;
+}
+
+const wchar_t *kc_theme_ui_font_name(void) {
+    static INIT_ONCE s_once = INIT_ONCE_STATIC_INIT;
+    static bool s_has_var = false;
+    InitOnceExecuteOnce(&s_once, kc_init_ui_font_cb, &s_has_var, NULL);
+    return s_has_var ? L"Segoe UI Variable Text" : L"Segoe UI";
 }

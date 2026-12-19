@@ -282,8 +282,13 @@ void kc_gui_cross_sync(kc_gui_app_t *app) {
     kc_t7_utf8_to_wide(st.local_host, whost, 64U);
     kc_t7_utf8_to_wide(st.local_ip, wip, 48U);
     kc_t7_utf8_to_wide(st.last_event, wev, 192U);
-    _snwprintf(stat, 384, L"This PC: %ls (%ls:%u)  |  Status: %ls  |  %ls",
-               whost, wip, (unsigned)st.local_tcp_port, state_w, wev);
+    if (wev[0] != L'\0' && wcsstr(wev, L"Ready") == NULL && wcsstr(wev, L"Scanning") == NULL) {
+        _snwprintf(stat, 384, L"%ls (%ls:%u)  \x00B7  %ls  \x00B7  %ls",
+                   whost, wip, (unsigned)st.local_tcp_port, state_w, wev);
+    } else {
+        _snwprintf(stat, 384, L"%ls (%ls:%u)  \x00B7  %ls",
+                   whost, wip, (unsigned)st.local_tcp_port, state_w);
+    }
     stat[383] = L'\0';
     SetWindowTextW(kc_t7(app, IDC_XSCR_STATUS_LBL), stat);
 

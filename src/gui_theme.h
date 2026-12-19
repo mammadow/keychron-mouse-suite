@@ -159,4 +159,16 @@ void kc_theme_attach_hover(HWND ctrl);
 /** Query whether a control registered with kc_theme_attach_hover is currently hovered. */
 bool kc_theme_is_hovered(HWND ctrl);
 
+/** Decode an embedded PNG RCDATA resource via WIC into premultiplied BGRA pixels (caller frees *out_px). */
+bool kc_theme_load_png_resource(HINSTANCE hinst, UINT res_id,
+                                uint32_t **out_px, int *out_w, int *out_h);
+
+/** Bilinear-scale and alpha-composite premultiplied BGRA src onto a top-down 32-bit DIB buffer. */
+void kc_theme_blit_rgba(uint32_t *dst_px, int dst_w, int dst_h,
+                        const uint32_t *src_px, int src_w, int src_h,
+                        int dx, int dy, int dw, int dh);
+
+/** Pick "Segoe UI Variable Text" on Windows 11 with automatic "Segoe UI" fallback. */
+const wchar_t *kc_theme_ui_font_name(void);
+
 #endif /* KEYCHRON_GUI_THEME_H */

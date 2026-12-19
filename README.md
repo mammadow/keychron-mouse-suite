@@ -6,14 +6,14 @@
 
 Native C17/Win32 Windows utilities for Keychron wireless mice using the vendor HID protocol (verified with the Keychron Ultra-Link 8K receiver `VID 0x3434 / PID 0xD028` and Keychron M7 8K `0xD056`, USB interface `4`, Usage Page `0xFFC1`), with fallbacks for standard HID Battery Strength (`0x06`/`0x20`) and Bluetooth LE Battery Service (`0x180F`/`0x2A19`).
 
-Built directly against Win32, ComCtl32 v6, Windows HID, Raw Input, and CfgMgr32 APIs (`hid.dll`, `cfgmgr32.dll`, `shell32.dll`, `gdi32.dll`, `advapi32.dll`, plus `ws2_32.dll` and `winmm.dll` in `keychron-mouse-gui.exe` for Cross-Screen and Sound Lab, lazy-loading `BluetoothApis.dll`, `winhttp.dll`, and `bcrypt.dll` on demand) with zero external runtime dependencies.
+Built directly against Win32, ComCtl32 v6, Windows HID, Raw Input, and CfgMgr32 APIs (`hid.dll`, `cfgmgr32.dll`, `shell32.dll`, `gdi32.dll`, `advapi32.dll`, plus `ws2_32.dll`, `winmm.dll`, `ole32.dll`, and `windowscodecs.dll` in `keychron-mouse-gui.exe` for Cross-Screen, Sound Lab, and embedded WIC device visuals, lazy-loading `BluetoothApis.dll`, `winhttp.dll`, and `bcrypt.dll` on demand) with zero external runtime dependencies.
 
 ## Suite Components
 
 | Binary | Size (Release x64) | Role |
 |---|---|---|
-| `keychron-battery-tray.exe` | `198.0 KB` | System tray battery monitor, OSD toast, hardware push monitor, Named Pipe IPC, Battery Protector, Assist |
-| `keychron-mouse-gui.exe` | `615.5 KB` | Native 8-tab Keychron configurator, Dynamic DPI, Battery History, Macro Packs, 8000 Hz Tester, Aim Lab, Cross-Screen & Tools |
+| `keychron-battery-tray.exe` | `200.0 KB` | System tray battery monitor, OSD toast, hardware push monitor, Named Pipe IPC, Battery Protector, Assist |
+| `keychron-mouse-gui.exe` | `705.5 KB` | Native 8-tab Keychron configurator, Dynamic DPI, Battery History, Macro Packs, 8000 Hz Tester, Aim Lab, Cross-Screen & Tools |
 | `keychron-battery.exe` | `122.0 KB` | Console/scripting CLI (`--raw`, `--json`, `--profile`, `--set-dpi`, `--set-rate`, `--pipe-cmd`, `--watch`, `--list`) |
 
 ## Mouse Configurator & Aim Lab (`keychron-mouse-gui.exe`)
@@ -78,7 +78,7 @@ Run `.\build\keychron-battery-tray.exe` (CLI target overrides `--vid`, `--pid`, 
 
 - **Left-click**: refresh battery reading immediately.
 - **Right-click**:
-  - View device name, percentage, active link (`2.4GHz` / `USB` / `BLE`), reading timestamp (or asleep state), live `P# · DPI (LED) · Hz (LED) · 20K` telemetry line, and active drain estimate when available
+  - View device name, percentage, active link (`2.4GHz` / `USB` / `BLE`), reading timestamp (or asleep state), live `P# · DPI · Hz · 20K` telemetry line, and active drain estimate when available
   - **Refresh now**
   - **Configure Mouse...** (opens `keychron-mouse-gui.exe`)
   - **Profile** (`P1`–`P5` with synced custom labels, `Auto-switch by app` Assist toggle, `Manage auto-switch rules...`)

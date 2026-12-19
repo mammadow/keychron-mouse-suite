@@ -61,152 +61,22 @@ static COLORREF kc_perf_rgb24(uint32_t rgb) {
     return RGB((rgb >> 16) & 0xFFU, (rgb >> 8) & 0xFFU, rgb & 0xFFU);
 }
 
-static void kc_perf_draw_led_capsule(const kc_gui_app_t *app,
-                                     HDC hdc,
-                                     int cx,
-                                     int cy,
-                                     const kc_m7_led_info_t *led,
-                                     const wchar_t *label_w,
-                                     COLORREF outer_bg,
-                                     COLORREF text_col) {
-    if (!app || !hdc || !led || led->count == 0U) {
-        return;
-    }
-    const kc_gui_theme_t *th = &app->theme;
-    int n = (led->count <= KC_M7_MAX_LED_DOTS) ? (int)led->count : (int)KC_M7_MAX_LED_DOTS;
-    int dot_d = kc_scale(app, 7);
-    if (dot_d < 5) dot_d = 5;
-    int dot_gap = kc_scale(app, 4);
-    int cap_pad = kc_scale(app, 5);
-    int cap_h = kc_scale(app, 13);
-    int cap_w = 2 * cap_pad + n * dot_d + (n - 1) * dot_gap;
-    int gap_lbl = (label_w && label_w[0] != L'\0') ? kc_scale(app, 5) : 0;
-
-    HFONT old_f = (HFONT)SelectObject(hdc, app->font_small);
-    SIZE tsz = {0, 0};
-    if (label_w && label_w[0] != L'\0') {
-        GetTextExtentPoint32W(hdc, label_w, (int)wcslen(label_w), &tsz);
-    }
-    int total_w = cap_w + gap_lbl + tsz.cx;
-    int cap_x = cx - total_w / 2;
-    int cap_y = cy - cap_h / 2;
-
-    COLORREF cap_bg = RGB(12, 16, 24);
-    COLORREF cap_bd = th->dark ? RGB(54, 62, 80) : RGB(148, 158, 176);
-    kc_aa2x_t aa_cap;
-    if (kc_theme_aa2x_begin(&aa_cap, hdc, cap_w, cap_h, outer_bg)) {
-        HBRUSH cbr = CreateSolidBrush(cap_bg);
-        HPEN cpen = CreatePen(PS_SOLID, 2, cap_bd);
-        HGDIOBJ ob = SelectObject(aa_cap.dc, cbr);
-        HGDIOBJ op = SelectObject(aa_cap.dc, cpen);
-        RoundRect(aa_cap.dc, 1, 1, cap_w * 2 - 1, cap_h * 2 - 1, cap_h * 2, cap_h * 2);
-        SelectObject(aa_cap.dc, ob);
-        SelectObject(aa_cap.dc, op);
-        DeleteObject(cbr);
-        DeleteObject(cpen);
-
-        for (int k = 0; k < n; ++k) {
-            COLORREF lcol = kc_perf_rgb24(led->rgb[k]);
-            int dx = (cap_pad + k * (dot_d + dot_gap)) * 2;
-            int dy = (cap_h - dot_d);
-            COLORREF halo = kc_theme_blend(lcol, cap_bg, 38);
-            HBRUSH hbr = CreateSolidBrush(halo);
-            HPEN hpen = CreatePen(PS_SOLID, 1, halo);
-            ob = SelectObject(aa_cap.dc, hbr);
-            op = SelectObject(aa_cap.dc, hpen);
-            Ellipse(aa_cap.dc, dx - 3, dy - 3, dx + dot_d * 2 + 3, dy + dot_d * 2 + 3);
-            SelectObject(aa_cap.dc, ob);
-            SelectObject(aa_cap.dc, op);
-            DeleteObject(hbr);
-            DeleteObject(hpen);
-
-            COLORREF rim = kc_theme_blend(lcol, RGB(255, 255, 255), 18);
-            HBRUSH dbr = CreateSolidBrush(lcol);
-            HPEN dpen = CreatePen(PS_SOLID, 1, rim);
-            ob = SelectObject(aa_cap.dc, dbr);
-            op = SelectObject(aa_cap.dc, dpen);
-            Ellipse(aa_cap.dc, dx, dy, dx + dot_d * 2, dy + dot_d * 2);
-            SelectObject(aa_cap.dc, ob);
-            SelectObject(aa_cap.dc, op);
-            DeleteObject(dbr);
-            DeleteObject(dpen);
-        }
-        kc_theme_aa2x_end(&aa_cap, hdc, cap_x, cap_y);
-    } else {
-        HBRUSH cbr = CreateSolidBrush(cap_bg);
-        HPEN cpen = CreatePen(PS_SOLID, 1, cap_bd);
-        HGDIOBJ ob = SelectObject(hdc, cbr);
-        HGDIOBJ op = SelectObject(hdc, cpen);
-        RoundRect(hdc, cap_x, cap_y, cap_x + cap_w, cap_y + cap_h, cap_h, cap_h);
-        SelectObject(hdc, ob);
-        SelectObject(hdc, op);
-        DeleteObject(cbr);
-        DeleteObject(cpen);
-        for (int k = 0; k < n; ++k) {
-            COLORREF lcol = kc_perf_rgb24(led->rgb[k]);
-            int dx = cap_x + cap_pad + k * (dot_d + dot_gap);
-            int dy = cy - dot_d / 2;
-            HBRUSH dbr = CreateSolidBrush(lcol);
-            HPEN dpen = CreatePen(PS_SOLID, 1, lcol);
-            ob = SelectObject(hdc, dbr);
-            op = SelectObject(hdc, dpen);
-            Ellipse(hdc, dx, dy, dx + dot_d, dy + dot_d);
-            SelectObject(hdc, ob);
-            SelectObject(hdc, op);
-            DeleteObject(dbr);
-            DeleteObject(dpen);
-        }
-    }
-
-    if (label_w && label_w[0] != L'\0') {
-        RECT trc = {cap_x + cap_w + gap_lbl, cy - kc_scale(app, 8), cap_x + total_w + 2, cy + kc_scale(app, 8)};
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, text_col);
-        DrawTextW(hdc, label_w, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    }
-    SelectObject(hdc, old_f);
-}
-
 static void kc_t1_update_card_subtitles(kc_gui_app_t *app) {
     if (!app) {
         return;
     }
     bool on = app->dev.online;
     uint16_t max_d = (on && app->dpi_draft.max_dpi >= 400U) ? app->dpi_draft.max_dpi : 30000U;
-    uint16_t stp = (on && app->dpi_draft.step_dpi > 0U) ? app->dpi_draft.step_dpi : 50U;
-    if (on) {
-        uint8_t ds = (app->selected_dpi_stage < KC_M7_MAX_DPI_STAGES) ? app->selected_dpi_stage : 0U;
-        kc_m7_led_info_t dled;
-        kc_m7_dpi_stage_led(ds, &dled);
-        wchar_t dw[40] = L"";
-        kc_gui_utf8_to_wide(dled.name, dw, 40U);
-        _snwprintf(app->page_cards[0][0].subtitle, 64, L"50 \x2013 %u DPI  \x00B7  LED: %ls",
-                   (unsigned)max_d, dw);
-    } else {
-        _snwprintf(app->page_cards[0][0].subtitle, 64, L"50 \x2013 %u DPI  \x00B7  Step %u",
-                   (unsigned)max_d, (unsigned)stp);
-    }
+    _snwprintf(app->page_cards[0][0].subtitle, 64, L"50 \x2013 %u DPI", (unsigned)max_d);
     app->page_cards[0][0].subtitle[63] = L'\0';
 
-    if (on) {
-        uint8_t ps = (app->selected_poll_stage < KC_M7_MAX_POLL_STAGES) ? app->selected_poll_stage : 0U;
-        uint8_t pcode = app->dev.features.report_rate_separate_support
-            ? (app->poll_wireless_tab ? app->poll_draft.wireless_codes[ps] : app->poll_draft.wired_codes[ps])
-            : app->poll_draft.stage_codes[ps];
-        kc_m7_led_info_t pled;
-        kc_m7_polling_led_for_hz(kc_m7_polling_hz_for_code(pcode), &pled);
-        wchar_t pw[48] = L"";
-        kc_gui_utf8_to_wide(pled.name, pw, 48U);
-        const wchar_t *base_s = app->dev.features.report_rate_separate_support
-            ? L"Wired & 2.4G"
-            : L"Up to 8000 Hz";
-        _snwprintf(app->page_cards[0][1].subtitle, 64,
-                   app->sensor_draft.fps20k
-                       ? L"%ls  \x00B7  LED: %ls  \x00B7  20K FPS"
-                       : L"%ls  \x00B7  LED: %ls",
-                   base_s, pw);
+    const wchar_t *base_s = (on && app->dev.features.report_rate_separate_support)
+        ? L"Wired & 2.4G"
+        : L"Up to 8000 Hz";
+    if (on && app->sensor_draft.fps20k) {
+        _snwprintf(app->page_cards[0][1].subtitle, 64, L"%ls  \x00B7  20K FPS", base_s);
     } else {
-        wcsncpy(app->page_cards[0][1].subtitle, L"Up to 8000 Hz", 63);
+        wcsncpy(app->page_cards[0][1].subtitle, base_s, 63);
     }
     app->page_cards[0][1].subtitle[63] = L'\0';
 }
@@ -325,7 +195,7 @@ bool kc_gui_perf_create_pages(kc_gui_app_t *app) {
     kc_theme_attach_combo(cb_hz, app);
     kc_t1_refresh_hz_combo(app);
 
-    HWND chk_20k = kc_mk_ctrl(p0, hi, fb, L"BUTTON", L"PAW3950 20K FPS Scan Mode (20,000 FPS sensor scan; uses more battery)",
+    HWND chk_20k = kc_mk_ctrl(p0, hi, fui, L"BUTTON", L"20K FPS Scan Mode (higher battery use)",
                               BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_POLL_20K_CHK);
     kc_theme_attach_toggle(chk_20k, app);
     kc_theme_attach_button(kc_mk_ctrl(p0, hi, fb, L"BUTTON", L"Apply Polling Rate", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_POLL_APPLY),
@@ -346,13 +216,13 @@ bool kc_gui_perf_create_pages(kc_gui_app_t *app) {
     kc_theme_attach_toggle(l10, app);
     kc_theme_attach_toggle(l20, app);
 
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Motion Sync (exact SPI polling sync)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_CHK_MOTION), app);
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Angle Snapping (straight-line smoothing)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_CHK_ANGLE), app);
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Ripple Control (jitter reduction >1800 DPI)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_CHK_RIPPLE), app);
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Reverse Scroll Wheel Direction", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_CHK_SCROLLREV), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Motion Sync", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_CHK_MOTION), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Angle Snapping", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_CHK_ANGLE), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Ripple Control (>1800 DPI)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_CHK_RIPPLE), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Reverse Scroll Direction", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_CHK_SCROLLREV), app);
     kc_theme_attach_button(kc_mk_ctrl(p1, hi, fb, L"BUTTON", L"Apply Sensor Settings", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_SENSOR_APPLY),
                            app, KC_BTN_PRIMARY);
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Lock Left Click (safety guard in Buttons tab)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_CHK_LEFTLOCK), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Lock Left Click", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_CHK_LEFTLOCK), app);
     kc_theme_attach_button(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Windows Mouse Settings...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_WIN_MOUSE_BTN),
                            app, KC_BTN_SECONDARY);
     kc_mk_ctrl(p1, hi, fui, L"STATIC", L"Sensor Angle (-90\u00B0..+90\u00B0):", 0, 0, IDC_ANGLE_LBL);
@@ -383,19 +253,19 @@ bool kc_gui_perf_create_pages(kc_gui_app_t *app) {
                            app, KC_BTN_SECONDARY);
 
     /* Scroll Enhance, Scroll Guard & RF/Battery Extras */
-    kc_mk_ctrl(p1, hi, fui, L"STATIC", L"Scroll Boost, Scroll Guard & RF Extras:", SS_NOPREFIX, 0, IDC_SCR_GUARD_LBL);
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Enh. Scroll", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_ENH_CHK), app);
+    kc_mk_ctrl(p1, hi, fui, L"STATIC", L"Scroll & Wireless Extras:", SS_NOPREFIX, 0, IDC_SCR_GUARD_LBL);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Enhanced Scroll", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_ENH_CHK), app);
     HWND cb_spd = kc_mk_ctrl(p1, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_SCR_SPD_CB);
     kc_theme_attach_combo(cb_spd, app);
     static const wchar_t *k_spd_lbls[9] = {L"1.0x", L"1.5x", L"2.0x", L"2.5x", L"3.0x", L"3.5x", L"4.0x", L"4.5x", L"5.0x"};
     for (int i = 0; i < 9; ++i) {
         SendMessageW(cb_spd, CB_ADDSTRING, 0, (LPARAM)k_spd_lbls[i]);
     }
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Shift+Wheel=H", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_SHIFT_H), app);
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"SW Guard", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_SW_GUARD), app);
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"HW Guard", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_HW_GUARD), app);
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"RF Enhance", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_WL_ENH), app);
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Batt LED", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_BATT_LED), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Shift+Wheel H.", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_SHIFT_H), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"SW Scroll Guard", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_SW_GUARD), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"HW Scroll Guard", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_HW_GUARD), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"RF Boost", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_WL_ENH), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Battery LED", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_BATT_LED), app);
     kc_theme_attach_button(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Apply Extras", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_SCR_APPLY),
                            app, KC_BTN_SECONDARY);
 
@@ -623,15 +493,15 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     ry += kc_scale(app, 42);
     MoveWindow(kc_t2(app, IDC_SCR_GUARD_LBL), rx, ry, rcw, kc_scale(app, 18), TRUE);
     ry += kc_scale(app, 20);
-    MoveWindow(kc_t2(app, IDC_SCR_ENH_CHK), rx, ry + kc_scale(app, 2), kc_scale(app, 100), kc_scale(app, 22), TRUE);
-    MoveWindow(kc_t2(app, IDC_SCR_SPD_CB), rx + kc_scale(app, 104), ry, kc_scale(app, 68), kc_scale(app, 160), TRUE);
-    MoveWindow(kc_t2(app, IDC_SCR_SHIFT_H), rx + kc_scale(app, 178), ry + kc_scale(app, 2), kc_scale(app, 122), kc_scale(app, 22), TRUE);
-    MoveWindow(kc_t2(app, IDC_SCR_SW_GUARD), rx + kc_scale(app, 304), ry + kc_scale(app, 2), rcw - kc_scale(app, 304), kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_ENH_CHK), rx, ry + kc_scale(app, 2), kc_scale(app, 128), kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_SPD_CB), rx + kc_scale(app, 132), ry, kc_scale(app, 60), kc_scale(app, 160), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_SHIFT_H), rx + kc_scale(app, 198), ry + kc_scale(app, 2), kc_scale(app, 126), kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_SW_GUARD), rx + kc_scale(app, 328), ry + kc_scale(app, 2), rcw - kc_scale(app, 328), kc_scale(app, 22), TRUE);
     ry += kc_scale(app, 28);
-    MoveWindow(kc_t2(app, IDC_SCR_HW_GUARD), rx, ry + kc_scale(app, 2), kc_scale(app, 94), kc_scale(app, 22), TRUE);
-    MoveWindow(kc_t2(app, IDC_SCR_WL_ENH), rx + kc_scale(app, 98), ry + kc_scale(app, 2), kc_scale(app, 104), kc_scale(app, 22), TRUE);
-    MoveWindow(kc_t2(app, IDC_SCR_BATT_LED), rx + kc_scale(app, 206), ry + kc_scale(app, 2), kc_scale(app, 86), kc_scale(app, 22), TRUE);
-    MoveWindow(kc_t2(app, IDC_SCR_APPLY), rx + rcw - kc_scale(app, 132), ry, kc_scale(app, 132), kc_scale(app, 26), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_HW_GUARD), rx, ry + kc_scale(app, 2), kc_scale(app, 140), kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_WL_ENH), rx + kc_scale(app, 146), ry + kc_scale(app, 2), kc_scale(app, 86), kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_BATT_LED), rx + kc_scale(app, 236), ry + kc_scale(app, 2), kc_scale(app, 102), kc_scale(app, 22), TRUE);
+    MoveWindow(kc_t2(app, IDC_SCR_APPLY), rx + rcw - kc_scale(app, 114), ry, kc_scale(app, 114), kc_scale(app, 26), TRUE);
 
     /* Bottom wide card: Power, Pairing & Factory Reset */
     int bx = m + kc_scale(app, 18);
@@ -940,18 +810,20 @@ bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         FillRect(mem, &lrc, pbg);
         DeleteObject(pbg);
 
-        COLORREF bg = sel ? (hover ? kc_theme_blend(th->accent_hover, th->accent_soft, 16) : th->accent_soft)
+        /* Calm Keychron Launcher-style stage card: single crisp pure-color left pill */
+        COLORREF bg = sel ? (th->dark ? RGB(43, 43, 50) : RGB(255, 255, 255))
                           : (en ? (hover ? th->bg_btn_hover : th->bg_card_alt) : th->bg_btn_disabled);
-        COLORREF border = (active_hw || sel) ? th->accent
-                        : (focused ? th->border_focus
-                                   : (hover ? kc_theme_blend(th->accent, th->border_ctrl, 60)
-                                            : (en ? th->border_ctrl : th->border_card)));
+        COLORREF border = active_hw ? th->accent
+                        : (sel ? (th->dark ? RGB(220, 220, 228) : RGB(40, 40, 48))
+                               : (focused ? th->border_focus
+                                          : (hover ? (th->dark ? RGB(92, 92, 104) : RGB(150, 150, 162))
+                                                   : (en ? th->border_ctrl : th->border_card))));
         int pen_w = (active_hw || sel || focused) ? 2 : 1;
         int rad = kc_scale(app, 8);
-        int bar_l = kc_scale(app, 10);
-        int bar_r = w - kc_scale(app, 10);
-        int bar_t = kc_scale(app, 5);
-        int bar_b = kc_scale(app, 9);
+        int pill_w = kc_scale(app, 5);
+        int pill_h = kc_scale(app, 24);
+        int pill_x = kc_scale(app, 12);
+        int pill_y = (h - pill_h) / 2;
         kc_aa2x_t aa_p;
         if (kc_theme_aa2x_begin(&aa_p, dis->hDC, w, h, th->bg_card)) {
             HBRUSH br = CreateSolidBrush(bg);
@@ -965,12 +837,15 @@ bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             DeleteObject(pen);
 
             COLORREF bc = en ? led_col : th->text_muted;
-            COLORREF bbd = (en && led.rgb[0] == 0xFFFFFFU && !th->dark) ? RGB(148, 163, 184) : bc;
+            bool white_light = (en && led.rgb[0] == 0xFFFFFFU && !th->dark);
+            COLORREF bbd = white_light ? RGB(178, 178, 188) : bc;
             HBRUSH bcol = CreateSolidBrush(bc);
-            HPEN bpen = CreatePen(PS_SOLID, 2, bbd);
+            HPEN bpen = CreatePen(PS_SOLID, white_light ? 2 : 1, bbd);
             ob = SelectObject(aa_p.dc, bcol);
             op = SelectObject(aa_p.dc, bpen);
-            RoundRect(aa_p.dc, bar_l * 2, bar_t * 2, bar_r * 2, bar_b * 2, (bar_b - bar_t) * 2, (bar_b - bar_t) * 2);
+            RoundRect(aa_p.dc, pill_x * 2, pill_y * 2,
+                      (pill_x + pill_w) * 2, (pill_y + pill_h) * 2,
+                      pill_w * 2, pill_w * 2);
             SelectObject(aa_p.dc, ob);
             SelectObject(aa_p.dc, op);
             DeleteObject(bcol);
@@ -986,20 +861,23 @@ bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             SelectObject(mem, op);
             DeleteObject(br);
             DeleteObject(pen);
-            RECT bar = {bar_l, bar_t, bar_r, bar_b};
+            RECT bar = {pill_x, pill_y, pill_x + pill_w, pill_y + pill_h};
             HBRUSH bcol = CreateSolidBrush(en ? led_col : th->text_muted);
             FillRect(mem, &bar, bcol);
             DeleteObject(bcol);
         }
 
         SetBkMode(mem, TRANSPARENT);
+        int tx = pill_x + pill_w + kc_scale(app, 10);
+        int tr = w - kc_scale(app, 8);
         wchar_t top_lbl[24];
         _snwprintf(top_lbl, 24, active_hw ? L"STAGE %d \x00B7 ON" : L"STAGE %d", i + 1);
         top_lbl[23] = L'\0';
         HFONT of = (HFONT)SelectObject(mem, app->font_small);
-        SetTextColor(mem, active_hw ? th->accent : (en ? th->text_secondary : th->text_muted));
-        RECT tr_top = {4, kc_scale(app, 11), w - 4, kc_scale(app, 25)};
-        DrawTextW(mem, top_lbl, -1, &tr_top, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SetTextColor(mem, active_hw ? th->accent : th->text_muted);
+        int mid_y = h / 2;
+        RECT tr_top = {tx, mid_y - kc_scale(app, 17), tr, mid_y - kc_scale(app, 2)};
+        DrawTextW(mem, top_lbl, -1, &tr_top, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
         wchar_t val_lbl[24];
         if (en) {
@@ -1011,16 +889,9 @@ bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         }
         SelectObject(mem, app->font_section);
         SetTextColor(mem, en ? th->text_primary : th->text_muted);
-        RECT tr_val = {4, kc_scale(app, 25), w - 4, en ? kc_scale(app, 45) : (h - kc_scale(app, 4))};
-        DrawTextW(mem, val_lbl, -1, &tr_val, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        RECT tr_val = {tx, mid_y - kc_scale(app, 2), tr, mid_y + kc_scale(app, 18)};
+        DrawTextW(mem, val_lbl, -1, &tr_val, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(mem, of);
-
-        if (en) {
-            wchar_t lw[24] = L"";
-            kc_gui_utf8_to_wide(led.short_name, lw, 24U);
-            kc_perf_draw_led_capsule(app, mem, w / 2, h - kc_scale(app, 10),
-                                     &led, lw, bg, th->text_secondary);
-        }
 
         if (focused && en && (dis->itemState & ODS_NOFOCUSRECT) == 0U) {
             RECT frc = {kc_scale(app, 3), kc_scale(app, 3), w - kc_scale(app, 3), h - kc_scale(app, 3)};
@@ -1070,18 +941,20 @@ bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         FillRect(mem, &lrc, pbg);
         DeleteObject(pbg);
 
-        COLORREF bg = sel ? (hover ? kc_theme_blend(th->accent_hover, th->accent_soft, 16) : th->accent_soft)
+        /* Calm polling slot tile: quiet label, bold Hz, single row of crisp pure-color LED dots */
+        COLORREF bg = sel ? (th->dark ? RGB(43, 43, 50) : RGB(255, 255, 255))
                           : (en ? (hover ? th->bg_btn_hover : th->bg_card_alt) : th->bg_btn_disabled);
-        COLORREF border = (active_hw || sel) ? th->accent
-                        : (focused ? th->border_focus
-                                   : (hover ? kc_theme_blend(th->accent, th->border_ctrl, 60)
-                                            : (en ? th->border_ctrl : th->border_card)));
+        COLORREF border = active_hw ? th->accent
+                        : (sel ? (th->dark ? RGB(220, 220, 228) : RGB(40, 40, 48))
+                               : (focused ? th->border_focus
+                                          : (hover ? (th->dark ? RGB(92, 92, 104) : RGB(150, 150, 162))
+                                                   : (en ? th->border_ctrl : th->border_card))));
         int pen_w = (active_hw || sel || focused) ? 2 : 1;
         int rad = kc_scale(app, 8);
-        int bar_l = kc_scale(app, 10);
-        int bar_r = w - kc_scale(app, 10);
-        int bar_t = kc_scale(app, 5);
-        int bar_b = kc_scale(app, 9);
+        int dot_d = kc_scale(app, 6);
+        if (dot_d < 5) dot_d = 5;
+        int dot_gap = kc_scale(app, 5);
+        int dots_cy = h - kc_scale(app, 11);
         kc_aa2x_t aa_pp;
         if (kc_theme_aa2x_begin(&aa_pp, dis->hDC, w, h, th->bg_card)) {
             HBRUSH br = CreateSolidBrush(bg);
@@ -1094,39 +967,25 @@ bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             DeleteObject(br);
             DeleteObject(pen);
 
-            if (!en) {
-                HBRUSH bcol = CreateSolidBrush(th->text_muted);
-                HPEN bpen = CreatePen(PS_SOLID, 1, th->text_muted);
-                ob = SelectObject(aa_pp.dc, bcol);
-                op = SelectObject(aa_pp.dc, bpen);
-                RoundRect(aa_pp.dc, bar_l * 2, bar_t * 2, bar_r * 2, bar_b * 2,
-                          (bar_b - bar_t) * 2, (bar_b - bar_t) * 2);
-                SelectObject(aa_pp.dc, ob);
-                SelectObject(aa_pp.dc, op);
-                DeleteObject(bcol);
-                DeleteObject(bpen);
-            } else {
-                int nseg = (led.count >= 1U && led.count <= KC_M7_MAX_LED_DOTS) ? (int)led.count : 1;
-                int seg_gap = (nseg > 1) ? kc_scale(app, 3) : 0;
-                int total_bw = bar_r - bar_l;
-                int avail_bw = total_bw - (nseg - 1) * seg_gap;
-                if (avail_bw < nseg) avail_bw = nseg;
-                int cur_x = bar_l;
-                for (int k = 0; k < nseg; ++k) {
-                    int seg_w = (k + 1 == nseg) ? (bar_r - cur_x) : (avail_bw / nseg);
+            if (en) {
+                int ndots = (led.count >= 1U && led.count <= KC_M7_MAX_LED_DOTS) ? (int)led.count : 1;
+                int total_dw = ndots * dot_d + (ndots - 1) * dot_gap;
+                int start_dx = (w - total_dw) / 2;
+                int dy2 = (dots_cy - dot_d / 2) * 2;
+                for (int k = 0; k < ndots; ++k) {
+                    int dx2 = (start_dx + k * (dot_d + dot_gap)) * 2;
                     COLORREF sc = kc_perf_rgb24(led.rgb[k]);
-                    COLORREF sbd = (led.rgb[k] == 0xFFFFFFU && !th->dark) ? RGB(148, 163, 184) : sc;
+                    bool white_light = (led.rgb[k] == 0xFFFFFFU && !th->dark);
+                    COLORREF sbd = white_light ? RGB(178, 178, 188) : sc;
                     HBRUSH sbr = CreateSolidBrush(sc);
-                    HPEN spen = CreatePen(PS_SOLID, 2, sbd);
+                    HPEN spen = CreatePen(PS_SOLID, white_light ? 2 : 1, sbd);
                     ob = SelectObject(aa_pp.dc, sbr);
                     op = SelectObject(aa_pp.dc, spen);
-                    RoundRect(aa_pp.dc, cur_x * 2, bar_t * 2, (cur_x + seg_w) * 2, bar_b * 2,
-                              (bar_b - bar_t) * 2, (bar_b - bar_t) * 2);
+                    Ellipse(aa_pp.dc, dx2, dy2, dx2 + dot_d * 2, dy2 + dot_d * 2);
                     SelectObject(aa_pp.dc, ob);
                     SelectObject(aa_pp.dc, op);
                     DeleteObject(sbr);
                     DeleteObject(spen);
-                    cur_x += seg_w + seg_gap;
                 }
             }
             kc_theme_aa2x_end(&aa_pp, mem, 0, 0);
@@ -1140,6 +999,25 @@ bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             SelectObject(mem, op);
             DeleteObject(br);
             DeleteObject(pen);
+            if (en) {
+                int ndots = (led.count >= 1U && led.count <= KC_M7_MAX_LED_DOTS) ? (int)led.count : 1;
+                int total_dw = ndots * dot_d + (ndots - 1) * dot_gap;
+                int start_dx = (w - total_dw) / 2;
+                int dy = dots_cy - dot_d / 2;
+                for (int k = 0; k < ndots; ++k) {
+                    int dx = start_dx + k * (dot_d + dot_gap);
+                    COLORREF sc = kc_perf_rgb24(led.rgb[k]);
+                    HBRUSH sbr = CreateSolidBrush(sc);
+                    HPEN spen = CreatePen(PS_SOLID, 1, sc);
+                    ob = SelectObject(mem, sbr);
+                    op = SelectObject(mem, spen);
+                    Ellipse(mem, dx, dy, dx + dot_d, dy + dot_d);
+                    SelectObject(mem, ob);
+                    SelectObject(mem, op);
+                    DeleteObject(sbr);
+                    DeleteObject(spen);
+                }
+            }
         }
 
         SetBkMode(mem, TRANSPARENT);
@@ -1147,8 +1025,8 @@ bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         _snwprintf(top_lbl, 24, active_hw ? L"SLOT %d \x00B7 ON" : L"SLOT %d", i + 1);
         top_lbl[23] = L'\0';
         HFONT of = (HFONT)SelectObject(mem, app->font_small);
-        SetTextColor(mem, active_hw ? th->accent : (en ? th->text_secondary : th->text_muted));
-        RECT tr_top = {4, kc_scale(app, 11), w - 4, kc_scale(app, 24)};
+        SetTextColor(mem, active_hw ? th->accent : th->text_muted);
+        RECT tr_top = {4, kc_scale(app, 8), w - 4, kc_scale(app, 22)};
         DrawTextW(mem, top_lbl, -1, &tr_top, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
         wchar_t val_lbl[24];
@@ -1161,16 +1039,9 @@ bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         }
         SelectObject(mem, app->font_bold);
         SetTextColor(mem, en ? th->text_primary : th->text_muted);
-        RECT tr_val = {4, kc_scale(app, 23), w - 4, en ? kc_scale(app, 43) : (h - kc_scale(app, 4))};
+        RECT tr_val = {4, kc_scale(app, 21), w - 4, en ? kc_scale(app, 42) : (h - kc_scale(app, 6))};
         DrawTextW(mem, val_lbl, -1, &tr_val, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(mem, of);
-
-        if (en) {
-            wchar_t lw[24] = L"";
-            kc_gui_utf8_to_wide(led.short_name, lw, 24U);
-            kc_perf_draw_led_capsule(app, mem, w / 2, h - kc_scale(app, 10),
-                                     &led, lw, bg, th->text_secondary);
-        }
 
         if (focused && en && (dis->itemState & ODS_NOFOCUSRECT) == 0U) {
             RECT frc = {kc_scale(app, 3), kc_scale(app, 3), w - kc_scale(app, 3), h - kc_scale(app, 3)};

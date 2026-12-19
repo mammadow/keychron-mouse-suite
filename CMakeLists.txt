@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_mouse_suite VERSION 2.4.1 LANGUAGES C)
+project(keychron_mouse_suite VERSION 2.5.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -35,7 +35,7 @@ set_source_files_properties(
 )
 set_source_files_properties(
     assets/gui.rc
-    PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h;${CMAKE_CURRENT_SOURCE_DIR}/assets/version_info.rc;${CMAKE_CURRENT_SOURCE_DIR}/assets/gui.manifest;${CMAKE_CURRENT_SOURCE_DIR}/assets/gui.ico"
+    PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h;${CMAKE_CURRENT_SOURCE_DIR}/assets/version_info.rc;${CMAKE_CURRENT_SOURCE_DIR}/assets/gui.manifest;${CMAKE_CURRENT_SOURCE_DIR}/assets/gui.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/m7_device.png"
 )
 
 if(MSVC)
@@ -133,7 +133,7 @@ if(MSVC)
 else()
     target_link_options(keychron-mouse-gui PRIVATE -municode -mwindows ${KC_LINK_OPT_FLAGS})
 endif()
-target_link_libraries(keychron-mouse-gui PRIVATE keychron_win comctl32 comdlg32 shell32 user32 gdi32 advapi32 hid ws2_32 winmm)
+target_link_libraries(keychron-mouse-gui PRIVATE keychron_win comctl32 comdlg32 shell32 user32 gdi32 advapi32 hid ws2_32 winmm ole32 windowscodecs)
 
 install(TARGETS keychron-battery-tray keychron-battery keychron-mouse-gui RUNTIME DESTINATION bin)
 

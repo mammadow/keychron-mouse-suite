@@ -1,5 +1,6 @@
 1 24 "gui.manifest"
 101 ICON "gui.ico"
+201 RCDATA "m7_device.png"
 
 #define KC_FILE_DESC     "Keychron Mouse Suite - Mouse Configurator & Aim Lab"
 #define KC_INTERNAL_NAME "keychron-mouse-gui"

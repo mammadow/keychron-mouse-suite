@@ -190,6 +190,7 @@ bool kc_gui_tools_create_page(kc_gui_app_t *app) {
            SS_LEFT | SS_NOPREFIX, IDC_TLS_SND_INFO);
 
     /* Card 1: Device Doctor */
+    kc_mk8(p7, hi, fui, L"STATIC", L"", SS_OWNERDRAW, IDC_TLS_DOC_PREVIEW);
     kc_mk8(p7, hi, fui, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDC_TLS_DOC_SUMMARY);
     kc_theme_attach_button(kc_mk8(p7, hi, fui, L"BUTTON", L"Live Hz && Click Tester", BS_OWNERDRAW | WS_TABSTOP, IDC_TLS_DOC_HZ),
                            app, KC_BTN_SECONDARY);
@@ -257,7 +258,17 @@ void kc_gui_tools_layout(kc_gui_app_t *app, const RECT *page_rc) {
     int rix = rx + m;
     int rw_in = rw - 2 * m;
     int ry = pad + kc_scale(app, 50);
-    MoveWindow(kc_t8(app, IDC_TLS_DOC_SUMMARY), rix, ry, rw_in, kc_scale(app, 92), TRUE);
+    int prev_w = kc_scale(app, 56);
+    int prev_h = kc_scale(app, 90);
+    bool has_prev = (app->device_img_px && app->device_img_w > 0 && app->device_img_h > 0);
+    ShowWindow(kc_t8(app, IDC_TLS_DOC_PREVIEW), has_prev ? SW_SHOW : SW_HIDE);
+    if (has_prev) {
+        MoveWindow(kc_t8(app, IDC_TLS_DOC_PREVIEW), rix, ry, prev_w, prev_h, TRUE);
+        MoveWindow(kc_t8(app, IDC_TLS_DOC_SUMMARY), rix + prev_w + kc_scale(app, 12), ry + kc_scale(app, 2),
+                   rw_in - prev_w - kc_scale(app, 12), prev_h, TRUE);
+    } else {
+        MoveWindow(kc_t8(app, IDC_TLS_DOC_SUMMARY), rix, ry, rw_in, kc_scale(app, 92), TRUE);
+    }
     ry += kc_scale(app, 98);
     int bw2 = (rw_in - kc_scale(app, 10)) / 2;
     MoveWindow(kc_t8(app, IDC_TLS_DOC_HZ), rix, ry, bw2, kc_scale(app, 28), TRUE);
@@ -289,31 +300,47 @@ void kc_gui_tools_sync(kc_gui_app_t *app) {
     wchar_t doc[512];
     if (!app->dev.online) {
         _snwprintf(doc, 512,
-                   L"Device Status: Waiting for mouse connection...\n"
-                   L"HID telemetry, featureFlags[0..4], Dynamic DPI, Scroll Guard, and RF Link checks appear once connected.");
+                   L"Waiting for mouse connection...\r\n"
+                   L"Connect Keychron M7 8K via USB or 2.4G Ultra-Link to inspect firmware and features.");
     } else {
         const kc_m7_features_t *f = &app->dev.features;
         const wchar_t *lname = (app->dev.link == KC_LINK_USB) ? L"Wired USB"
                              : ((app->dev.link == KC_LINK_24G) ? L"2.4G Wireless" : L"Bluetooth");
         wchar_t fw[24];
         MultiByteToWideChar(CP_UTF8, 0U, app->dev.mouse_fw, -1, fw, 24);
+        wchar_t feats[160] = L"";
+        if (f->fps20k_support) {
+            wcsncat(feats, feats[0] ? L", 20K FPS" : L"20K FPS", 159U - wcslen(feats));
+        }
+        if (f->dynamic_dpi_support) {
+            wcsncat(feats, feats[0] ? L", Dynamic DPI" : L"Dynamic DPI", 159U - wcslen(feats));
+        }
+        if (f->scroll_guard_support) {
+            wcsncat(feats, feats[0] ? L", Scroll Guard" : L"Scroll Guard", 159U - wcslen(feats));
+        }
+        if (f->wireless_enhancement_support) {
+            wcsncat(feats, feats[0] ? L", RF Boost" : L"RF Boost", 159U - wcslen(feats));
+        }
+        if (app->dev.has_indication) {
+            wcsncat(feats, feats[0] ? L", Batt LED" : L"Batt LED", 159U - wcslen(feats));
+        }
+        if (feats[0] == L'\0') {
+            wcsncpy(feats, L"Standard M7 8K", 159U);
+        }
         _snwprintf(doc, 512,
-                   L"Link: %ls  |  FW: %ls (proto v%u)  |  Batt: %u%%%ls\r\n"
-                   L"HW: DynDPI=%ls  ScrollGuard=%ls  RF=%ls  20K=%ls  LED=%ls\r\n"
-                   L"Profile: %u/%u  |  Angle: %d deg  |  Sleep: %u min  |  Deb: %u ms",
-                   lname, fw, (unsigned)app->dev.dev_info.version,
+                   L"%ls  \x00B7  Battery %u%%%ls\r\n"
+                   L"Mouse FW v%ls  \x00B7  Protocol v%u\r\n"
+                   L"Profile %u/%u  \x00B7  Debounce %u ms  \x00B7  Sleep %u min\r\n"
+                   L"Features: %ls",
+                   lname,
                    (unsigned)app->dev.snap.base.battery_pct,
-                   app->dev.snap.base.charging ? L" (Chg)" : L"",
-                   f->dynamic_dpi_support ? L"Yes" : L"No",
-                   f->scroll_guard_support ? L"Yes" : L"No",
-                   f->wireless_enhancement_support ? L"Yes" : L"No",
-                   f->fps20k_support ? L"Yes" : L"No",
-                   app->dev.has_indication ? L"Yes" : L"FW<6",
+                   app->dev.snap.base.charging ? L" (Charging)" : L"",
+                   fw, (unsigned)app->dev.dev_info.version,
                    (unsigned)app->dev.snap.base.profile_current + 1U,
                    (unsigned)app->dev.snap.base.profile_count,
-                   (int)app->dev.snap.base.sensor.angle,
+                   (unsigned)app->dev.snap.base.debounce_ms,
                    (unsigned)app->dev.snap.base.sleep_minutes,
-                   (unsigned)app->dev.snap.base.debounce_ms);
+                   feats);
     }
     doc[511] = L'\0';
     SetWindowTextW(kc_t8(app, IDC_TLS_DOC_SUMMARY), doc);
@@ -396,7 +423,47 @@ bool kc_gui_tools_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctr
 }
 
 bool kc_gui_tools_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
-    if (!dis || dis->CtlID != IDC_TLS_TYP_PROMPT) return false;
+    if (!dis) return false;
+    if (dis->CtlID == IDC_TLS_DOC_PREVIEW) {
+        const kc_gui_theme_t *th = &app->theme;
+        HDC hdc = dis->hDC;
+        int w = dis->rcItem.right - dis->rcItem.left;
+        int h = dis->rcItem.bottom - dis->rcItem.top;
+        if (w <= 4 || h <= 4) return true;
+        kc_aa2x_t aa;
+        if (kc_theme_aa2x_begin(&aa, hdc, w, h, th->bg_card)) {
+            int rad = kc_scale(app, 8) * 2;
+            HBRUSH bg = CreateSolidBrush(th->bg_card_alt);
+            HPEN pen = CreatePen(PS_SOLID, 2, th->border_card);
+            HGDIOBJ ob = SelectObject(aa.dc, bg);
+            HGDIOBJ op = SelectObject(aa.dc, pen);
+            RoundRect(aa.dc, 1, 1, aa.w * 2 - 1, aa.h * 2 - 1, rad, rad);
+            SelectObject(aa.dc, ob);
+            SelectObject(aa.dc, op);
+            DeleteObject(bg);
+            DeleteObject(pen);
+            GdiFlush();
+            if (app->device_img_px && app->device_img_w > 0 && app->device_img_h > 0) {
+                int buf_w = aa.w * 2;
+                int buf_h = aa.h * 2;
+                int pad = kc_scale(app, 5) * 2;
+                int av_w = buf_w - 2 * pad;
+                int av_h = buf_h - 2 * pad;
+                int dh = av_h;
+                int dw = (dh * app->device_img_w) / app->device_img_h;
+                if (dw > av_w) {
+                    dw = av_w;
+                    dh = (dw * app->device_img_h) / app->device_img_w;
+                }
+                kc_theme_blit_rgba(aa.px, buf_w, buf_h,
+                                   app->device_img_px, app->device_img_w, app->device_img_h,
+                                   (buf_w - dw) / 2, (buf_h - dh) / 2, dw, dh);
+            }
+            kc_theme_aa2x_end(&aa, hdc, dis->rcItem.left, dis->rcItem.top);
+        }
+        return true;
+    }
+    if (dis->CtlID != IDC_TLS_TYP_PROMPT) return false;
 
     const kc_gui_theme_t *th = &app->theme;
     HDC hdc = dis->hDC;
@@ -507,7 +574,7 @@ bool kc_gui_tools_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) 
         if (i < n_typed) {
             SetTextColor(mem, (typed[i] == ch) ? th->success : th->danger_text);
         } else {
-            SetTextColor(mem, (i == n_typed) ? th->text_primary : th->text_muted);
+            SetTextColor(mem, (i == n_typed) ? th->text_primary : th->text_secondary);
         }
         TextOutW(mem, x, y, &ch, 1);
         x += chsz.cx;

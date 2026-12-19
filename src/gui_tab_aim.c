@@ -347,7 +347,7 @@ static void kc_arena_paint(kc_arena_state_t *st, HDC hdc) {
     HDC dc = (st->mem_dc && st->mem_bmp) ? st->mem_dc : hdc;
 
     RECT bg_rc = {0, 0, st->width, st->height};
-    HBRUSH br_bg = CreateSolidBrush(RGB(18, 22, 30));
+    HBRUSH br_bg = CreateSolidBrush(RGB(20, 20, 23));
     FillRect(dc, &bg_rc, br_bg);
     DeleteObject(br_bg);
 
@@ -374,7 +374,7 @@ static void kc_arena_paint(kc_arena_state_t *st, HDC hdc) {
     DrawTextW(dc, hdr, -1, &hrc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     SelectObject(dc, st->font_med);
-    SetTextColor(dc, RGB(158, 174, 194));
+    SetTextColor(dc, RGB(161, 161, 170));
     const wchar_t *sub = L"";
     if (st->stage == KC_ASTAGE_SWIPE) {
         sub = L"Hold mouse normally and swipe left/right briskly. Cursor is hidden so you don't compensate.  [Space = Skip | Esc = Cancel]";
@@ -394,7 +394,7 @@ static void kc_arena_paint(kc_arena_state_t *st, HDC hdc) {
         int bx = st->center_x - bar_w / 2;
         int by = st->center_y;
         RECT outer = {bx, by, bx + bar_w, by + bar_h};
-        HBRUSH b0 = CreateSolidBrush(RGB(42, 50, 64));
+        HBRUSH b0 = CreateSolidBrush(RGB(42, 42, 48));
         FillRect(dc, &outer, b0);
         DeleteObject(b0);
         int fw = (int)((bar_w * (int)st->swipe_count) / (int)KC_ARENA_SWIPE_GOAL);
@@ -406,7 +406,7 @@ static void kc_arena_paint(kc_arena_state_t *st, HDC hdc) {
         /* Subtle desk horizontal line reference only near edges */
         int half_ref = kc_scale(st->app, 240);
         int dy_ref = kc_scale(st->app, 60);
-        HPEN hp = CreatePen(PS_DOT, 1, RGB(54, 64, 82));
+        HPEN hp = CreatePen(PS_DOT, 1, RGB(56, 56, 64));
         HGDIOBJ op = SelectObject(dc, hp);
         MoveToEx(dc, st->center_x - half_ref, st->center_y - dy_ref, NULL);
         LineTo(dc, st->center_x + half_ref, st->center_y - dy_ref);
@@ -417,7 +417,7 @@ static void kc_arena_paint(kc_arena_state_t *st, HDC hdc) {
         int rr = (int)(((st->width < st->height) ? st->width : st->height) * 0.33);
         int min_rr = kc_scale(st->app, 140);
         if (rr < min_rr) rr = min_rr;
-        HPEN rpen = CreatePen(PS_DOT, 1, RGB(36, 44, 58));
+        HPEN rpen = CreatePen(PS_DOT, 1, RGB(40, 40, 46));
         HGDIOBJ op = SelectObject(dc, rpen);
         HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
         Ellipse(dc, st->center_x - rr, st->center_y - rr, st->center_x + rr, st->center_y + rr);
@@ -487,7 +487,7 @@ static void kc_arena_paint(kc_arena_state_t *st, HDC hdc) {
     }
 
     SelectObject(dc, st->font_small);
-    SetTextColor(dc, RGB(112, 126, 146));
+    SetTextColor(dc, RGB(118, 118, 128));
     wchar_t foot[128];
     _snwprintf(foot, 128, L"Active Mouse DPI: %u   |   Raw Input (WM_INPUT)", (unsigned)st->mouse_dpi);
     foot[127] = L'\0';
@@ -1072,7 +1072,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     }
     HGDIOBJ obmp = SelectObject(mem, bmp);
 
-    COLORREF radar_bg = th->dark ? RGB(15, 19, 27) : RGB(22, 27, 36);
+    COLORREF radar_bg = th->dark ? RGB(20, 20, 23) : RGB(24, 24, 28);
     int cx = w / 2;
     int cy = (h - kc_scale(app, 14)) / 2;
     int max_r = ((w < h - kc_scale(app, 14) ? w : h - kc_scale(app, 14)) / 2) - kc_scale(app, 28);
@@ -1104,7 +1104,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             static const double k_ring_vals[3] = {0.75, 1.00, 1.25};
             int rr = (int)(ref_r * k_ring_vals[k] * (double)s);
             HPEN rp = CreatePen((k == 1) ? PS_SOLID : PS_DOT, (k == 1) ? 2 : 1,
-                                (k == 1) ? RGB(95, 118, 148) : RGB(44, 54, 70));
+                                (k == 1) ? RGB(96, 96, 108) : RGB(48, 48, 56));
             op = SelectObject(aa.dc, rp);
             ob = SelectObject(aa.dc, GetStockObject(NULL_BRUSH));
             Ellipse(aa.dc, cxs - rr, cys - rr, cxs + rr, cys + rr);
@@ -1113,7 +1113,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             DeleteObject(rp);
         }
 
-        HPEN dp = CreatePen(PS_DOT, 1, RGB(34, 43, 58));
+        HPEN dp = CreatePen(PS_DOT, 1, RGB(38, 38, 44));
         op = SelectObject(aa.dc, dp);
         int diag = (int)((double)max_r * 0.7071 * (double)s);
         MoveToEx(aa.dc, cxs - diag, cys - diag, NULL); LineTo(aa.dc, cxs + diag, cys + diag);
@@ -1121,7 +1121,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         SelectObject(aa.dc, op);
         DeleteObject(dp);
 
-        HPEN ap = CreatePen(PS_SOLID, 2, RGB(50, 62, 82));
+        HPEN ap = CreatePen(PS_SOLID, 2, RGB(54, 54, 62));
         op = SelectObject(aa.dc, ap);
         MoveToEx(aa.dc, cxs - max_r * s, cys, NULL); LineTo(aa.dc, cxs + max_r * s, cys);
         MoveToEx(aa.dc, cxs, cys - max_r * s, NULL); LineTo(aa.dc, cxs, cys + max_r * s);
@@ -1195,7 +1195,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
 
     SetBkMode(mem, TRANSPARENT);
     HFONT of = (HFONT)SelectObject(mem, app->font_bold);
-    SetTextColor(mem, RGB(150, 168, 190));
+    SetTextColor(mem, RGB(162, 162, 172));
     int lpad = kc_scale(app, 10);
     int lspan = kc_scale(app, 24);
     RECT tr_r = {cx + max_r - kc_scale(app, 2), cy - lpad, cx + max_r + kc_scale(app, 22), cy + lpad};
@@ -1209,13 +1209,13 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
 
     if (a->valid && a->flick_count > 0U) {
         SelectObject(mem, app->font_small);
-        SetTextColor(mem, RGB(176, 190, 208));
+        SetTextColor(mem, RGB(186, 186, 196));
         RECT leg_rc = {kc_scale(app, 6), h - kc_scale(app, 24), w - kc_scale(app, 6), h - kc_scale(app, 4)};
         DrawTextW(mem, L"1.0x ring  \x00B7  Orange: Over  \x00B7  Cyan: Under  \x00B7  Yellow: Tilt", -1,
                   &leg_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     } else if (a->valid && a->swipe_count > 0U) {
         SelectObject(mem, app->font_ui);
-        SetTextColor(mem, RGB(196, 208, 224));
+        SetTextColor(mem, RGB(206, 206, 214));
         wchar_t sw_msg[128];
         _snwprintf(sw_msg, 128,
                    L"Tilt measured from %u swipes (%+.2f\u00B0)\nComplete 360\u00B0 flicks to plot radial bias",
@@ -1230,7 +1230,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         DrawTextW(mem, sw_msg, -1, &msg_rc, DT_CENTER | DT_NOPREFIX);
     } else {
         SelectObject(mem, app->font_ui);
-        SetTextColor(mem, RGB(148, 163, 184));
+        SetTextColor(mem, RGB(152, 152, 162));
         const wchar_t *empty_msg = L"Run Calibration to plot\n360\u00B0 overshoot / undershoot\n& natural wrist tilt";
         RECT msg_rc = {cx - max_r + 12, cy - max_r, cx + max_r - 12, cy + max_r};
         RECT calc_rc = msg_rc;

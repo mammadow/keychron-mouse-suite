@@ -2,6 +2,15 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.5.0] - 2026-12-20
+
+### Changed
+- **Keychron Launcher Visual Rebuild (`src/gui_theme.c`, `src/gui_main.c`, `src/gui_tab_aim.c`)**: replaced the cold blue-slate dark palette with a calm matte charcoal theme (`#141416` canvas, `#1D1D21` cards, `#101012` header, `#25252A` tiles, restrained `#FF6B3A` accent) and a matching neutral alabaster light theme; adopted `Segoe UI Variable Text` on Windows 11 (with automatic `Segoe UI` fallback); softened card header tints, section bars, and dividers; removed the full-width orange header stripe; and harmonized Aim Lab arena/radar dark surfaces.
+- **Official Keychron M7 8K Device Visuals (`assets/m7_device.png`, `assets/gui.rc`, `src/gui_theme.c/.h`, `src/gui_main.c`, `src/gui_tab_keys.c`, `src/gui_tab_tools.c`)**: embedded a cropped `226×400` RGBA official Keychron M7 8K studio render decoded once via inbox Windows WIC (`windowscodecs.dll` + `ole32.dll`, linked into `keychron-mouse-gui.exe` only) and composited with a pure-C bilinear premultiplied-alpha blitter (`kc_theme_blit_rgba`) into the Header bar thumbnail, Tab 3 interactive Buttons layout (with calibrated official 8-button anchors, 2x-AA callout pills, and clickable photo hotspots), and Tab 8 Device Doctor.
+- **Single-Indicator OSD Toast & Exact LED Colors (`src/osd_win.c`, `src/tray_main.c`)**: rebuilt the OSD with 2x supersampling, matte charcoal/alabaster surfaces, and a single left pure-color LED pill stack (removing the duplicate right capsule, white-washout rim/glint, and `"LED: ..."` subtitle text). Raised steady-state OSD alpha from `242` to `250` so Keychron Launcher yellow (`#FFD12E`) renders accurately (`#FACD2D` composited) instead of pale cream. Simplified tray tooltip and menu telemetry lines (`P1 · 1600 DPI · 2000 Hz`) while preserving `"dpi_led"` / `"rate_led"` in Named Pipe IPC JSON.
+- **Tab 1 DPI & Polling Tile Redesign (`src/gui_tab_perf.c`)**: removed redundant top neon stripes, bottom black capsules, and `"Blue"` / `"W+B+R"` color text (eliminating 4x LED duplication). DPI stage cards now show a single crisp 2x-AA vertical color pill on the left with clean neutral selection borders; Polling slot cards show a single row of 1–3 crisp pure-color dots underneath. Softened the `20K FPS Scan Mode (higher battery use)` label to regular weight.
+- **Tab 2, Tab 7 & Tab 8 Polish (`src/gui_tab_perf.c`, `src/gui_tab_cross.c`, `src/gui_tab_tools.c`)**: streamlined sensor and Scroll/Wireless Extras labels with zero clipping (`Enhanced Scroll`, `Shift+Wheel H.`, `SW Scroll Guard`, `HW Scroll Guard`, `RF Boost`, `Battery LED`), shortened Cross-Screen idle status text, rewrote Device Doctor telemetry into readable lines beside the M7 8K preview, and brightened untyped text in the Typing Speed Test.
+
 ## [2.4.1] - 2026-12-20
 
 ### Fixed

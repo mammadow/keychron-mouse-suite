@@ -245,6 +245,8 @@
 #define IDC_TLS_DOC_BATT    822
 #define IDC_TLS_DOC_DYNDPI  823
 #define IDC_TLS_DOC_PRESETS 824
+#define IDC_TLS_DOC_PREVIEW 825
+#define IDR_M7_DEVICE_PNG   201U
 
 typedef enum kc_job_kind {
     KC_JOB_READ_ALL = 0,
@@ -375,6 +377,11 @@ typedef struct kc_gui_app {
     bool tools_sound_enabled;
     int tools_sound_scheme;
     wchar_t tools_custom_wav[MAX_PATH];
+
+    /* Decoded official M7 8K studio PNG (premultiplied BGRA) */
+    uint32_t *device_img_px;
+    int device_img_w;
+    int device_img_h;
 } kc_gui_app_t;
 
 static inline int kc_scale(const kc_gui_app_t *app, int px) {

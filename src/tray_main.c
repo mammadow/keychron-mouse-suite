@@ -210,20 +210,6 @@ static COLORREF kc_rgb24_to_colorref(uint32_t rgb) {
     return RGB((rgb >> 16) & 0xFFU, (rgb >> 8) & 0xFFU, rgb & 0xFFU);
 }
 
-static void kc_ascii_to_wide(const char *src, wchar_t *dst, size_t cap) {
-    if (!dst || cap == 0U) {
-        return;
-    }
-    if (!src || src[0] == '\0') {
-        dst[0] = L'\0';
-        return;
-    }
-    if (MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, (int)cap) <= 0) {
-        dst[0] = L'\0';
-    }
-    dst[cap - 1U] = L'\0';
-}
-
 static kc_tray_app_t g_app;
 
 static void kc_set_raw_mouse_watch(kc_tray_app_t *app, bool enable);
@@ -575,26 +561,15 @@ static void kc_build_display_state(kc_tray_app_t *app,
         size_t len = wcslen(out_tip);
         if (len + 16U < 127U) {
             const kc_mouse_telemetry_t *t = &app->hid_session.telemetry;
-            kc_m7_led_info_t dled;
-            kc_m7_dpi_stage_led(t->dpi_stage, &dled);
-            wchar_t dled_w[16] = L"";
-            kc_ascii_to_wide(dled.short_name, dled_w, 16U);
             if (t->polling_hz > 0U) {
-                kc_m7_led_info_t pled;
-                kc_m7_polling_led_for_hz(t->polling_hz, &pled);
-                wchar_t pled_w[16] = L"";
-                kc_ascii_to_wide(pled.short_name, pled_w, 16U);
-                _snwprintf(out_tip + len, 128U - len, L"\nP%u \x00B7 %u DPI (%ls) \x00B7 %u Hz (%ls)",
+                _snwprintf(out_tip + len, 128U - len, L"\nP%u \x00B7 %u DPI \x00B7 %u Hz",
                            (unsigned)t->profile_current + 1U,
                            (unsigned)t->dpi_value,
-                           dled_w,
-                           (unsigned)t->polling_hz,
-                           pled_w);
+                           (unsigned)t->polling_hz);
             } else {
-                _snwprintf(out_tip + len, 128U - len, L"\nP%u \x00B7 %u DPI (%ls)",
+                _snwprintf(out_tip + len, 128U - len, L"\nP%u \x00B7 %u DPI",
                            (unsigned)t->profile_current + 1U,
-                           (unsigned)t->dpi_value,
-                           dled_w);
+                           (unsigned)t->dpi_value);
             }
             out_tip[127] = L'\0';
             if (t->fps20k) {
@@ -1114,12 +1089,10 @@ static void kc_tray_post_osd_dpi(kc_tray_app_t *app,
     for (uint8_t i = 0U; i < led.count && i < KC_OSD_MAX_LEDS; ++i) {
         leds[i] = kc_rgb24_to_colorref(led.rgb[i]);
     }
-    wchar_t led_w[48] = L"";
-    kc_ascii_to_wide(led.name, led_w, 48U);
 
     wchar_t title[96];
     if (dpi_val > 0U) {
-        _snwprintf(title, 96, L"DPI Stage %u \x00B7 %u DPI", (unsigned)dpi_stage + 1U, (unsigned)dpi_val);
+        _snwprintf(title, 96, L"%u DPI", (unsigned)dpi_val);
     } else {
         _snwprintf(title, 96, L"DPI Stage %u", (unsigned)dpi_stage + 1U);
     }
@@ -1127,9 +1100,9 @@ static void kc_tray_post_osd_dpi(kc_tray_app_t *app,
 
     wchar_t sub[128];
     if (hz > 0U) {
-        _snwprintf(sub, 128, L"LED: %ls \x00B7 P%u \x00B7 %u Hz", led_w, (unsigned)prof + 1U, (unsigned)hz);
+        _snwprintf(sub, 128, L"Stage %u \x00B7 P%u \x00B7 %u Hz", (unsigned)dpi_stage + 1U, (unsigned)prof + 1U, (unsigned)hz);
     } else {
-        _snwprintf(sub, 128, L"LED: %ls \x00B7 P%u", led_w, (unsigned)prof + 1U);
+        _snwprintf(sub, 128, L"Stage %u \x00B7 P%u", (unsigned)dpi_stage + 1U, (unsigned)prof + 1U);
     }
     sub[127] = L'\0';
     kc_tray_post_osd_leds(app, title, sub, leds[0], leds, led.count, force);
@@ -1146,22 +1119,20 @@ static void kc_tray_post_osd_poll(kc_tray_app_t *app,
     for (uint8_t i = 0U; i < led.count && i < KC_OSD_MAX_LEDS; ++i) {
         leds[i] = kc_rgb24_to_colorref(led.rgb[i]);
     }
-    wchar_t led_w[48] = L"";
-    kc_ascii_to_wide(led.name, led_w, 48U);
 
     wchar_t title[96];
     if (hz > 0U) {
-        _snwprintf(title, 96, L"Polling Rate \x00B7 %u Hz", (unsigned)hz);
+        _snwprintf(title, 96, L"%u Hz", (unsigned)hz);
     } else {
-        _snwprintf(title, 96, L"Polling Rate Changed");
+        _snwprintf(title, 96, L"Polling Rate");
     }
     title[95] = L'\0';
 
     wchar_t sub[128];
     if (dpi_val > 0U) {
-        _snwprintf(sub, 128, L"LED: %ls \x00B7 %u DPI", led_w, (unsigned)dpi_val);
+        _snwprintf(sub, 128, L"Polling Rate \x00B7 P%u \x00B7 %u DPI", (unsigned)prof + 1U, (unsigned)dpi_val);
     } else {
-        _snwprintf(sub, 128, L"LED: %ls \x00B7 P%u", led_w, (unsigned)prof + 1U);
+        _snwprintf(sub, 128, L"Polling Rate \x00B7 P%u", (unsigned)prof + 1U);
     }
     sub[127] = L'\0';
     kc_tray_post_osd_leds(app, title, sub, leds[0], leds, led.count, force);
@@ -2374,24 +2345,16 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
             _snwprintf(pn_w, KC_M7_PROFILE_NAME_CAP, L"Profile %u", (unsigned)cur_p + 1U);
         }
         pn_w[KC_M7_PROFILE_NAME_CAP - 1U] = L'\0';
-        kc_m7_led_info_t dled;
-        kc_m7_dpi_stage_led(telem_snap.dpi_stage, &dled);
-        wchar_t dled_w[16] = L"";
-        kc_ascii_to_wide(dled.short_name, dled_w, 16U);
         wchar_t raw_telem[120];
         if (telem_snap.polling_hz > 0U) {
-            kc_m7_led_info_t pled;
-            kc_m7_polling_led_for_hz(telem_snap.polling_hz, &pled);
-            wchar_t pled_w[16] = L"";
-            kc_ascii_to_wide(pled.short_name, pled_w, 16U);
-            _snwprintf(raw_telem, 120, L"P%u (%ls)  \x00B7  %u DPI (%ls)  \x00B7  %u Hz (%ls)",
+            _snwprintf(raw_telem, 120, L"P%u (%ls)  \x00B7  %u DPI  \x00B7  %u Hz",
                        (unsigned)cur_p + 1U, pn_w,
-                       (unsigned)telem_snap.dpi_value, dled_w,
-                       (unsigned)telem_snap.polling_hz, pled_w);
+                       (unsigned)telem_snap.dpi_value,
+                       (unsigned)telem_snap.polling_hz);
         } else {
-            _snwprintf(raw_telem, 120, L"P%u (%ls)  \x00B7  %u DPI (%ls)",
+            _snwprintf(raw_telem, 120, L"P%u (%ls)  \x00B7  %u DPI",
                        (unsigned)cur_p + 1U, pn_w,
-                       (unsigned)telem_snap.dpi_value, dled_w);
+                       (unsigned)telem_snap.dpi_value);
         }
         raw_telem[119] = L'\0';
         if (telem_snap.fps20k) {
