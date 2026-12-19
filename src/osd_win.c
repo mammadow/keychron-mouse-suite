@@ -408,10 +408,9 @@ static void kc_osd_measure_and_place(kc_osd_t *osd) {
     bool has_strip = kc_osd_has_strip(osd);
     int strip_w = kc_osd_measure_strip_w(osd);
     int unit_gap = kc_osd_scale(osd, 4);
-    int strip_gap = kc_osd_scale(osd, 9);
 
     int line1_w = kc_osd_scale(osd, 60);
-    int line2_w = 0;
+    int sub_w = 0;
     HDC hdc = GetDC(NULL);
     if (hdc) {
         HGDIOBJ old_f = SelectObject(hdc, osd->font_title_2x);
@@ -427,7 +426,6 @@ static void kc_osd_measure_and_place(kc_osd_t *osd) {
             GetTextExtentPoint32W(hdc, osd->title, (int)wcslen(osd->title), &st);
             line1_w = (st.cx + 1) / 2;
         }
-        int sub_w = 0;
         if (osd->subtitle[0] != L'\0') {
             SIZE ss = {0, 0};
             SelectObject(hdc, osd->font_sub_2x);
@@ -436,37 +434,34 @@ static void kc_osd_measure_and_place(kc_osd_t *osd) {
         }
         SelectObject(hdc, old_f);
         ReleaseDC(NULL, hdc);
-
-        if (has_strip && sub_w > 0) {
-            line2_w = strip_w + strip_gap + sub_w;
-        } else if (has_strip) {
-            line2_w = strip_w;
-        } else {
-            line2_w = sub_w;
-        }
     }
 
-    int text_w = (line1_w > line2_w) ? line1_w : line2_w;
-    uint8_t nleds = (osd->led_count <= KC_OSD_MAX_LEDS) ? osd->led_count : (uint8_t)KC_OSD_MAX_LEDS;
-    int pad_r = kc_osd_scale(osd, 18);
-    int left_total = 0;
+    int pill_w = 0;
+    int pill_h = 0;
+    int max_w = kc_osd_scale(osd, 380);
     if (has_strip) {
-        left_total = kc_osd_scale(osd, 16);
+        int content_w = (line1_w > strip_w) ? line1_w : strip_w;
+        if (sub_w > content_w) content_w = sub_w;
+        int pad_h = kc_osd_scale(osd, 18);
+        int min_w = kc_osd_scale(osd, 126);
+        pill_w = content_w + pad_h * 2 + kc_osd_scale(osd, 2);
+        if (pill_w < min_w) pill_w = min_w;
+        if (pill_w > max_w) pill_w = max_w;
+        pill_h = kc_osd_scale(osd, (osd->subtitle[0] != L'\0') ? 68 : 56);
     } else {
+        int text_w = (line1_w > sub_w) ? line1_w : sub_w;
+        uint8_t nleds = (osd->led_count <= KC_OSD_MAX_LEDS) ? osd->led_count : (uint8_t)KC_OSD_MAX_LEDS;
         int pad_l = kc_osd_scale(osd, 14);
         int bar_w = kc_osd_scale(osd, (nleds == 0U) ? 4 : 5);
         int bar_gap = kc_osd_scale(osd, 12);
-        left_total = pad_l + bar_w + bar_gap;
+        int pad_r = kc_osd_scale(osd, 18);
+        int min_w = kc_osd_scale(osd, 118);
+        pill_w = pad_l + bar_w + bar_gap + text_w + pad_r + kc_osd_scale(osd, 2);
+        if (pill_w < min_w) pill_w = min_w;
+        if (pill_w > max_w) pill_w = max_w;
+        bool has_line2 = (osd->subtitle[0] != L'\0');
+        pill_h = kc_osd_scale(osd, has_line2 ? 56 : 42);
     }
-
-    int min_w = kc_osd_scale(osd, 118);
-    int max_w = kc_osd_scale(osd, 380);
-    int pill_w = left_total + text_w + pad_r + kc_osd_scale(osd, 2);
-    if (pill_w < min_w) pill_w = min_w;
-    if (pill_w > max_w) pill_w = max_w;
-
-    bool has_line2 = (osd->subtitle[0] != L'\0' || has_strip);
-    int pill_h = kc_osd_scale(osd, has_line2 ? 56 : 42);
 
     osd->pill_w = pill_w;
     osd->pill_h = pill_h;
@@ -547,15 +542,19 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
                     : ((osd->accent != 0U) ? osd->accent : RGB(255, 107, 58));
 
     bool has_strip = kc_osd_has_strip(osd);
+    bool has_sub = (osd->subtitle[0] != L'\0');
     int strip_w = kc_osd_measure_strip_w(osd);
-    int strip_gap = kc_osd_scale(osd, 9);
     uint8_t nleds = (osd->led_count <= KC_OSD_MAX_LEDS) ? osd->led_count : (uint8_t)KC_OSD_MAX_LEDS;
     int pad_l = kc_osd_scale(osd, 14);
     int bar_w = kc_osd_scale(osd, (nleds == 0U) ? 4 : 5);
     int bar_x = px0 + pad_l;
     float bar_cx = (float)bar_x + (float)bar_w * 0.5f;
-    int tx = has_strip ? (px0 + kc_osd_scale(osd, 16)) : (bar_x + bar_w + kc_osd_scale(osd, 12));
-    float cy_led = (float)py0 + (float)kc_osd_scale(osd, 39) + 0.5f;
+    float cy_led = (float)py0 + (float)kc_osd_scale(osd, has_sub ? 36 : 39) + 0.5f;
+
+    int dot_d = 0;
+    int slot_gap = 0;
+    int slot_x[KC_OSD_MAX_STAGES] = {0};
+    int slot_w[KC_OSD_MAX_STAGES] = {0};
 
     float glow_x[KC_OSD_MAX_STAGES];
     float glow_y[KC_OSD_MAX_STAGES];
@@ -566,13 +565,16 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     float glow_r = 0.0f;
     float glow_peak = 0.0f;
     if (has_strip) {
-        int dot_d = kc_osd_scale(osd, osd->strip_pill_active ? 5 : 6);
+        int strip_x0 = px0 + (pw - strip_w) / 2;
+        dot_d = kc_osd_scale(osd, osd->strip_pill_active ? 5 : 6);
         int act_w = kc_osd_scale(osd, osd->strip_pill_active ? 13 : 6);
-        int slot_gap = kc_osd_scale(osd, osd->strip_pill_active ? 4 : 5);
-        int dx_cur = tx;
+        slot_gap = kc_osd_scale(osd, osd->strip_pill_active ? 4 : 5);
+        int dx_cur = strip_x0;
         for (uint8_t i = 0U; i < osd->strip_count && i < KC_OSD_MAX_STAGES; ++i) {
             bool lit = ((osd->strip_lit_mask & (uint8_t)(1U << i)) != 0U);
             int sw_slot = (osd->strip_pill_active && lit) ? act_w : dot_d;
+            slot_x[i] = dx_cur;
+            slot_w[i] = sw_slot;
             if (lit && glow_cnt < (int)KC_OSD_MAX_STAGES) {
                 COLORREF sc = osd->strip_colors[i];
                 glow_x[glow_cnt] = (float)dx_cur + (float)sw_slot * 0.5f;
@@ -584,8 +586,8 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
             }
             dx_cur += sw_slot + slot_gap;
         }
-        glow_r = (float)kc_osd_scale(osd, 30);
-        glow_peak = (osd->dark_mode ? 0.17f : 0.10f) / (float)(glow_cnt > 0 ? glow_cnt : 1);
+        glow_r = (float)kc_osd_scale(osd, 34);
+        glow_peak = (osd->dark_mode ? 0.20f : 0.11f) / (float)(glow_cnt > 0 ? glow_cnt : 1);
     } else {
         glow_x[0] = bar_cx;
         glow_y[0] = pill_cy;
@@ -739,30 +741,98 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
         }
     }
 
-    /* Pass 3: Unified hardware-faithful under-mouse LED strip on Line 2 */
-    int tw = (px0 + pw - kc_osd_scale(osd, 18)) - tx;
-    if (tw < 20) tw = 20;
-
+    /* Pass 3: Centered hardware-faithful LED strip with optical diffuser bleed */
     if (has_strip) {
-        int dot_d = kc_osd_scale(osd, osd->strip_pill_active ? 5 : 6);
-        int act_w = kc_osd_scale(osd, osd->strip_pill_active ? 13 : 6);
-        int slot_gap = kc_osd_scale(osd, osd->strip_pill_active ? 4 : 5);
-        COLORREF c_ina = osd->dark_mode ? RGB(62, 62, 74) : RGB(196, 196, 208);
-        float bloom_peak = osd->dark_mode ? 0.26f : 0.14f;
-        float bloom_r = (float)kc_osd_scale(osd, 2) + 0.2f;
-        int dx_cur = tx;
+        float pitch = (float)(dot_d + slot_gap);
+        float bleed_max = pitch * 2.55f;
+        float bleed_gain = osd->dark_mode ? 1.15f : 0.65f;
+        float bleed_cap = osd->dark_mode ? 0.52f : 0.32f;
+        COLORREF c_ina = osd->dark_mode ? RGB(54, 54, 64) : RGB(196, 196, 208);
+        float ina_r = (float)GetRValue(c_ina);
+        float ina_g = (float)GetGValue(c_ina);
+        float ina_b = (float)GetBValue(c_ina);
+        float hh_d = (float)dot_d * 0.5f;
+
+        /* Sub-pass 3a: Unlit circles catching directional light bleed from nearby lit LEDs */
         for (uint8_t i = 0U; i < osd->strip_count && i < KC_OSD_MAX_STAGES; ++i) {
             bool lit = ((osd->strip_lit_mask & (uint8_t)(1U << i)) != 0U);
-            int dw = (osd->strip_pill_active && lit) ? act_w : dot_d;
-            COLORREF dc = lit ? osd->strip_colors[i] : c_ina;
+            if (lit) {
+                continue;
+            }
+            int dx_cur = slot_x[i];
+            int dw = slot_w[i];
+            float cx_d = (float)dx_cur + (float)dw * 0.5f;
+            float hw_d = (float)dw * 0.5f;
+            int y0 = (int)(cy_led - hh_d) - 2; if (y0 < 0) y0 = 0;
+            int y1 = (int)(cy_led + hh_d) + 3; if (y1 > h) y1 = h;
+            int x0 = dx_cur - 2; if (x0 < 0) x0 = 0;
+            int x1 = dx_cur + dw + 2; if (x1 > w) x1 = w;
+            for (int y = y0; y < y1; ++y) {
+                float fy = (float)y + 0.5f;
+                uint32_t *row = osd->surf_px + (size_t)y * (size_t)w;
+                for (int x = x0; x < x1; ++x) {
+                    float fx = (float)x + 0.5f;
+                    float d = kc_osd_sdf_round_rect(fx, fy, cx_d, cy_led, hw_d, hh_d, hh_d);
+                    if (d < 0.7f) {
+                        float pr = ina_r;
+                        float pg = ina_g;
+                        float pb = ina_b;
+                        float br_sum = 0.0f;
+                        float bg_sum = 0.0f;
+                        float bb_sum = 0.0f;
+                        float bw_sum = 0.0f;
+                        for (int g = 0; g < glow_cnt; ++g) {
+                            float bdx = fx - glow_x[g];
+                            float bdy = fy - cy_led;
+                            float dist = sqrtf(bdx * bdx + bdy * bdy);
+                            if (dist < bleed_max) {
+                                float u = 1.0f - (dist / bleed_max);
+                                float wb = u * u * u * bleed_gain;
+                                br_sum += glow_rc[g] * wb;
+                                bg_sum += glow_gc[g] * wb;
+                                bb_sum += glow_bc[g] * wb;
+                                bw_sum += wb;
+                            }
+                        }
+                        if (bw_sum > 0.0f) {
+                            float bk = (bw_sum > bleed_cap) ? bleed_cap : bw_sum;
+                            float inv_bw = 1.0f / bw_sum;
+                            pr = pr * (1.0f - bk) + (br_sum * inv_bw) * bk;
+                            pg = pg * (1.0f - bk) + (bg_sum * inv_bw) * bk;
+                            pb = pb * (1.0f - bk) + (bb_sum * inv_bw) * bk;
+                        }
+                        int ir = (int)(pr + 0.5f); if (ir > 255) ir = 255;
+                        int ig = (int)(pg + 0.5f); if (ig > 255) ig = 255;
+                        int ib = (int)(pb + 0.5f); if (ib > 255) ib = 255;
+                        float ca = kc_osd_clampf(0.5f - d, 0.0f, 1.0f);
+                        if (ca > 0.0f) {
+                            kc_osd_blend_over(&row[x], (uint8_t)ir, (uint8_t)ig, (uint8_t)ib,
+                                              (uint8_t)(ca * 255.0f + 0.5f));
+                        }
+                    }
+                }
+            }
+        }
+
+        /* Sub-pass 3b: Lit LEDs with soft diffuser bloom, diode hotspot, and light-mode white ring */
+        float bloom_peak = osd->dark_mode ? 0.34f : 0.16f;
+        float bloom_r = (float)kc_osd_scale(osd, 4) + 0.5f;
+        float hotspot_r = hh_d * 0.55f;
+        int margin = (int)ceilf(bloom_r) + 2;
+        for (uint8_t i = 0U; i < osd->strip_count && i < KC_OSD_MAX_STAGES; ++i) {
+            bool lit = ((osd->strip_lit_mask & (uint8_t)(1U << i)) != 0U);
+            if (!lit) {
+                continue;
+            }
+            int dx_cur = slot_x[i];
+            int dw = slot_w[i];
+            COLORREF dc = osd->strip_colors[i];
             uint8_t lr = GetRValue(dc);
             uint8_t lg = GetGValue(dc);
             uint8_t lb = GetBValue(dc);
-            bool need_ring = (lit && !osd->dark_mode && lr > 235U && lg > 235U && lb > 235U);
+            bool need_ring = (!osd->dark_mode && lr > 235U && lg > 235U && lb > 235U);
             float cx_d = (float)dx_cur + (float)dw * 0.5f;
             float hw_d = (float)dw * 0.5f;
-            float hh_d = (float)dot_d * 0.5f;
-            int margin = lit ? ((int)ceilf(bloom_r) + 2) : 2;
             int y0 = (int)(cy_led - hh_d) - margin; if (y0 < 0) y0 = 0;
             int y1 = (int)(cy_led + hh_d) + margin + 1; if (y1 > h) y1 = h;
             int x0 = dx_cur - margin; if (x0 < 0) x0 = 0;
@@ -773,7 +843,7 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
                 for (int x = x0; x < x1; ++x) {
                     float fx = (float)x + 0.5f;
                     float d = kc_osd_sdf_round_rect(fx, fy, cx_d, cy_led, hw_d, hh_d, hh_d);
-                    if (lit && !need_ring && d >= 0.0f && d < bloom_r) {
+                    if (!need_ring && d >= 0.0f && d < bloom_r) {
                         float bt = 1.0f - (d / bloom_r);
                         float ba = bt * bt * bloom_peak;
                         if (ba > 0.0f) {
@@ -783,18 +853,35 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
                     if (need_ring && d >= -0.7f && d <= 0.9f) {
                         float ra = kc_osd_clampf(1.0f - fabsf(d - 0.1f) / 0.8f, 0.0f, 1.0f);
                         if (ra > 0.0f) {
-                            kc_osd_blend_over(&row[x], 164U, 164U, 176U, (uint8_t)(ra * 255.0f + 0.5f));
+                            kc_osd_blend_over(&row[x], 148U, 148U, 162U, (uint8_t)(ra * 255.0f + 0.5f));
                         }
                     }
                     if (d < 0.7f) {
+                        uint8_t cr = lr;
+                        uint8_t cg = lg;
+                        uint8_t cb = lb;
+                        if (osd->dark_mode && hotspot_r > 0.1f) {
+                            float cdx = fx - cx_d;
+                            float cdy = fy - cy_led;
+                            float cd = sqrtf(cdx * cdx + cdy * cdy);
+                            if (cd < hotspot_r) {
+                                float ht = 1.0f - (cd / hotspot_r);
+                                float hl = ht * ht * 0.24f;
+                                int ir = (int)((float)lr + (255.0f - (float)lr) * hl + 0.5f);
+                                int ig = (int)((float)lg + (255.0f - (float)lg) * hl + 0.5f);
+                                int ib = (int)((float)lb + (255.0f - (float)lb) * hl + 0.5f);
+                                cr = (uint8_t)((ir > 255) ? 255 : ir);
+                                cg = (uint8_t)((ig > 255) ? 255 : ig);
+                                cb = (uint8_t)((ib > 255) ? 255 : ib);
+                            }
+                        }
                         float ca = kc_osd_clampf(0.5f - d, 0.0f, 1.0f);
                         if (ca > 0.0f) {
-                            kc_osd_blend_over(&row[x], lr, lg, lb, (uint8_t)(ca * 255.0f + 0.5f));
+                            kc_osd_blend_over(&row[x], cr, cg, cb, (uint8_t)(ca * 255.0f + 0.5f));
                         }
                     }
                 }
             }
-            dx_cur += dw + slot_gap;
         }
     }
 
@@ -803,54 +890,116 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     COLORREF fg_unit = osd->dark_mode ? RGB(156, 156, 170) : RGB(104, 104, 118);
     COLORREF fg_sub = osd->dark_mode ? RGB(176, 176, 188) : RGB(96, 96, 110);
 
-    bool has_line2 = (osd->subtitle[0] != L'\0' || has_strip);
-    int line1_y = has_line2 ? (py0 + kc_osd_scale(osd, 8)) : (py0 + (ph - kc_osd_scale(osd, 24)) / 2);
-    int line1_h = kc_osd_scale(osd, 24);
-    int line2_y = py0 + kc_osd_scale(osd, 31);
-    int line2_h = kc_osd_scale(osd, 18);
-
     size_t num_len = 0U;
     const wchar_t *unit_str = NULL;
-    if (kc_osd_split_numeric_title(osd->title, &num_len, &unit_str)) {
-        SIZE sn = {0, 0}, su = {0, 0};
-        TEXTMETRICW tmn, tmu;
-        memset(&tmn, 0, sizeof(tmn));
-        memset(&tmu, 0, sizeof(tmu));
-        HGDIOBJ of = SelectObject(osd->surf_dc, osd->font_num_1x);
-        GetTextExtentPoint32W(osd->surf_dc, osd->title, (int)num_len, &sn);
-        GetTextMetricsW(osd->surf_dc, &tmn);
-        SelectObject(osd->surf_dc, osd->font_unit_1x);
-        GetTextExtentPoint32W(osd->surf_dc, unit_str, (int)wcslen(unit_str), &su);
-        GetTextMetricsW(osd->surf_dc, &tmu);
-        SelectObject(osd->surf_dc, of);
+    if (has_strip) {
+        int line1_y = py0 + kc_osd_scale(osd, has_sub ? 8 : 9);
+        int line1_h = kc_osd_scale(osd, 22);
+        int line2_y = py0 + kc_osd_scale(osd, 44);
+        int line2_h = kc_osd_scale(osd, 16);
+        int pad_text = kc_osd_scale(osd, 10);
+        int box_x = px0 + pad_text;
+        int box_w = pw - pad_text * 2;
+        if (box_w < 20) box_w = 20;
 
-        int unit_gap = kc_osd_scale(osd, 4);
-        int num_box_w = sn.cx + kc_osd_scale(osd, 4);
-        if (num_box_w > tw) num_box_w = tw;
-        kc_osd_draw_text_2x(osd, osd->font_num_2x, osd->title, (int)num_len,
-                            tx, line1_y, num_box_w, line1_h, fg_title, DT_LEFT | DT_TOP);
+        if (kc_osd_split_numeric_title(osd->title, &num_len, &unit_str)) {
+            SIZE sn2 = {0, 0}, su2 = {0, 0};
+            TEXTMETRICW tmn, tmu;
+            memset(&tmn, 0, sizeof(tmn));
+            memset(&tmu, 0, sizeof(tmu));
+            HGDIOBJ of = SelectObject(osd->surf_dc, osd->font_num_2x);
+            GetTextExtentPoint32W(osd->surf_dc, osd->title, (int)num_len, &sn2);
+            SelectObject(osd->surf_dc, osd->font_unit_2x);
+            GetTextExtentPoint32W(osd->surf_dc, unit_str, (int)wcslen(unit_str), &su2);
+            SelectObject(osd->surf_dc, osd->font_num_1x);
+            GetTextMetricsW(osd->surf_dc, &tmn);
+            SelectObject(osd->surf_dc, osd->font_unit_1x);
+            GetTextMetricsW(osd->surf_dc, &tmu);
+            SelectObject(osd->surf_dc, of);
 
-        int unit_x = tx + sn.cx + unit_gap;
-        int unit_avail = (px0 + pw - kc_osd_scale(osd, 10)) - unit_x;
-        if (unit_avail > 8) {
-            int unit_y = line1_y + (tmn.tmAscent - tmu.tmAscent);
-            kc_osd_draw_text_2x(osd, osd->font_unit_2x, unit_str, (int)wcslen(unit_str),
-                                unit_x, unit_y, su.cx + kc_osd_scale(osd, 4),
-                                line1_h, fg_unit, DT_LEFT | DT_TOP);
+            int unit_gap = kc_osd_scale(osd, 4);
+            int num_w = (sn2.cx + 1) / 2;
+            int unit_w = (su2.cx + 1) / 2;
+            int total_w = num_w + unit_gap + unit_w;
+            int row1_x = px0 + (pw - total_w) / 2;
+            int min_x = px0 + kc_osd_scale(osd, 8);
+            if (row1_x < min_x) row1_x = min_x;
+
+            int num_box_w = num_w + kc_osd_scale(osd, 4);
+            int num_avail = (px0 + pw - kc_osd_scale(osd, 8)) - row1_x;
+            if (num_box_w > num_avail) num_box_w = num_avail;
+            kc_osd_draw_text_2x(osd, osd->font_num_2x, osd->title, (int)num_len,
+                                row1_x, line1_y, num_box_w, line1_h, fg_title, DT_LEFT | DT_TOP);
+
+            int unit_x = row1_x + num_w + unit_gap;
+            int unit_avail = (px0 + pw - kc_osd_scale(osd, 8)) - unit_x;
+            if (unit_avail > 8) {
+                int unit_y = line1_y + (tmn.tmAscent - tmu.tmAscent);
+                kc_osd_draw_text_2x(osd, osd->font_unit_2x, unit_str, (int)wcslen(unit_str),
+                                    unit_x, unit_y, unit_w + kc_osd_scale(osd, 4),
+                                    line1_h, fg_unit, DT_LEFT | DT_TOP);
+            }
+        } else if (osd->title[0] != L'\0') {
+            kc_osd_draw_text_2x(osd, osd->font_title_2x, osd->title, (int)wcslen(osd->title),
+                                box_x, line1_y, box_w, line1_h,
+                                fg_title, DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
         }
-    } else if (osd->title[0] != L'\0') {
-        kc_osd_draw_text_2x(osd, osd->font_title_2x, osd->title, (int)wcslen(osd->title),
-                            tx, line1_y, tw + kc_osd_scale(osd, 6), line1_h,
-                            fg_title, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
-    }
 
-    if (osd->subtitle[0] != L'\0') {
-        int sx = has_strip ? (tx + strip_w + strip_gap) : tx;
-        int sw = (px0 + pw - kc_osd_scale(osd, 10)) - sx;
-        if (sw > 8) {
+        if (has_sub) {
             kc_osd_draw_text_2x(osd, osd->font_sub_2x, osd->subtitle, (int)wcslen(osd->subtitle),
-                                sx, line2_y, sw, line2_h,
-                                fg_sub, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+                                box_x, line2_y, box_w, line2_h,
+                                fg_sub, DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
+        }
+    } else {
+        int tx = bar_x + bar_w + kc_osd_scale(osd, 12);
+        int tw = (px0 + pw - kc_osd_scale(osd, 18)) - tx;
+        if (tw < 20) tw = 20;
+
+        int line1_y = has_sub ? (py0 + kc_osd_scale(osd, 8)) : (py0 + (ph - kc_osd_scale(osd, 24)) / 2);
+        int line1_h = kc_osd_scale(osd, 24);
+        int line2_y = py0 + kc_osd_scale(osd, 31);
+        int line2_h = kc_osd_scale(osd, 18);
+
+        if (kc_osd_split_numeric_title(osd->title, &num_len, &unit_str)) {
+            SIZE sn = {0, 0}, su = {0, 0};
+            TEXTMETRICW tmn, tmu;
+            memset(&tmn, 0, sizeof(tmn));
+            memset(&tmu, 0, sizeof(tmu));
+            HGDIOBJ of = SelectObject(osd->surf_dc, osd->font_num_1x);
+            GetTextExtentPoint32W(osd->surf_dc, osd->title, (int)num_len, &sn);
+            GetTextMetricsW(osd->surf_dc, &tmn);
+            SelectObject(osd->surf_dc, osd->font_unit_1x);
+            GetTextExtentPoint32W(osd->surf_dc, unit_str, (int)wcslen(unit_str), &su);
+            GetTextMetricsW(osd->surf_dc, &tmu);
+            SelectObject(osd->surf_dc, of);
+
+            int unit_gap = kc_osd_scale(osd, 4);
+            int num_box_w = sn.cx + kc_osd_scale(osd, 4);
+            if (num_box_w > tw) num_box_w = tw;
+            kc_osd_draw_text_2x(osd, osd->font_num_2x, osd->title, (int)num_len,
+                                tx, line1_y, num_box_w, line1_h, fg_title, DT_LEFT | DT_TOP);
+
+            int unit_x = tx + sn.cx + unit_gap;
+            int unit_avail = (px0 + pw - kc_osd_scale(osd, 10)) - unit_x;
+            if (unit_avail > 8) {
+                int unit_y = line1_y + (tmn.tmAscent - tmu.tmAscent);
+                kc_osd_draw_text_2x(osd, osd->font_unit_2x, unit_str, (int)wcslen(unit_str),
+                                    unit_x, unit_y, su.cx + kc_osd_scale(osd, 4),
+                                    line1_h, fg_unit, DT_LEFT | DT_TOP);
+            }
+        } else if (osd->title[0] != L'\0') {
+            kc_osd_draw_text_2x(osd, osd->font_title_2x, osd->title, (int)wcslen(osd->title),
+                                tx, line1_y, tw + kc_osd_scale(osd, 6), line1_h,
+                                fg_title, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+        }
+
+        if (has_sub) {
+            int sw = (px0 + pw - kc_osd_scale(osd, 10)) - tx;
+            if (sw > 8) {
+                kc_osd_draw_text_2x(osd, osd->font_sub_2x, osd->subtitle, (int)wcslen(osd->subtitle),
+                                    tx, line2_y, sw, line2_h,
+                                    fg_sub, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+            }
         }
     }
 }
@@ -1074,7 +1223,7 @@ void kc_osd_show_ex(kc_osd_t *osd,
         memset(cols, 0, sizeof(cols));
         cols[stage_idx] = (led_colors && led_count > 0U) ? led_colors[0] : accent;
         kc_osd_show_strip(osd, title, subtitle, cols, stage_count,
-                          (uint8_t)(1U << (unsigned)stage_idx), true);
+                          (uint8_t)(1U << (unsigned)stage_idx), false);
         return;
     }
     bool keep_solid = (osd->visible && osd->alpha >= 200U);

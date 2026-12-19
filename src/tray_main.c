@@ -1203,7 +1203,7 @@ static void kc_tray_post_osd_dpi(kc_tray_app_t *app,
     }
     sub[127] = L'\0';
     kc_tray_post_osd_strip(app, title, sub, slots, sc,
-                           (uint8_t)(1U << (unsigned)idx), true, force);
+                           (uint8_t)(1U << (unsigned)idx), false, force);
 }
 
 static void kc_tray_post_osd_preview(kc_tray_app_t *app) {

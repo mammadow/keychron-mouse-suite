@@ -397,9 +397,24 @@ int main(void) {
         kc_osd_show_ex(&osd, L"1600 DPI", L"P1 \x00B7 2000 Hz", blue, &blue, 1U, 2U, 5U);
         KC_CHECK(osd.surf_bmp != NULL && osd.surf_px != NULL);
         KC_CHECK(osd.surf_w == osd.width_px && osd.surf_h == osd.height_px);
-        KC_CHECK(osd.strip_count == 5U && osd.strip_lit_mask == (uint8_t)(1U << 2U) && osd.strip_pill_active);
+        KC_CHECK(osd.strip_count == 5U && osd.strip_lit_mask == (uint8_t)(1U << 2U) && !osd.strip_pill_active);
         KC_CHECK(osd.led_count == 0U);
-        KC_CHECK(osd.pill_w < MulDiv(185, (int)osd.dpi, 96));
+        KC_CHECK(osd.pill_w < MulDiv(160, (int)osd.dpi, 96));
+        KC_CHECK(osd.pill_h == MulDiv(68, (int)osd.dpi, 96));
+
+        int w_1600 = osd.pill_w;
+        if (osd.dark_mode) {
+            int dot_d = MulDiv(6, (int)osd.dpi, 96);
+            int gap = MulDiv(5, (int)osd.dpi, 96);
+            int strip_w = 5 * dot_d + 4 * gap;
+            int strip_x0 = osd.pad_x + (osd.pill_w - strip_w) / 2;
+            int cy = osd.pad_top + MulDiv(36, (int)osd.dpi, 96);
+            int cx0 = strip_x0 + dot_d / 2;
+            int cx1 = strip_x0 + (dot_d + gap) + dot_d / 2;
+            uint32_t p0 = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)cx0];
+            uint32_t p1 = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)cx1];
+            KC_CHECK((p1 & 0xFFU) > (p0 & 0xFFU) + 10U);
+        }
 
         bool has_shadow = false;
         bool has_blue_led = false;
@@ -427,18 +442,36 @@ int main(void) {
             KC_CHECK(has_bright_text);
         }
 
-        /* Simulate settled full-opacity toast: rapid second switch must NOT blink/fade back to 1. */
+        /* Simulate settled full-opacity toast: rapid switches must NOT blink or shift pill width. */
         osd.alpha = 255U;
+        COLORREF white = RGB(255, 255, 255);
+        kc_osd_show_ex(&osd, L"400 DPI", L"P1 \x00B7 2000 Hz", white, &white, 1U, 0U, 5U);
+        KC_CHECK(osd.alpha == 255U);
+        KC_CHECK(osd.pill_w == w_1600);
+        COLORREF red = RGB(245, 66, 66);
+        kc_osd_show_ex(&osd, L"5000 DPI", L"P1 \x00B7 2000 Hz", red, &red, 1U, 4U, 5U);
+        KC_CHECK(osd.alpha == 255U);
+        KC_CHECK(osd.pill_w == w_1600);
         COLORREF yellow = RGB(255, 209, 46);
         kc_osd_show_ex(&osd, L"3200 DPI", L"P1 \x00B7 2000 Hz", yellow, &yellow, 1U, 3U, 5U);
         KC_CHECK(osd.alpha == 255U);
+        KC_CHECK(osd.pill_w == w_1600);
 
-        /* Verify 3-LED physical polling rate strip (2000 Hz = W+B, 8000 Hz = W+B+R) & premultiplied invariant. */
+        /* Verify 3-LED physical polling rate strip (2000 Hz = W+B, 4000 Hz = W+R, 8000 Hz = W+B+R) & premultiplied invariant. */
         COLORREF poll_slots[3] = {RGB(255, 255, 255), RGB(0, 96, 255), RGB(255, 0, 0)};
         kc_osd_show_strip(&osd, L"2000 Hz", L"P1 \x00B7 1600 DPI", poll_slots, 3U, 0x03U, false);
         KC_CHECK(osd.alpha == 255U);
         KC_CHECK(osd.strip_count == 3U && osd.strip_lit_mask == 0x03U && !osd.strip_pill_active);
         KC_CHECK(osd.led_count == 0U);
+        for (size_t i = 0U; i < (size_t)osd.surf_w * (size_t)osd.surf_h; ++i) {
+            uint32_t px = osd.surf_px[i];
+            uint32_t a = (px >> 24) & 0xFFU;
+            KC_CHECK(((px >> 16) & 0xFFU) <= a && ((px >> 8) & 0xFFU) <= a && (px & 0xFFU) <= a);
+        }
+
+        kc_osd_show_strip(&osd, L"4000 Hz", L"P1 \x00B7 1600 DPI", poll_slots, 3U, 0x05U, false);
+        KC_CHECK(osd.alpha == 255U);
+        KC_CHECK(osd.strip_count == 3U && osd.strip_lit_mask == 0x05U && !osd.strip_pill_active);
         for (size_t i = 0U; i < (size_t)osd.surf_w * (size_t)osd.surf_h; ++i) {
             uint32_t px = osd.surf_px[i];
             uint32_t a = (px >> 24) & 0xFFU;

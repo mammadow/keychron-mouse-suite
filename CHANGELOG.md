@@ -2,6 +2,18 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.8.2] - 2026-12-20
+
+### Changed
+- **Centered 3-Row Hardware LED OSD & Diffuser Light Bleed (`src/osd_win.c`, `src/tray_main.c`)**:
+  - Stacked DPI and Polling Rate toasts into a balanced centered 3-row layout (`126×68 px` min pill): **value + unit** on Row 1, **LED cutout strip** on Row 2, and **profile/context** on Row 3 (`P1 · 2000 Hz` / `P1 · 1600 DPI`). Eliminates side-by-side crowding and locks pill width across `400`–`5000 DPI` for zero horizontal jitter.
+  - Switched active DPI stage indicators to **uniform `6×6 px` circles** matching the physical round cutouts under the Keychron M7 8K and the 3-LED polling strip.
+  - Added a two-pass physical **diffuser light-bleed shader**: unlit circles pick up bounded directional cubic falloff tint from every nearby lit LED (e.g., `4000 Hz` middle slot catches white on the left and red on the right without looking lit), while lit circles gain a wider soft bloom (`4.5 px`), subtle dark-mode center diode hotspot, and crisp `RGB(148, 148, 162)` ring for near-white LEDs in light mode.
+  - Profile, Assist, and generic notices keep the existing 2-row layout with the slim left orange accent bar.
+
+### Tests
+- Updated `keychron_win_tests` OSD checks to assert uniform circles (`!strip_pill_active`), `126×68 px` geometry, dark-mode optical bleed gradient (`slot 1` blue > `slot 0` blue + `10`), zero width jitter across `400`/`1600`/`3200`/`5000 DPI`, `4000 Hz` (`0x05`) premultiplied invariants, and 32-render GDI handle stability.
+
 ## [2.8.1] - 2026-12-20
 
 ### Changed
