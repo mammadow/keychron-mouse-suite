@@ -94,20 +94,32 @@ static bool kc_osd_split_numeric_title(const wchar_t *title, size_t *out_num_len
     return true;
 }
 
-static bool kc_osd_has_stage_dots(const kc_osd_t *osd) {
-    return osd && osd->stage_count > 1U && osd->stage_count <= KC_OSD_MAX_STAGES &&
-           osd->stage_idx < osd->stage_count;
+static bool kc_osd_has_strip(const kc_osd_t *osd) {
+    return osd && osd->strip_count > 0U && osd->strip_count <= KC_OSD_MAX_STAGES;
 }
 
-static int kc_osd_measure_dots_w(const kc_osd_t *osd) {
-    if (!kc_osd_has_stage_dots(osd)) {
+static int kc_osd_measure_strip_w(const kc_osd_t *osd) {
+    if (!kc_osd_has_strip(osd)) {
         return 0;
     }
-    int dot_d = kc_osd_scale(osd, 4);
-    int act_w = kc_osd_scale(osd, 11);
-    int gap = kc_osd_scale(osd, 3);
-    int n = (int)osd->stage_count;
-    return (n - 1) * dot_d + act_w + (n - 1) * gap;
+    int n = (int)osd->strip_count;
+    if (osd->strip_pill_active) {
+        int dot_d = kc_osd_scale(osd, 5);
+        int act_w = kc_osd_scale(osd, 13);
+        int gap = kc_osd_scale(osd, 4);
+        int w = 0;
+        for (int i = 0; i < n; ++i) {
+            bool lit = ((osd->strip_lit_mask & (uint8_t)(1U << (unsigned)i)) != 0U);
+            w += lit ? act_w : dot_d;
+            if (i + 1 < n) {
+                w += gap;
+            }
+        }
+        return w;
+    }
+    int dot_d = kc_osd_scale(osd, 6);
+    int gap = kc_osd_scale(osd, 5);
+    return n * dot_d + (n - 1) * gap;
 }
 
 static int CALLBACK kc_osd_enum_font_cb(const LOGFONTW *lf, const TEXTMETRICW *tm,
@@ -393,10 +405,10 @@ static void kc_osd_measure_and_place(kc_osd_t *osd) {
     size_t num_len = 0U;
     const wchar_t *unit_str = NULL;
     bool is_num = kc_osd_split_numeric_title(osd->title, &num_len, &unit_str);
-    bool has_dots = kc_osd_has_stage_dots(osd);
-    int dots_w = kc_osd_measure_dots_w(osd);
+    bool has_strip = kc_osd_has_strip(osd);
+    int strip_w = kc_osd_measure_strip_w(osd);
     int unit_gap = kc_osd_scale(osd, 4);
-    int dots_gap = kc_osd_scale(osd, 8);
+    int strip_gap = kc_osd_scale(osd, 9);
 
     int line1_w = kc_osd_scale(osd, 60);
     int line2_w = 0;
@@ -425,10 +437,10 @@ static void kc_osd_measure_and_place(kc_osd_t *osd) {
         SelectObject(hdc, old_f);
         ReleaseDC(NULL, hdc);
 
-        if (has_dots && sub_w > 0) {
-            line2_w = dots_w + dots_gap + sub_w;
-        } else if (has_dots) {
-            line2_w = dots_w;
+        if (has_strip && sub_w > 0) {
+            line2_w = strip_w + strip_gap + sub_w;
+        } else if (has_strip) {
+            line2_w = strip_w;
         } else {
             line2_w = sub_w;
         }
@@ -436,18 +448,24 @@ static void kc_osd_measure_and_place(kc_osd_t *osd) {
 
     int text_w = (line1_w > line2_w) ? line1_w : line2_w;
     uint8_t nleds = (osd->led_count <= KC_OSD_MAX_LEDS) ? osd->led_count : (uint8_t)KC_OSD_MAX_LEDS;
-    int pad_l = kc_osd_scale(osd, 14);
-    int bar_w = kc_osd_scale(osd, (nleds == 0U) ? 4 : 5);
-    int bar_gap = kc_osd_scale(osd, 12);
     int pad_r = kc_osd_scale(osd, 18);
+    int left_total = 0;
+    if (has_strip) {
+        left_total = kc_osd_scale(osd, 16);
+    } else {
+        int pad_l = kc_osd_scale(osd, 14);
+        int bar_w = kc_osd_scale(osd, (nleds == 0U) ? 4 : 5);
+        int bar_gap = kc_osd_scale(osd, 12);
+        left_total = pad_l + bar_w + bar_gap;
+    }
 
     int min_w = kc_osd_scale(osd, 118);
     int max_w = kc_osd_scale(osd, 380);
-    int pill_w = pad_l + bar_w + bar_gap + text_w + pad_r + kc_osd_scale(osd, 2);
+    int pill_w = left_total + text_w + pad_r + kc_osd_scale(osd, 2);
     if (pill_w < min_w) pill_w = min_w;
     if (pill_w > max_w) pill_w = max_w;
 
-    bool has_line2 = (osd->subtitle[0] != L'\0' || has_dots);
+    bool has_line2 = (osd->subtitle[0] != L'\0' || has_strip);
     int pill_h = kc_osd_scale(osd, has_line2 ? 56 : 42);
 
     osd->pill_w = pill_w;
@@ -527,22 +545,62 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     COLORREF bd_c = osd->dark_mode ? RGB(66, 66, 76) : RGB(206, 206, 216);
     COLORREF glow_c = (osd->led_count > 0U) ? osd->led_colors[0]
                     : ((osd->accent != 0U) ? osd->accent : RGB(255, 107, 58));
-    float glow_peak = osd->dark_mode ? 0.14f : 0.09f;
 
+    bool has_strip = kc_osd_has_strip(osd);
+    int strip_w = kc_osd_measure_strip_w(osd);
+    int strip_gap = kc_osd_scale(osd, 9);
     uint8_t nleds = (osd->led_count <= KC_OSD_MAX_LEDS) ? osd->led_count : (uint8_t)KC_OSD_MAX_LEDS;
     int pad_l = kc_osd_scale(osd, 14);
     int bar_w = kc_osd_scale(osd, (nleds == 0U) ? 4 : 5);
     int bar_x = px0 + pad_l;
     float bar_cx = (float)bar_x + (float)bar_w * 0.5f;
-    float bar_cy = pill_cy;
-    float glow_r = (float)kc_osd_scale(osd, 38);
+    int tx = has_strip ? (px0 + kc_osd_scale(osd, 16)) : (bar_x + bar_w + kc_osd_scale(osd, 12));
+    float cy_led = (float)py0 + (float)kc_osd_scale(osd, 39) + 0.5f;
+
+    float glow_x[KC_OSD_MAX_STAGES];
+    float glow_y[KC_OSD_MAX_STAGES];
+    float glow_rc[KC_OSD_MAX_STAGES];
+    float glow_gc[KC_OSD_MAX_STAGES];
+    float glow_bc[KC_OSD_MAX_STAGES];
+    int glow_cnt = 0;
+    float glow_r = 0.0f;
+    float glow_peak = 0.0f;
+    if (has_strip) {
+        int dot_d = kc_osd_scale(osd, osd->strip_pill_active ? 5 : 6);
+        int act_w = kc_osd_scale(osd, osd->strip_pill_active ? 13 : 6);
+        int slot_gap = kc_osd_scale(osd, osd->strip_pill_active ? 4 : 5);
+        int dx_cur = tx;
+        for (uint8_t i = 0U; i < osd->strip_count && i < KC_OSD_MAX_STAGES; ++i) {
+            bool lit = ((osd->strip_lit_mask & (uint8_t)(1U << i)) != 0U);
+            int sw_slot = (osd->strip_pill_active && lit) ? act_w : dot_d;
+            if (lit && glow_cnt < (int)KC_OSD_MAX_STAGES) {
+                COLORREF sc = osd->strip_colors[i];
+                glow_x[glow_cnt] = (float)dx_cur + (float)sw_slot * 0.5f;
+                glow_y[glow_cnt] = cy_led;
+                glow_rc[glow_cnt] = (float)GetRValue(sc);
+                glow_gc[glow_cnt] = (float)GetGValue(sc);
+                glow_bc[glow_cnt] = (float)GetBValue(sc);
+                glow_cnt++;
+            }
+            dx_cur += sw_slot + slot_gap;
+        }
+        glow_r = (float)kc_osd_scale(osd, 30);
+        glow_peak = (osd->dark_mode ? 0.17f : 0.10f) / (float)(glow_cnt > 0 ? glow_cnt : 1);
+    } else {
+        glow_x[0] = bar_cx;
+        glow_y[0] = pill_cy;
+        glow_rc[0] = (float)GetRValue(glow_c);
+        glow_gc[0] = (float)GetGValue(glow_c);
+        glow_bc[0] = (float)GetBValue(glow_c);
+        glow_cnt = 1;
+        glow_r = (float)kc_osd_scale(osd, 38);
+        glow_peak = osd->dark_mode ? 0.14f : 0.09f;
+    }
+    float glow_r2 = glow_r * glow_r;
 
     float bg_r = (float)GetRValue(bg_c);
     float bg_g = (float)GetGValue(bg_c);
     float bg_b = (float)GetBValue(bg_c);
-    float gl_r = (float)GetRValue(glow_c);
-    float gl_g = (float)GetGValue(glow_c);
-    float gl_b = (float)GetBValue(glow_c);
     float bd_r = (float)GetRValue(bd_c);
     float bd_g = (float)GetGValue(bd_c);
     float bd_b = (float)GetBValue(bd_c);
@@ -574,15 +632,31 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
                     float pg = bg_g;
                     float pb = bg_b;
 
-                    float gdx = fx - bar_cx;
-                    float gdy = fy - bar_cy;
-                    float gdist = sqrtf(gdx * gdx + gdy * gdy);
-                    if (gdist < glow_r) {
-                        float gt = 1.0f - (gdist / glow_r);
-                        float ga = gt * gt * glow_peak;
-                        pr = pr * (1.0f - ga) + gl_r * ga;
-                        pg = pg * (1.0f - ga) + gl_g * ga;
-                        pb = pb * (1.0f - ga) + gl_b * ga;
+                    if (glow_cnt > 0) {
+                        float ga_sum = 0.0f;
+                        float gr_sum = 0.0f;
+                        float gg_sum = 0.0f;
+                        float gb_sum = 0.0f;
+                        for (int g = 0; g < glow_cnt; ++g) {
+                            float gdx = fx - glow_x[g];
+                            float gdy = fy - glow_y[g];
+                            float gdist2 = gdx * gdx + gdy * gdy;
+                            if (gdist2 < glow_r2) {
+                                float gt = 1.0f - sqrtf(gdist2) / glow_r;
+                                float ga = gt * gt * glow_peak;
+                                gr_sum += glow_rc[g] * ga;
+                                gg_sum += glow_gc[g] * ga;
+                                gb_sum += glow_bc[g] * ga;
+                                ga_sum += ga;
+                            }
+                        }
+                        if (ga_sum > 0.0f) {
+                            float inv_ga = 1.0f / ga_sum;
+                            float k = (ga_sum > 0.35f) ? 0.35f : ga_sum;
+                            pr = pr * (1.0f - k) + (gr_sum * inv_ga) * k;
+                            pg = pg * (1.0f - k) + (gg_sum * inv_ga) * k;
+                            pb = pb * (1.0f - k) + (gb_sum * inv_ga) * k;
+                        }
                     }
 
                     if (osd->dark_mode && fy < (float)py0 + pill_r * 0.5f && d >= -1.8f && d <= -0.4f) {
@@ -614,8 +688,8 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
         }
     }
 
-    /* Pass 2: Single left SDF pure-color LED capsule(s) */
-    {
+    /* Pass 2: Slim left SDF accent bar (only for Profile / Assist / generic notices) */
+    if (!has_strip) {
         uint8_t draw_cnt = (nleds == 0U) ? 1U : nleds;
         int total_h = (draw_cnt == 1U) ? kc_osd_scale(osd, 26)
                     : ((draw_cnt == 2U) ? kc_osd_scale(osd, 27) : kc_osd_scale(osd, 28));
@@ -665,49 +739,62 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
         }
     }
 
-    /* Pass 3: Compact SDF stage progress micro-dots (when stage_count > 1) */
-    int tx = bar_x + bar_w + kc_osd_scale(osd, 12);
+    /* Pass 3: Unified hardware-faithful under-mouse LED strip on Line 2 */
     int tw = (px0 + pw - kc_osd_scale(osd, 18)) - tx;
     if (tw < 20) tw = 20;
 
-    bool has_dots = kc_osd_has_stage_dots(osd);
-    int dots_w = kc_osd_measure_dots_w(osd);
-    int dots_gap = kc_osd_scale(osd, 8);
-    if (has_dots) {
-        int dot_d = kc_osd_scale(osd, 4);
-        int act_w = kc_osd_scale(osd, 11);
-        int dot_gap = kc_osd_scale(osd, 3);
-        float cy_dot = (float)py0 + (float)kc_osd_scale(osd, 39) + 0.5f;
-        COLORREF c_act = osd->dark_mode ? RGB(232, 232, 240) : RGB(42, 42, 52);
-        COLORREF c_ina = osd->dark_mode ? RGB(82, 82, 94) : RGB(190, 190, 202);
+    if (has_strip) {
+        int dot_d = kc_osd_scale(osd, osd->strip_pill_active ? 5 : 6);
+        int act_w = kc_osd_scale(osd, osd->strip_pill_active ? 13 : 6);
+        int slot_gap = kc_osd_scale(osd, osd->strip_pill_active ? 4 : 5);
+        COLORREF c_ina = osd->dark_mode ? RGB(62, 62, 74) : RGB(196, 196, 208);
+        float bloom_peak = osd->dark_mode ? 0.26f : 0.14f;
+        float bloom_r = (float)kc_osd_scale(osd, 2) + 0.2f;
         int dx_cur = tx;
-        for (uint8_t i = 0U; i < osd->stage_count; ++i) {
-            bool act = (i == osd->stage_idx);
-            int dw = act ? act_w : dot_d;
-            COLORREF dc = act ? c_act : c_ina;
+        for (uint8_t i = 0U; i < osd->strip_count && i < KC_OSD_MAX_STAGES; ++i) {
+            bool lit = ((osd->strip_lit_mask & (uint8_t)(1U << i)) != 0U);
+            int dw = (osd->strip_pill_active && lit) ? act_w : dot_d;
+            COLORREF dc = lit ? osd->strip_colors[i] : c_ina;
+            uint8_t lr = GetRValue(dc);
+            uint8_t lg = GetGValue(dc);
+            uint8_t lb = GetBValue(dc);
+            bool need_ring = (lit && !osd->dark_mode && lr > 235U && lg > 235U && lb > 235U);
             float cx_d = (float)dx_cur + (float)dw * 0.5f;
             float hw_d = (float)dw * 0.5f;
             float hh_d = (float)dot_d * 0.5f;
-            int y0 = (int)(cy_dot - hh_d) - 2; if (y0 < 0) y0 = 0;
-            int y1 = (int)(cy_dot + hh_d) + 3; if (y1 > h) y1 = h;
-            int x0 = dx_cur - 2; if (x0 < 0) x0 = 0;
-            int x1 = dx_cur + dw + 2; if (x1 > w) x1 = w;
+            int margin = lit ? ((int)ceilf(bloom_r) + 2) : 2;
+            int y0 = (int)(cy_led - hh_d) - margin; if (y0 < 0) y0 = 0;
+            int y1 = (int)(cy_led + hh_d) + margin + 1; if (y1 > h) y1 = h;
+            int x0 = dx_cur - margin; if (x0 < 0) x0 = 0;
+            int x1 = dx_cur + dw + margin; if (x1 > w) x1 = w;
             for (int y = y0; y < y1; ++y) {
                 float fy = (float)y + 0.5f;
                 uint32_t *row = osd->surf_px + (size_t)y * (size_t)w;
                 for (int x = x0; x < x1; ++x) {
                     float fx = (float)x + 0.5f;
-                    float d = kc_osd_sdf_round_rect(fx, fy, cx_d, cy_dot, hw_d, hh_d, hh_d);
+                    float d = kc_osd_sdf_round_rect(fx, fy, cx_d, cy_led, hw_d, hh_d, hh_d);
+                    if (lit && !need_ring && d >= 0.0f && d < bloom_r) {
+                        float bt = 1.0f - (d / bloom_r);
+                        float ba = bt * bt * bloom_peak;
+                        if (ba > 0.0f) {
+                            kc_osd_blend_over(&row[x], lr, lg, lb, (uint8_t)(ba * 255.0f + 0.5f));
+                        }
+                    }
+                    if (need_ring && d >= -0.7f && d <= 0.9f) {
+                        float ra = kc_osd_clampf(1.0f - fabsf(d - 0.1f) / 0.8f, 0.0f, 1.0f);
+                        if (ra > 0.0f) {
+                            kc_osd_blend_over(&row[x], 164U, 164U, 176U, (uint8_t)(ra * 255.0f + 0.5f));
+                        }
+                    }
                     if (d < 0.7f) {
                         float ca = kc_osd_clampf(0.5f - d, 0.0f, 1.0f);
                         if (ca > 0.0f) {
-                            kc_osd_blend_over(&row[x], GetRValue(dc), GetGValue(dc), GetBValue(dc),
-                                              (uint8_t)(ca * 255.0f + 0.5f));
+                            kc_osd_blend_over(&row[x], lr, lg, lb, (uint8_t)(ca * 255.0f + 0.5f));
                         }
                     }
                 }
             }
-            dx_cur += dw + dot_gap;
+            dx_cur += dw + slot_gap;
         }
     }
 
@@ -716,7 +803,7 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     COLORREF fg_unit = osd->dark_mode ? RGB(156, 156, 170) : RGB(104, 104, 118);
     COLORREF fg_sub = osd->dark_mode ? RGB(176, 176, 188) : RGB(96, 96, 110);
 
-    bool has_line2 = (osd->subtitle[0] != L'\0' || has_dots);
+    bool has_line2 = (osd->subtitle[0] != L'\0' || has_strip);
     int line1_y = has_line2 ? (py0 + kc_osd_scale(osd, 8)) : (py0 + (ph - kc_osd_scale(osd, 24)) / 2);
     int line1_h = kc_osd_scale(osd, 24);
     int line2_y = py0 + kc_osd_scale(osd, 31);
@@ -758,7 +845,7 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     }
 
     if (osd->subtitle[0] != L'\0') {
-        int sx = has_dots ? (tx + dots_w + dots_gap) : tx;
+        int sx = has_strip ? (tx + strip_w + strip_gap) : tx;
         int sw = (px0 + pw - kc_osd_scale(osd, 10)) - sx;
         if (sw > 8) {
             kc_osd_draw_text_2x(osd, osd->font_sub_2x, osd->subtitle, (int)wcslen(osd->subtitle),
@@ -900,6 +987,77 @@ void kc_osd_set_position(kc_osd_t *osd, kc_osd_pos_t pos) {
         : KC_OSD_POS_BOTTOM_CENTER;
 }
 
+static void kc_osd_commit_show(kc_osd_t *osd, bool keep_solid) {
+    osd->dark_mode = kc_osd_is_dark_theme();
+    kc_osd_measure_and_place(osd);
+    kc_osd_render_surface(osd);
+
+    if (keep_solid) {
+        osd->alpha = (BYTE)KC_OSD_TARGET_ALPHA;
+        osd->animating_in = false;
+        osd->start_ms = GetTickCount64() - KC_OSD_FADE_IN_MS;
+        kc_osd_present(osd, osd->alpha, 0);
+        ShowWindow(osd->hwnd, SW_SHOWNOACTIVATE);
+        SetTimer(osd->hwnd, KC_OSD_TIMER_ID, (UINT)KC_OSD_HOLD_MS, NULL);
+    } else {
+        osd->start_ms = GetTickCount64();
+        osd->alpha = 1U;
+        osd->visible = true;
+        osd->animating_in = true;
+        kc_osd_present(osd, osd->alpha, osd->glide_dir * kc_osd_scale(osd, 6));
+        ShowWindow(osd->hwnd, SW_SHOWNOACTIVATE);
+        SetTimer(osd->hwnd, KC_OSD_TIMER_ID, KC_OSD_TICK_MS, NULL);
+    }
+}
+
+void kc_osd_show_strip(kc_osd_t *osd,
+                       const wchar_t *title,
+                       const wchar_t *subtitle,
+                       const COLORREF *slot_colors,
+                       uint8_t slot_count,
+                       uint8_t lit_mask,
+                       bool elongate_lit) {
+    if (!osd || !osd->hwnd || !title || title[0] == L'\0') {
+        return;
+    }
+    uint8_t n = (slot_colors && slot_count > 0U)
+        ? ((slot_count <= KC_OSD_MAX_STAGES) ? slot_count : (uint8_t)KC_OSD_MAX_STAGES)
+        : 0U;
+    if (n == 0U) {
+        kc_osd_show_ex(osd, title, subtitle, RGB(255, 107, 58), NULL, 0U, 0U, 0U);
+        return;
+    }
+    bool keep_solid = (osd->visible && osd->alpha >= 200U);
+
+    wcsncpy(osd->title, title, 95U);
+    osd->title[95U] = L'\0';
+    if (subtitle && subtitle[0] != L'\0') {
+        wcsncpy(osd->subtitle, subtitle, 127U);
+        osd->subtitle[127U] = L'\0';
+    } else {
+        osd->subtitle[0] = L'\0';
+    }
+    osd->led_count = 0U;
+    memset(osd->led_colors, 0, sizeof(osd->led_colors));
+    osd->stage_idx = 0U;
+    osd->stage_count = 0U;
+    osd->strip_count = n;
+    osd->strip_lit_mask = (uint8_t)(lit_mask & ((1U << (unsigned)n) - 1U));
+    osd->strip_pill_active = elongate_lit;
+    memset(osd->strip_colors, 0, sizeof(osd->strip_colors));
+    COLORREF first_lit = RGB(255, 107, 58);
+    bool found_lit = false;
+    for (uint8_t i = 0U; i < n; ++i) {
+        osd->strip_colors[i] = slot_colors[i];
+        if (!found_lit && ((osd->strip_lit_mask & (uint8_t)(1U << (unsigned)i)) != 0U)) {
+            first_lit = slot_colors[i];
+            found_lit = true;
+        }
+    }
+    osd->accent = first_lit;
+    kc_osd_commit_show(osd, keep_solid);
+}
+
 void kc_osd_show_ex(kc_osd_t *osd,
                     const wchar_t *title,
                     const wchar_t *subtitle,
@@ -909,6 +1067,14 @@ void kc_osd_show_ex(kc_osd_t *osd,
                     uint8_t stage_idx,
                     uint8_t stage_count) {
     if (!osd || !osd->hwnd || !title || title[0] == L'\0') {
+        return;
+    }
+    if (stage_count >= 1U && stage_count <= KC_OSD_MAX_STAGES && stage_idx < stage_count) {
+        COLORREF cols[KC_OSD_MAX_STAGES];
+        memset(cols, 0, sizeof(cols));
+        cols[stage_idx] = (led_colors && led_count > 0U) ? led_colors[0] : accent;
+        kc_osd_show_strip(osd, title, subtitle, cols, stage_count,
+                          (uint8_t)(1U << (unsigned)stage_idx), true);
         return;
     }
     bool keep_solid = (osd->visible && osd->alpha >= 200U);
@@ -930,33 +1096,13 @@ void kc_osd_show_ex(kc_osd_t *osd,
     for (uint8_t i = 0U; i < n; ++i) {
         osd->led_colors[i] = led_colors[i];
     }
-    if (stage_count > 1U && stage_count <= KC_OSD_MAX_STAGES && stage_idx < stage_count) {
-        osd->stage_idx = stage_idx;
-        osd->stage_count = stage_count;
-    } else {
-        osd->stage_idx = 0U;
-        osd->stage_count = 0U;
-    }
-    osd->dark_mode = kc_osd_is_dark_theme();
-    kc_osd_measure_and_place(osd);
-    kc_osd_render_surface(osd);
-
-    if (keep_solid) {
-        osd->alpha = (BYTE)KC_OSD_TARGET_ALPHA;
-        osd->animating_in = false;
-        osd->start_ms = GetTickCount64() - KC_OSD_FADE_IN_MS;
-        kc_osd_present(osd, osd->alpha, 0);
-        ShowWindow(osd->hwnd, SW_SHOWNOACTIVATE);
-        SetTimer(osd->hwnd, KC_OSD_TIMER_ID, (UINT)KC_OSD_HOLD_MS, NULL);
-    } else {
-        osd->start_ms = GetTickCount64();
-        osd->alpha = 1U;
-        osd->visible = true;
-        osd->animating_in = true;
-        kc_osd_present(osd, osd->alpha, osd->glide_dir * kc_osd_scale(osd, 6));
-        ShowWindow(osd->hwnd, SW_SHOWNOACTIVATE);
-        SetTimer(osd->hwnd, KC_OSD_TIMER_ID, KC_OSD_TICK_MS, NULL);
-    }
+    osd->stage_idx = 0U;
+    osd->stage_count = 0U;
+    osd->strip_count = 0U;
+    osd->strip_lit_mask = 0U;
+    osd->strip_pill_active = false;
+    memset(osd->strip_colors, 0, sizeof(osd->strip_colors));
+    kc_osd_commit_show(osd, keep_solid);
 }
 
 void kc_osd_show_leds(kc_osd_t *osd,

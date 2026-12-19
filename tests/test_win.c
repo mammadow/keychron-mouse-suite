@@ -397,7 +397,9 @@ int main(void) {
         kc_osd_show_ex(&osd, L"1600 DPI", L"P1 \x00B7 2000 Hz", blue, &blue, 1U, 2U, 5U);
         KC_CHECK(osd.surf_bmp != NULL && osd.surf_px != NULL);
         KC_CHECK(osd.surf_w == osd.width_px && osd.surf_h == osd.height_px);
-        KC_CHECK(osd.pill_w < MulDiv(200, (int)osd.dpi, 96));
+        KC_CHECK(osd.strip_count == 5U && osd.strip_lit_mask == (uint8_t)(1U << 2U) && osd.strip_pill_active);
+        KC_CHECK(osd.led_count == 0U);
+        KC_CHECK(osd.pill_w < MulDiv(185, (int)osd.dpi, 96));
 
         bool has_shadow = false;
         bool has_blue_led = false;
@@ -431,15 +433,34 @@ int main(void) {
         kc_osd_show_ex(&osd, L"3200 DPI", L"P1 \x00B7 2000 Hz", yellow, &yellow, 1U, 3U, 5U);
         KC_CHECK(osd.alpha == 255U);
 
-        COLORREF poll2[2] = {RGB(255, 255, 255), RGB(13, 153, 255)};
-        COLORREF poll3[3] = {RGB(255, 255, 255), RGB(13, 153, 255), RGB(245, 66, 66)};
+        /* Verify 3-LED physical polling rate strip (2000 Hz = W+B, 8000 Hz = W+B+R) & premultiplied invariant. */
+        COLORREF poll_slots[3] = {RGB(255, 255, 255), RGB(0, 96, 255), RGB(255, 0, 0)};
+        kc_osd_show_strip(&osd, L"2000 Hz", L"P1 \x00B7 1600 DPI", poll_slots, 3U, 0x03U, false);
+        KC_CHECK(osd.alpha == 255U);
+        KC_CHECK(osd.strip_count == 3U && osd.strip_lit_mask == 0x03U && !osd.strip_pill_active);
+        KC_CHECK(osd.led_count == 0U);
+        for (size_t i = 0U; i < (size_t)osd.surf_w * (size_t)osd.surf_h; ++i) {
+            uint32_t px = osd.surf_px[i];
+            uint32_t a = (px >> 24) & 0xFFU;
+            KC_CHECK(((px >> 16) & 0xFFU) <= a && ((px >> 8) & 0xFFU) <= a && (px & 0xFFU) <= a);
+        }
+
+        kc_osd_show_strip(&osd, L"8000 Hz", L"P1 \x00B7 1600 DPI", poll_slots, 3U, 0x07U, false);
+        KC_CHECK(osd.alpha == 255U);
+        KC_CHECK(osd.strip_count == 3U && osd.strip_lit_mask == 0x07U && !osd.strip_pill_active);
+        for (size_t i = 0U; i < (size_t)osd.surf_w * (size_t)osd.surf_h; ++i) {
+            uint32_t px = osd.surf_px[i];
+            uint32_t a = (px >> 24) & 0xFFU;
+            KC_CHECK(((px >> 16) & 0xFFU) <= a && ((px >> 8) & 0xFFU) <= a && (px & 0xFFU) <= a);
+        }
+
         for (int iter = 0; iter < 32; ++iter) {
             if ((iter % 3) == 0) {
-                kc_osd_show_ex(&osd, L"2000 Hz", L"Polling Rate \x00B7 P1 \x00B7 1600 DPI",
-                               poll2[0], poll2, 2U, 0U, 0U);
+                kc_osd_show_strip(&osd, L"2000 Hz", L"P1 \x00B7 1600 DPI",
+                                  poll_slots, 3U, 0x03U, false);
             } else if ((iter % 3) == 1) {
-                kc_osd_show_ex(&osd, L"8000 Hz", L"Polling Rate \x00B7 P1 \x00B7 1600 DPI",
-                               poll3[0], poll3, 3U, 0U, 0U);
+                kc_osd_show_strip(&osd, L"8000 Hz", L"P1 \x00B7 1600 DPI",
+                                  poll_slots, 3U, 0x07U, false);
             } else {
                 kc_osd_show_ex(&osd, L"P2 \x00B7 Gaming", L"1600 DPI \x00B7 2000 Hz \x00B7 84%",
                                RGB(255, 107, 58), NULL, 0U, 0U, 0U);

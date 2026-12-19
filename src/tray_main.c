@@ -213,6 +213,10 @@ typedef struct kc_osd_msg {
     uint8_t led_count;
     uint8_t stage_idx;
     uint8_t stage_count;
+    COLORREF strip_colors[KC_OSD_MAX_STAGES];
+    uint8_t strip_count;
+    uint8_t strip_lit_mask;
+    bool strip_pill_active;
 } kc_osd_msg_t;
 
 static COLORREF kc_rgb24_to_colorref(uint32_t rgb) {
@@ -1100,6 +1104,54 @@ static void kc_tray_post_osd_ex(kc_tray_app_t *app,
     }
 }
 
+static void kc_tray_post_osd_strip(kc_tray_app_t *app,
+                                     const wchar_t *title,
+                                     const wchar_t *subtitle,
+                                     const COLORREF *slot_cols,
+                                     uint8_t slot_count,
+                                     uint8_t lit_mask,
+                                     bool elongate_lit,
+                                     bool force) {
+    if (!app || !app->hwnd || !title || title[0] == L'\0' || !slot_cols || slot_count == 0U) {
+        return;
+    }
+    if (!force) {
+        EnterCriticalSection(&app->state_lock);
+        bool osd_en = app->settings.osd_enabled;
+        LeaveCriticalSection(&app->state_lock);
+        if (!osd_en) {
+            return;
+        }
+    }
+    kc_osd_msg_t *msg = (kc_osd_msg_t *)calloc(1U, sizeof(kc_osd_msg_t));
+    if (!msg) {
+        return;
+    }
+    wcsncpy(msg->title, title, 95U);
+    msg->title[95U] = L'\0';
+    if (subtitle && subtitle[0] != L'\0') {
+        wcsncpy(msg->subtitle, subtitle, 127U);
+        msg->subtitle[127U] = L'\0';
+    }
+    uint8_t n = (slot_count <= KC_OSD_MAX_STAGES) ? slot_count : (uint8_t)KC_OSD_MAX_STAGES;
+    msg->strip_count = n;
+    msg->strip_lit_mask = (uint8_t)(lit_mask & ((1U << (unsigned)n) - 1U));
+    msg->strip_pill_active = elongate_lit;
+    COLORREF first_lit = RGB(255, 107, 58);
+    bool found_lit = false;
+    for (uint8_t i = 0U; i < n; ++i) {
+        msg->strip_colors[i] = slot_cols[i];
+        if (!found_lit && ((msg->strip_lit_mask & (uint8_t)(1U << (unsigned)i)) != 0U)) {
+            first_lit = slot_cols[i];
+            found_lit = true;
+        }
+    }
+    msg->accent = first_lit;
+    if (!PostMessageW(app->hwnd, WM_APP_OSD_NOTIFY, 0, (LPARAM)msg)) {
+        free(msg);
+    }
+}
+
 static void kc_tray_post_osd_leds(kc_tray_app_t *app,
                                     const wchar_t *title,
                                     const wchar_t *subtitle,
@@ -1125,12 +1177,15 @@ static void kc_tray_post_osd_dpi(kc_tray_app_t *app,
                                    uint8_t prof,
                                    uint32_t hz,
                                    bool force) {
+    uint8_t sc = (dpi_stage_count >= 1U && dpi_stage_count <= KC_OSD_MAX_STAGES)
+        ? dpi_stage_count : 1U;
+    uint8_t idx = (dpi_stage < sc) ? dpi_stage : 0U;
+
     kc_m7_led_info_t led;
     kc_m7_dpi_stage_led(dpi_stage, &led);
-    COLORREF leds[KC_OSD_MAX_LEDS] = {0U, 0U, 0U};
-    for (uint8_t i = 0U; i < led.count && i < KC_OSD_MAX_LEDS; ++i) {
-        leds[i] = kc_rgb24_to_colorref(led.rgb[i]);
-    }
+    COLORREF slots[KC_OSD_MAX_STAGES];
+    memset(slots, 0, sizeof(slots));
+    slots[idx] = kc_rgb24_to_colorref(led.rgb[0]);
 
     wchar_t title[96];
     if (dpi_val > 0U) {
@@ -1140,29 +1195,15 @@ static void kc_tray_post_osd_dpi(kc_tray_app_t *app,
     }
     title[95] = L'\0';
 
-    bool use_dots = (dpi_stage_count > 1U && dpi_stage_count <= KC_OSD_MAX_STAGES &&
-                     dpi_stage < dpi_stage_count);
     wchar_t sub[128];
-    if (use_dots) {
-        if (hz > 0U) {
-            _snwprintf(sub, 128, L"P%u \x00B7 %u Hz", (unsigned)prof + 1U, (unsigned)hz);
-        } else {
-            _snwprintf(sub, 128, L"P%u", (unsigned)prof + 1U);
-        }
+    if (hz > 0U) {
+        _snwprintf(sub, 128, L"P%u \x00B7 %u Hz", (unsigned)prof + 1U, (unsigned)hz);
     } else {
-        if (hz > 0U) {
-            _snwprintf(sub, 128, L"Stage %u \x00B7 P%u \x00B7 %u Hz",
-                       (unsigned)dpi_stage + 1U, (unsigned)prof + 1U, (unsigned)hz);
-        } else {
-            _snwprintf(sub, 128, L"Stage %u \x00B7 P%u",
-                       (unsigned)dpi_stage + 1U, (unsigned)prof + 1U);
-        }
+        _snwprintf(sub, 128, L"P%u", (unsigned)prof + 1U);
     }
     sub[127] = L'\0';
-    kc_tray_post_osd_ex(app, title, sub, leds[0], leds, led.count,
-                        use_dots ? dpi_stage : 0U,
-                        use_dots ? dpi_stage_count : 0U,
-                        force);
+    kc_tray_post_osd_strip(app, title, sub, slots, sc,
+                           (uint8_t)(1U << (unsigned)idx), true, force);
 }
 
 static void kc_tray_post_osd_preview(kc_tray_app_t *app) {
@@ -1193,11 +1234,21 @@ static void kc_tray_post_osd_poll(kc_tray_app_t *app,
                                     uint16_t dpi_val,
                                     uint8_t prof,
                                     bool force) {
-    kc_m7_led_info_t led;
-    kc_m7_polling_led_for_hz(hz, &led);
-    COLORREF leds[KC_OSD_MAX_LEDS] = {0U, 0U, 0U};
-    for (uint8_t i = 0U; i < led.count && i < KC_OSD_MAX_LEDS; ++i) {
-        leds[i] = kc_rgb24_to_colorref(led.rgb[i]);
+    COLORREF slots[3] = {
+        RGB(255, 255, 255),
+        RGB(0, 96, 255),
+        RGB(255, 0, 0)
+    };
+    uint8_t lit_mask = 0x01U;
+    switch (hz) {
+        case 125U:  lit_mask = 0x01U; break;
+        case 250U:  lit_mask = 0x01U; slots[0] = RGB(114, 180, 228); break;
+        case 500U:  lit_mask = 0x02U; break;
+        case 1000U: lit_mask = 0x04U; break;
+        case 2000U: lit_mask = 0x03U; break;
+        case 4000U: lit_mask = 0x05U; break;
+        case 8000U: lit_mask = 0x07U; break;
+        default:    lit_mask = 0x01U; break;
     }
 
     wchar_t title[96];
@@ -1210,12 +1261,12 @@ static void kc_tray_post_osd_poll(kc_tray_app_t *app,
 
     wchar_t sub[128];
     if (dpi_val > 0U) {
-        _snwprintf(sub, 128, L"Polling Rate \x00B7 P%u \x00B7 %u DPI", (unsigned)prof + 1U, (unsigned)dpi_val);
+        _snwprintf(sub, 128, L"P%u \x00B7 %u DPI", (unsigned)prof + 1U, (unsigned)dpi_val);
     } else {
-        _snwprintf(sub, 128, L"Polling Rate \x00B7 P%u", (unsigned)prof + 1U);
+        _snwprintf(sub, 128, L"P%u", (unsigned)prof + 1U);
     }
     sub[127] = L'\0';
-    kc_tray_post_osd_leds(app, title, sub, leds[0], leds, led.count, force);
+    kc_tray_post_osd_strip(app, title, sub, slots, 3U, lit_mask, false, force);
 }
 
 static void kc_tray_post_osd_profile(kc_tray_app_t *app,
@@ -3046,9 +3097,15 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_APP_OSD_NOTIFY: {
             kc_osd_msg_t *osd_msg = (kc_osd_msg_t *)lparam;
             if (osd_msg) {
-                kc_osd_show_ex(&app->osd, osd_msg->title, osd_msg->subtitle,
-                               osd_msg->accent, osd_msg->led_colors, osd_msg->led_count,
-                               osd_msg->stage_idx, osd_msg->stage_count);
+                if (osd_msg->strip_count > 0U) {
+                    kc_osd_show_strip(&app->osd, osd_msg->title, osd_msg->subtitle,
+                                      osd_msg->strip_colors, osd_msg->strip_count,
+                                      osd_msg->strip_lit_mask, osd_msg->strip_pill_active);
+                } else {
+                    kc_osd_show_ex(&app->osd, osd_msg->title, osd_msg->subtitle,
+                                   osd_msg->accent, osd_msg->led_colors, osd_msg->led_count,
+                                   osd_msg->stage_idx, osd_msg->stage_count);
+                }
                 free(osd_msg);
             }
             return 0;

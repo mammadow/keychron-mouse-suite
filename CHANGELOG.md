@@ -2,6 +2,18 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.8.1] - 2026-12-20
+
+### Changed
+- **Unified Under-Mouse LED Strip in OSD (`src/osd_win.h/.c`, `src/tray_main.c`)**:
+  - Replaced the duplicate left vertical bar + monochrome micro-dots on DPI and Polling Rate toasts with a single hardware-faithful LED strip inline on Line 2 matching the physical LEDs under the Keychron M7 8K.
+  - **DPI strip**: renders all active stages (`1–5`) with unlit slots as recessed `5×5 px` dots and the active stage as an elongated `13×5 px` pure-color lit pill with soft `+2 px` bloom and localized ambient glow; drops redundant `"Stage X"` text.
+  - **Polling Rate strip**: renders the exact 3 physical LED slots (`slot 0` White/Cyan, `slot 1` Blue, `slot 2` Red) as `6×6 px` circles with bitmask lighting (`125`–`8000 Hz`), light-mode ring for near-white LEDs, and glow-count normalization so `8000 Hz` (3 lit LEDs) never over-brightens; drops redundant `"Polling Rate ·"` prefix.
+  - Profile, Assist, and generic notices continue using the slim left orange accent bar.
+
+### Tests
+- Expanded `keychron_win_tests` OSD assertions to cover the unified DPI strip (`strip_count == 5`, `strip_lit_mask`, `led_count == 0`, snug width `< 185 px`), the 3-LED polling strip (`2000 Hz` mask `0x03`, `8000 Hz` mask `0x07`), strict premultiplied BGRA invariants, zero-blink rapid switching, and 32-render GDI handle stability.
+
 ## [2.8.0] - 2026-12-20
 
 ### Changed

@@ -33,6 +33,10 @@ typedef struct kc_osd {
     uint8_t led_count;
     uint8_t stage_idx;
     uint8_t stage_count;
+    COLORREF strip_colors[KC_OSD_MAX_STAGES];
+    uint8_t strip_count;
+    uint8_t strip_lit_mask;
+    bool strip_pill_active;
     kc_osd_pos_t position;
     bool dark_mode;
     bool visible;
@@ -60,6 +64,13 @@ typedef struct kc_osd {
 bool kc_osd_create(kc_osd_t *osd, HINSTANCE inst);
 void kc_osd_destroy(kc_osd_t *osd);
 void kc_osd_set_position(kc_osd_t *osd, kc_osd_pos_t pos);
+void kc_osd_show_strip(kc_osd_t *osd,
+                       const wchar_t *title,
+                       const wchar_t *subtitle,
+                       const COLORREF *slot_colors,
+                       uint8_t slot_count,
+                       uint8_t lit_mask,
+                       bool elongate_lit);
 void kc_osd_show_ex(kc_osd_t *osd,
                     const wchar_t *title,
                     const wchar_t *subtitle,
