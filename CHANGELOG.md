@@ -2,6 +2,18 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.8.6] - 2026-12-20
+
+### Added
+- **iOS 26 Liquid Glass OSD Optics (`src/osd_win.h`, `src/osd_win.c`)**:
+  - One-shot desktop backdrop capture reusing the existing `surf_dc` (`0` extra GDI handles, `0` extra DLLs, `0%` idle CPU/GPU, `0 bytes` idle backdrop RAM freed on `kc_osd_hide`).
+  - Fast `O(N)` 2-pass separable sliding-window frosted blur (`r = 5, 4`), curved-bevel Snell's Law inward edge refraction using analytic SDF normals (`bevel_w = 12 px`, `refract_px = 8 px`), subtle prismatic RGB chromatic dispersion (`0.86 / 1.00 / 1.14`), `+18%` vibrancy boost, and adaptive interior luminance contrast protection (`0.34..0.64` dark / `0.38..0.68` light).
+  - Convex upper dome sheen and dual directional specular liquid rim caustics (top-left key arc + bottom-right bounce + inner glass thickness highlight), with crisp `v2.8.5` smoked/frosted glass fallback if capture is unavailable.
+  - Added `kc_osd_apply_backdrop` for deterministic synthetic-backdrop rendering and testing, while keeping the OSD visible in screenshots and preventing self-capture via cached-rect reuse and `GetWindowRect` disjointness.
+
+### Tests
+- Expanded `keychron_win_tests` with deterministic smoked-glass fallback, uniform per-circle diffuser bleed, striped/black/white Liquid Glass premultiplied BGRA, dual directional rim luminance, adaptive contrast, dimension-mismatch guard, and zero-idle-RAM `kc_osd_hide` checks.
+
 ## [2.8.5] - 2026-12-20
 
 ### Changed

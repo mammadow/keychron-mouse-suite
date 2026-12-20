@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_mouse_suite VERSION 2.8.5 LANGUAGES C)
+project(keychron_mouse_suite VERSION 2.8.6 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)

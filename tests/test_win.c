@@ -402,32 +402,20 @@ int main(void) {
         KC_CHECK(osd.pill_w <= MulDiv(112, (int)osd.dpi, 96));
         KC_CHECK(osd.pill_h == MulDiv(64, (int)osd.dpi, 96));
 
-        /* Verify smoked/frosted glass body transparency with interior shadow knocked out. */
+        /* Verify Liquid Glass opaque interior or smoked/frosted fallback alpha, with shadow knocked out. */
         {
             int gx = osd.pad_x + MulDiv(8, (int)osd.dpi, 96);
             int gy = osd.pad_top + MulDiv(8, (int)osd.dpi, 96);
             uint32_t glass_px = osd.surf_px[(size_t)gy * (size_t)osd.surf_w + (size_t)gx];
             uint32_t ga = (glass_px >> 24) & 0xFFU;
-            KC_CHECK(ga >= 160U && ga <= 225U);
+            if (osd.has_bg) {
+                KC_CHECK(ga == 255U);
+            } else {
+                KC_CHECK(ga >= 160U && ga <= 225U);
+            }
         }
 
         int w_1600 = osd.pill_w;
-        if (osd.dark_mode) {
-            int dot_d = MulDiv(6, (int)osd.dpi, 96);
-            int gap = MulDiv(5, (int)osd.dpi, 96);
-            int strip_w = 5 * dot_d + 4 * gap;
-            int strip_x0 = osd.pad_x + (osd.pill_w - strip_w) / 2;
-            int cy = osd.pad_top + MulDiv(34, (int)osd.dpi, 96);
-            int cx0 = strip_x0 + dot_d / 2;
-            int cx1 = strip_x0 + (dot_d + gap) + dot_d / 2;
-            uint32_t p0 = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)cx0];
-            uint32_t p1 = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)cx1];
-            uint32_t p1_l = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)(cx1 - 1)];
-            uint32_t p1_r = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)(cx1 + 1)];
-            KC_CHECK((p1 & 0xFFU) > (p0 & 0xFFU) + 10U);
-            KC_CHECK(abs((int)(p1_l & 0xFFU) - (int)(p1_r & 0xFFU)) <= 5);
-        }
-
         bool has_shadow = false;
         bool has_blue_led = false;
         bool has_bright_text = false;
@@ -453,6 +441,135 @@ int main(void) {
         if (osd.dark_mode) {
             KC_CHECK(has_bright_text);
         }
+
+        /* Deterministic fallback smoked/frosted glass & uniform per-circle diffuser bleed check. */
+        KC_CHECK(kc_osd_apply_backdrop(&osd, NULL, 0, 0));
+        KC_CHECK(!osd.has_bg && osd.bg_px == NULL && osd.bg_blur_px == NULL);
+        {
+            int gx = osd.pad_x + MulDiv(8, (int)osd.dpi, 96);
+            int gy = osd.pad_top + MulDiv(8, (int)osd.dpi, 96);
+            uint32_t glass_px = osd.surf_px[(size_t)gy * (size_t)osd.surf_w + (size_t)gx];
+            uint32_t ga = (glass_px >> 24) & 0xFFU;
+            KC_CHECK(ga >= 160U && ga <= 225U);
+        }
+        if (osd.dark_mode) {
+            int dot_d = MulDiv(6, (int)osd.dpi, 96);
+            int gap = MulDiv(5, (int)osd.dpi, 96);
+            int strip_w = 5 * dot_d + 4 * gap;
+            int strip_x0 = osd.pad_x + (osd.pill_w - strip_w) / 2;
+            int cy = osd.pad_top + MulDiv(34, (int)osd.dpi, 96);
+            int cx0 = strip_x0 + dot_d / 2;
+            int cx1 = strip_x0 + (dot_d + gap) + dot_d / 2;
+            uint32_t p0 = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)cx0];
+            uint32_t p1 = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)cx1];
+            uint32_t p1_l = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)(cx1 - 1)];
+            uint32_t p1_r = osd.surf_px[(size_t)cy * (size_t)osd.surf_w + (size_t)(cx1 + 1)];
+            KC_CHECK((p1 & 0xFFU) > (p0 & 0xFFU) + 10U);
+            KC_CHECK(abs((int)(p1_l & 0xFFU) - (int)(p1_r & 0xFFU)) <= 5);
+        }
+
+        /* Deterministic Liquid Glass optics checks (striped, black, and white synthetic backdrops). */
+        {
+            int bw = osd.width_px;
+            int bh = osd.height_px;
+            size_t bcount = (size_t)bw * (size_t)bh;
+            uint32_t *black_bg = (uint32_t *)malloc(bcount * sizeof(uint32_t));
+            uint32_t *white_bg = (uint32_t *)malloc(bcount * sizeof(uint32_t));
+            uint32_t *striped_bg = (uint32_t *)malloc(bcount * sizeof(uint32_t));
+            KC_CHECK(black_bg != NULL && white_bg != NULL && striped_bg != NULL);
+            for (int y = 0; y < bh; ++y) {
+                for (int x = 0; x < bw; ++x) {
+                    size_t idx = (size_t)y * (size_t)bw + (size_t)x;
+                    black_bg[idx] = 0xFF0A0C10U;
+                    white_bg[idx] = 0xFFF5F7FAU;
+                    striped_bg[idx] = ((((x + y) / 8) & 1) == 0) ? 0xFF00E5FFU : 0xFFFF2AD4U;
+                }
+            }
+
+            KC_CHECK(!kc_osd_apply_backdrop(&osd, black_bg, bw + 1, bh));
+            KC_CHECK(kc_osd_apply_backdrop(&osd, striped_bg, bw, bh));
+            KC_CHECK(osd.has_bg);
+            {
+                int gx = osd.pad_x + MulDiv(8, (int)osd.dpi, 96);
+                int gy = osd.pad_top + MulDiv(8, (int)osd.dpi, 96);
+                uint32_t gp = osd.surf_px[(size_t)gy * (size_t)osd.surf_w + (size_t)gx];
+                KC_CHECK(((gp >> 24) & 0xFFU) == 255U);
+            }
+            bool lg_shadow = false;
+            bool lg_blue = false;
+            for (size_t i = 0U; i < bcount; ++i) {
+                uint32_t px = osd.surf_px[i];
+                uint32_t a = (px >> 24) & 0xFFU;
+                uint32_t r = (px >> 16) & 0xFFU;
+                uint32_t g = (px >> 8) & 0xFFU;
+                uint32_t b = px & 0xFFU;
+                KC_CHECK(r <= a && g <= a && b <= a);
+                if (a > 0U && a < 200U && r == 0U && g == 0U && b == 0U) lg_shadow = true;
+                if (a >= 240U && b >= 240U && g >= 130U && r <= 30U) lg_blue = true;
+            }
+            KC_CHECK(lg_shadow && lg_blue);
+
+            KC_CHECK(kc_osd_apply_backdrop(&osd, black_bg, bw, bh));
+            double sum_black = 0.0;
+            int cnt_l = 0;
+            int ix0 = osd.pad_x + MulDiv(10, (int)osd.dpi, 96);
+            int ix1 = osd.pad_x + osd.pill_w - MulDiv(10, (int)osd.dpi, 96);
+            int iy0 = osd.pad_top + MulDiv(3, (int)osd.dpi, 96);
+            int iy1 = osd.pad_top + MulDiv(10, (int)osd.dpi, 96);
+            for (int y = iy0; y < iy1; ++y) {
+                for (int x = ix0; x < ix1; ++x) {
+                    uint32_t p = osd.surf_px[(size_t)y * (size_t)bw + (size_t)x];
+                    sum_black += 0.299 * (double)((p >> 16) & 0xFFU) +
+                                 0.587 * (double)((p >> 8) & 0xFFU) +
+                                 0.114 * (double)(p & 0xFFU);
+                    cnt_l++;
+                }
+            }
+            /* Dual directional specular liquid rim check on black backdrop. */
+            int rim_r = MulDiv(16, (int)osd.dpi, 96);
+            if (rim_r > osd.pill_h / 2) rim_r = osd.pill_h / 2;
+            int tl_x = osd.pad_x + osd.pill_w / 3;
+            int tl_y = osd.pad_top;
+            int br_x = osd.pad_x + (osd.pill_w * 2) / 3;
+            int br_y = osd.pad_top + osd.pill_h - 1;
+            int ml_x = osd.pad_x;
+            int ml_y = osd.pad_top + osd.pill_h / 2;
+            uint32_t p_tl = osd.surf_px[(size_t)tl_y * (size_t)bw + (size_t)tl_x];
+            uint32_t p_br = osd.surf_px[(size_t)br_y * (size_t)bw + (size_t)br_x];
+            uint32_t p_ml = osd.surf_px[(size_t)ml_y * (size_t)bw + (size_t)ml_x];
+            double lum_tl = 0.299 * (double)((p_tl >> 16) & 0xFFU) +
+                            0.587 * (double)((p_tl >> 8) & 0xFFU) +
+                            0.114 * (double)(p_tl & 0xFFU);
+            double lum_br = 0.299 * (double)((p_br >> 16) & 0xFFU) +
+                            0.587 * (double)((p_br >> 8) & 0xFFU) +
+                            0.114 * (double)(p_br & 0xFFU);
+            double lum_ml = 0.299 * (double)((p_ml >> 16) & 0xFFU) +
+                            0.587 * (double)((p_ml >> 8) & 0xFFU) +
+                            0.114 * (double)(p_ml & 0xFFU);
+            KC_CHECK(lum_tl > lum_ml + 5.0);
+            KC_CHECK(lum_br > lum_ml + 2.0);
+
+            KC_CHECK(kc_osd_apply_backdrop(&osd, white_bg, bw, bh));
+            double sum_white = 0.0;
+            for (int y = iy0; y < iy1; ++y) {
+                for (int x = ix0; x < ix1; ++x) {
+                    uint32_t p = osd.surf_px[(size_t)y * (size_t)bw + (size_t)x];
+                    sum_white += 0.299 * (double)((p >> 16) & 0xFFU) +
+                                 0.587 * (double)((p >> 8) & 0xFFU) +
+                                 0.114 * (double)(p & 0xFFU);
+                }
+            }
+            KC_CHECK(cnt_l > 0 && sum_white > sum_black);
+
+            free(black_bg);
+            free(white_bg);
+            free(striped_bg);
+        }
+
+        /* Verify zero idle backdrop RAM after hide. */
+        kc_osd_hide(&osd);
+        KC_CHECK(!osd.visible && !osd.has_bg && osd.bg_px == NULL && osd.bg_blur_px == NULL);
+        kc_osd_show_ex(&osd, L"1600 DPI", L"P1 \x00B7 2000 Hz", blue, &blue, 1U, 2U, 5U);
 
         /* Simulate settled full-opacity toast: rapid switches must NOT blink or shift pill width. */
         osd.alpha = 255U;
@@ -513,7 +630,7 @@ int main(void) {
         }
         DWORD gdi_after = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
         kc_osd_destroy(&osd);
-        KC_CHECK(osd.hwnd == NULL && osd.surf_bmp == NULL);
+        KC_CHECK(osd.hwnd == NULL && osd.surf_bmp == NULL && osd.bg_px == NULL && osd.bg_blur_px == NULL);
         KC_CHECK(gdi_after <= gdi_before + 10U);
     }
 

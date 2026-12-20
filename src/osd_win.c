@@ -34,6 +34,32 @@ static float kc_osd_sdf_round_rect(float px, float py, float cx, float cy, float
     return outside + inside - r;
 }
 
+static void kc_osd_sdf_round_rect_normal(float px, float py, float cx, float cy,
+                                         float hw, float hh, float r,
+                                         float *out_nx, float *out_ny) {
+    float rx = px - cx;
+    float ry = py - cy;
+    float sx = (rx >= 0.0f) ? 1.0f : -1.0f;
+    float sy = (ry >= 0.0f) ? 1.0f : -1.0f;
+    float dx = fabsf(rx) - (hw - r);
+    float dy = fabsf(ry) - (hh - r);
+    if (dx > 0.0f && dy > 0.0f) {
+        float len = sqrtf(dx * dx + dy * dy);
+        if (len > 1e-5f) {
+            *out_nx = sx * (dx / len);
+            *out_ny = sy * (dy / len);
+            return;
+        }
+    }
+    if (dx > dy) {
+        *out_nx = sx;
+        *out_ny = 0.0f;
+    } else {
+        *out_nx = 0.0f;
+        *out_ny = sy;
+    }
+}
+
 static void kc_osd_blend_over(uint32_t *dst, uint8_t sr, uint8_t sg, uint8_t sb, uint8_t sa) {
     if (sa == 0U) {
         return;
@@ -271,6 +297,216 @@ static bool kc_osd_ensure_surface(kc_osd_t *osd, int w, int h) {
     osd->surf_h = h;
     memset(osd->surf_px, 0, (size_t)w * (size_t)h * sizeof(uint32_t));
     return true;
+}
+
+static void kc_osd_free_backdrop(kc_osd_t *osd) {
+    if (!osd) {
+        return;
+    }
+    free(osd->bg_px);
+    free(osd->bg_blur_px);
+    osd->bg_px = NULL;
+    osd->bg_blur_px = NULL;
+    osd->bg_w = 0;
+    osd->bg_h = 0;
+    osd->bg_x = 0;
+    osd->bg_y = 0;
+    osd->has_bg = false;
+}
+
+static bool kc_osd_ensure_backdrop(kc_osd_t *osd, int w, int h) {
+    if (!osd || w <= 0 || h <= 0 || w > 4096 || h > 4096) {
+        return false;
+    }
+    if (osd->bg_px && osd->bg_blur_px && osd->bg_w == w && osd->bg_h == h) {
+        return true;
+    }
+    kc_osd_free_backdrop(osd);
+    size_t bytes = (size_t)w * (size_t)h * sizeof(uint32_t);
+    uint32_t *raw = (uint32_t *)malloc(bytes);
+    uint32_t *blur = (uint32_t *)malloc(bytes);
+    if (!raw || !blur) {
+        free(raw);
+        free(blur);
+        return false;
+    }
+    osd->bg_px = raw;
+    osd->bg_blur_px = blur;
+    osd->bg_w = w;
+    osd->bg_h = h;
+    return true;
+}
+
+static void kc_osd_box_blur_pass(const uint32_t *src, uint32_t *tmp, uint32_t *dst,
+                                 int w, int h, int rad) {
+    if (rad <= 0 || w <= 0 || h <= 0) {
+        if (dst != src && w > 0 && h > 0) {
+            memcpy(dst, src, (size_t)w * (size_t)h * sizeof(uint32_t));
+        }
+        return;
+    }
+    uint32_t win = (uint32_t)(rad * 2 + 1);
+    uint32_t half = win / 2U;
+
+    /* Horizontal sliding-window pass: src -> tmp */
+    for (int y = 0; y < h; ++y) {
+        const uint32_t *srow = src + (size_t)y * (size_t)w;
+        uint32_t *trow = tmp + (size_t)y * (size_t)w;
+        uint32_t sr = 0U, sg = 0U, sb = 0U;
+        for (int k = -rad; k <= rad; ++k) {
+            int sx = (k < 0) ? 0 : ((k >= w) ? (w - 1) : k);
+            uint32_t p = srow[sx];
+            sr += (p >> 16) & 0xFFU;
+            sg += (p >> 8) & 0xFFU;
+            sb += p & 0xFFU;
+        }
+        for (int x = 0; x < w; ++x) {
+            uint32_t rr = (sr + half) / win;
+            uint32_t gg = (sg + half) / win;
+            uint32_t bb = (sb + half) / win;
+            trow[x] = 0xFF000000U | (rr << 16) | (gg << 8) | bb;
+
+            int in_x = x + rad + 1;
+            if (in_x >= w) in_x = w - 1;
+            int out_x = x - rad;
+            if (out_x < 0) out_x = 0;
+            uint32_t pin = srow[in_x];
+            uint32_t pout = srow[out_x];
+            sr = sr + ((pin >> 16) & 0xFFU) - ((pout >> 16) & 0xFFU);
+            sg = sg + ((pin >> 8) & 0xFFU) - ((pout >> 8) & 0xFFU);
+            sb = sb + (pin & 0xFFU) - (pout & 0xFFU);
+        }
+    }
+
+    /* Vertical sliding-window pass: tmp -> dst */
+    for (int x = 0; x < w; ++x) {
+        uint32_t sr = 0U, sg = 0U, sb = 0U;
+        for (int k = -rad; k <= rad; ++k) {
+            int sy = (k < 0) ? 0 : ((k >= h) ? (h - 1) : k);
+            uint32_t p = tmp[(size_t)sy * (size_t)w + (size_t)x];
+            sr += (p >> 16) & 0xFFU;
+            sg += (p >> 8) & 0xFFU;
+            sb += p & 0xFFU;
+        }
+        for (int y = 0; y < h; ++y) {
+            uint32_t rr = (sr + half) / win;
+            uint32_t gg = (sg + half) / win;
+            uint32_t bb = (sb + half) / win;
+            dst[(size_t)y * (size_t)w + (size_t)x] = 0xFF000000U | (rr << 16) | (gg << 8) | bb;
+
+            int in_y = y + rad + 1;
+            if (in_y >= h) in_y = h - 1;
+            int out_y = y - rad;
+            if (out_y < 0) out_y = 0;
+            uint32_t pin = tmp[(size_t)in_y * (size_t)w + (size_t)x];
+            uint32_t pout = tmp[(size_t)out_y * (size_t)w + (size_t)x];
+            sr = sr + ((pin >> 16) & 0xFFU) - ((pout >> 16) & 0xFFU);
+            sg = sg + ((pin >> 8) & 0xFFU) - ((pout >> 8) & 0xFFU);
+            sb = sb + (pin & 0xFFU) - (pout & 0xFFU);
+        }
+    }
+}
+
+static void kc_osd_blur_backdrop(kc_osd_t *osd) {
+    if (!osd || !osd->bg_px || !osd->bg_blur_px || osd->bg_w <= 0 || osd->bg_h <= 0) {
+        return;
+    }
+    size_t bytes = (size_t)osd->bg_w * (size_t)osd->bg_h * sizeof(uint32_t);
+    uint32_t *tmp = (uint32_t *)malloc(bytes);
+    if (!tmp) {
+        memcpy(osd->bg_blur_px, osd->bg_px, bytes);
+        return;
+    }
+    int r1 = kc_osd_scale(osd, 5);
+    int r2 = kc_osd_scale(osd, 4);
+    if (r1 < 1) r1 = 1;
+    if (r1 > 20) r1 = 20;
+    if (r2 < 1) r2 = 1;
+    if (r2 > 20) r2 = 20;
+    kc_osd_box_blur_pass(osd->bg_px, tmp, osd->bg_blur_px, osd->bg_w, osd->bg_h, r1);
+    kc_osd_box_blur_pass(osd->bg_blur_px, tmp, osd->bg_blur_px, osd->bg_w, osd->bg_h, r2);
+    free(tmp);
+}
+
+static void kc_osd_sample_rgb(const uint32_t *px, int w, int h, float fx, float fy,
+                              float *out_r, float *out_g, float *out_b) {
+    float cx = kc_osd_clampf(fx - 0.5f, 0.0f, (float)(w - 1));
+    float cy = kc_osd_clampf(fy - 0.5f, 0.0f, (float)(h - 1));
+    int x0 = (int)floorf(cx);
+    int y0 = (int)floorf(cy);
+    if (x0 < 0) x0 = 0;
+    if (x0 >= w) x0 = w - 1;
+    if (y0 < 0) y0 = 0;
+    if (y0 >= h) y0 = h - 1;
+    int x1 = (x0 + 1 < w) ? (x0 + 1) : x0;
+    int y1 = (y0 + 1 < h) ? (y0 + 1) : y0;
+    float tx = cx - (float)x0;
+    float ty = cy - (float)y0;
+    float itx = 1.0f - tx;
+    float ity = 1.0f - ty;
+
+    uint32_t p00 = px[(size_t)y0 * (size_t)w + (size_t)x0];
+    uint32_t p10 = px[(size_t)y0 * (size_t)w + (size_t)x1];
+    uint32_t p01 = px[(size_t)y1 * (size_t)w + (size_t)x0];
+    uint32_t p11 = px[(size_t)y1 * (size_t)w + (size_t)x1];
+
+    float w00 = itx * ity;
+    float w10 = tx * ity;
+    float w01 = itx * ty;
+    float w11 = tx * ty;
+
+    *out_r = (float)((p00 >> 16) & 0xFFU) * w00 + (float)((p10 >> 16) & 0xFFU) * w10 +
+             (float)((p01 >> 16) & 0xFFU) * w01 + (float)((p11 >> 16) & 0xFFU) * w11;
+    *out_g = (float)((p00 >> 8) & 0xFFU) * w00 + (float)((p10 >> 8) & 0xFFU) * w10 +
+             (float)((p01 >> 8) & 0xFFU) * w01 + (float)((p11 >> 8) & 0xFFU) * w11;
+    *out_b = (float)(p00 & 0xFFU) * w00 + (float)(p10 & 0xFFU) * w10 +
+             (float)(p01 & 0xFFU) * w01 + (float)(p11 & 0xFFU) * w11;
+}
+
+static void kc_osd_capture_backdrop(kc_osd_t *osd) {
+    if (!osd || osd->width_px <= 0 || osd->height_px <= 0) {
+        return;
+    }
+    int w = osd->width_px;
+    int h = osd->height_px;
+    if (osd->visible) {
+        if (osd->has_bg && osd->bg_w == w && osd->bg_h == h &&
+            osd->bg_x == osd->base_x && osd->bg_y == osd->base_y) {
+            return;
+        }
+        RECT wr;
+        if (!osd->hwnd || !GetWindowRect(osd->hwnd, &wr)) {
+            osd->has_bg = false;
+            return;
+        }
+        bool disjoint = (osd->base_x + w <= wr.left) || (wr.right <= osd->base_x) ||
+                        (osd->base_y + h <= wr.top) || (wr.bottom <= osd->base_y);
+        if (!disjoint) {
+            osd->has_bg = false;
+            return;
+        }
+    }
+    if (!kc_osd_ensure_surface(osd, w, h) || !kc_osd_ensure_backdrop(osd, w, h)) {
+        osd->has_bg = false;
+        return;
+    }
+    HDC screen_dc = GetDC(NULL);
+    if (!screen_dc) {
+        osd->has_bg = false;
+        return;
+    }
+    BOOL ok = BitBlt(osd->surf_dc, 0, 0, w, h, screen_dc, osd->base_x, osd->base_y, SRCCOPY);
+    ReleaseDC(NULL, screen_dc);
+    if (!ok) {
+        osd->has_bg = false;
+        return;
+    }
+    GdiFlush();
+    memcpy(osd->bg_px, osd->surf_px, (size_t)w * (size_t)h * sizeof(uint32_t));
+    osd->bg_x = osd->base_x;
+    osd->bg_y = osd->base_y;
+    kc_osd_blur_backdrop(osd);
+    osd->has_bg = true;
 }
 
 static void kc_osd_draw_text_2x(kc_osd_t *osd,
@@ -526,14 +762,50 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     float pill_cy = (float)py0 + (float)ph * 0.5f;
     float pill_hw = (float)pw * 0.5f;
     float pill_hh = (float)ph * 0.5f;
-    float pill_r = (float)kc_osd_scale(osd, 13);
+    float pill_r = (float)kc_osd_scale(osd, 16);
     if (pill_r > pill_hh) pill_r = pill_hh;
+
+    float bevel_w = (float)kc_osd_scale(osd, 12);
+    if (bevel_w > pill_r * 0.85f) bevel_w = pill_r * 0.85f;
+    if (bevel_w < 2.0f) bevel_w = 2.0f;
+    float refract_px = (float)kc_osd_scale(osd, 8);
 
     float sh_dy = (float)kc_osd_scale(osd, 5);
     float sh_sigma = (float)kc_osd_scale(osd, 6);
     if (sh_sigma < 1.0f) sh_sigma = 1.0f;
     float inv_2s2 = 1.0f / (2.0f * sh_sigma * sh_sigma);
-    float sh_peak = osd->dark_mode ? 0.50f : 0.24f;
+    float sh_peak = osd->dark_mode ? 0.48f : 0.22f;
+
+    bool has_liquid_bg = (osd->has_bg && osd->bg_px && osd->bg_blur_px &&
+                          osd->bg_w == w && osd->bg_h == h);
+    float tint_r = osd->dark_mode ? 14.0f : 246.0f;
+    float tint_g = osd->dark_mode ? 16.0f : 249.0f;
+    float tint_b = osd->dark_mode ? 22.0f : 255.0f;
+    float tint_a = osd->dark_mode ? 0.44f : 0.50f;
+    if (has_liquid_bg) {
+        double luma_sum = 0.0;
+        int luma_cnt = 0;
+        int sy_end = py0 + ph;
+        int sx_end = px0 + pw;
+        if (sy_end > h) sy_end = h;
+        if (sx_end > w) sx_end = w;
+        for (int sy = (py0 > 0) ? py0 : 0; sy < sy_end; sy += 4) {
+            const uint32_t *brow = osd->bg_blur_px + (size_t)sy * (size_t)w;
+            for (int sx = (px0 > 0) ? px0 : 0; sx < sx_end; sx += 4) {
+                uint32_t bp = brow[sx];
+                float br = (float)((bp >> 16) & 0xFFU);
+                float bg_c = (float)((bp >> 8) & 0xFFU);
+                float bb = (float)(bp & 0xFFU);
+                luma_sum += (double)(0.299f * br + 0.587f * bg_c + 0.114f * bb);
+                luma_cnt++;
+            }
+        }
+        float avg_luma = (luma_cnt > 0) ? (float)(luma_sum / ((double)luma_cnt * 255.0)) : 0.5f;
+        avg_luma = kc_osd_clampf(avg_luma, 0.0f, 1.0f);
+        tint_a = osd->dark_mode
+            ? (0.34f + 0.30f * avg_luma)
+            : (0.38f + 0.30f * (1.0f - avg_luma));
+    }
 
     COLORREF bg_c = osd->dark_mode ? RGB(16, 17, 22) : RGB(250, 251, 254);
     uint8_t bg_a = osd->dark_mode ? 186U : 202U;
@@ -604,7 +876,7 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     float bg_b = (float)GetBValue(bg_c);
     float inv_ph = (ph > 0) ? (1.0f / (float)ph) : 0.0f;
 
-    /* Pass 1: Diffused shadow (knocked out under pill) + smoked/frosted glass + ambient LED glow + specular rim */
+    /* Pass 1: Diffused shadow (knocked out under pill) + Liquid Glass optics + ambient LED glow + specular rim */
     for (int y = 0; y < h; ++y) {
         float fy = (float)y + 0.5f;
         float vy = kc_osd_clampf((fy - (float)py0) * inv_ph, 0.0f, 1.0f);
@@ -625,21 +897,91 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
             }
 
             if (d < 1.0f && cov > 0.0f) {
-                float pr = bg_r;
-                float pg = bg_g;
-                float pb = bg_b;
-                float px_a = (float)bg_a;
+                float depth = (d < 0.0f) ? (-d) : 0.0f;
+                float bt = kc_osd_clampf(1.0f - depth / bevel_w, 0.0f, 1.0f);
+                float nx = 0.0f;
+                float ny = 0.0f;
+                if (bt > 0.0f || d >= -5.5f) {
+                    kc_osd_sdf_round_rect_normal(fx, fy, pill_cx, pill_cy, pill_hw, pill_hh, pill_r, &nx, &ny);
+                }
 
-                if (osd->dark_mode) {
-                    float lift = (1.0f - vy) * 11.0f;
-                    pr += lift;
-                    pg += lift;
-                    pb += lift * 1.15f;
+                float pr;
+                float pg;
+                float pb;
+                float px_a;
+                if (has_liquid_bg) {
+                    if (bt > 0.001f) {
+                        float bend = bt * bt;
+                        float shift = bend * refract_px;
+                        if (bt > 0.15f) {
+                            float br, bg_v, bb;
+                            float sr_r, sr_g, sr_b, unused_a, unused_b;
+                            kc_osd_sample_rgb(osd->bg_blur_px, w, h, fx - nx * shift, fy - ny * shift,
+                                              &br, &bg_v, &bb);
+                            kc_osd_sample_rgb(osd->bg_px, w, h, fx - nx * (shift * 0.86f), fy - ny * (shift * 0.86f),
+                                              &sr_r, &unused_a, &unused_b);
+                            kc_osd_sample_rgb(osd->bg_px, w, h, fx - nx * shift, fy - ny * shift,
+                                              &unused_a, &sr_g, &unused_b);
+                            kc_osd_sample_rgb(osd->bg_px, w, h, fx - nx * (shift * 1.14f), fy - ny * (shift * 1.14f),
+                                              &unused_a, &unused_b, &sr_b);
+                            float sharp_w = bend * 0.68f;
+                            pr = br + (sr_r - br) * sharp_w;
+                            pg = bg_v + (sr_g - bg_v) * sharp_w;
+                            pb = bb + (sr_b - bb) * sharp_w;
+                        } else {
+                            kc_osd_sample_rgb(osd->bg_blur_px, w, h, fx - nx * shift, fy - ny * shift,
+                                              &pr, &pg, &pb);
+                        }
+                    } else {
+                        uint32_t bp = osd->bg_blur_px[(size_t)y * (size_t)w + (size_t)x];
+                        pr = (float)((bp >> 16) & 0xFFU);
+                        pg = (float)((bp >> 8) & 0xFFU);
+                        pb = (float)(bp & 0xFFU);
+                    }
+
+                    float luma = 0.299f * pr + 0.587f * pg + 0.114f * pb;
+                    pr = kc_osd_clampf(luma + (pr - luma) * 1.18f, 0.0f, 255.0f);
+                    pg = kc_osd_clampf(luma + (pg - luma) * 1.18f, 0.0f, 255.0f);
+                    pb = kc_osd_clampf(luma + (pb - luma) * 1.18f, 0.0f, 255.0f);
+
+                    float local_tint = tint_a - 0.09f * (bt * bt);
+                    if (local_tint < 0.20f) local_tint = 0.20f;
+                    pr = pr * (1.0f - local_tint) + tint_r * local_tint;
+                    pg = pg * (1.0f - local_tint) + tint_g * local_tint;
+                    pb = pb * (1.0f - local_tint) + tint_b * local_tint;
+                    px_a = 255.0f;
                 } else {
-                    float lift = (1.0f - vy) * 4.0f;
-                    pr += lift;
-                    pg += lift;
-                    pb += lift;
+                    pr = bg_r;
+                    pg = bg_g;
+                    pb = bg_b;
+                    px_a = (float)bg_a;
+                    if (osd->dark_mode) {
+                        float lift = (1.0f - vy) * 11.0f;
+                        pr += lift;
+                        pg += lift;
+                        pb += lift * 1.15f;
+                    } else {
+                        float lift = (1.0f - vy) * 4.0f;
+                        pr += lift;
+                        pg += lift;
+                        pb += lift;
+                    }
+                }
+
+                /* Convex upper dome sheen */
+                {
+                    float hx = (pill_hw > 1.0f) ? ((fx - pill_cx) / pill_hw) : 0.0f;
+                    float dome_y = kc_osd_clampf(1.0f - vy * 2.15f, 0.0f, 1.0f);
+                    float dome = dome_y * dome_y * (1.0f - 0.30f * hx * hx);
+                    if (osd->dark_mode) {
+                        pr += 20.0f * dome;
+                        pg += 21.0f * dome;
+                        pb += 26.0f * dome;
+                    } else {
+                        pr += 16.0f * dome;
+                        pg += 16.0f * dome;
+                        pb += 18.0f * dome;
+                    }
                 }
 
                 if (glow_cnt > 0) {
@@ -662,54 +1004,69 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
                     }
                     if (ga_sum > 0.0f) {
                         float inv_ga = 1.0f / ga_sum;
-                        float k = (ga_sum > 0.35f) ? 0.35f : ga_sum;
+                        float k = (ga_sum > 0.32f) ? 0.32f : ga_sum;
                         pr = pr * (1.0f - k) + (gr_sum * inv_ga) * k;
                         pg = pg * (1.0f - k) + (gg_sum * inv_ga) * k;
                         pb = pb * (1.0f - k) + (gb_sum * inv_ga) * k;
-                        px_a += k * (osd->dark_mode ? 28.0f : 18.0f);
-                    }
-                }
-
-                if (fy < (float)py0 + pill_r * 0.65f && d >= -2.0f && d <= -0.4f) {
-                    float hl = 1.0f - fabsf(d + 1.2f) / 0.8f;
-                    if (hl > 0.0f) {
-                        if (osd->dark_mode) {
-                            pr += 26.0f * hl;
-                            pg += 27.0f * hl;
-                            pb += 32.0f * hl;
-                            px_a += 18.0f * hl;
-                        } else {
-                            pr += 12.0f * hl;
-                            pg += 12.0f * hl;
-                            pb += 12.0f * hl;
-                            px_a += 14.0f * hl;
+                        if (!has_liquid_bg) {
+                            px_a += k * (osd->dark_mode ? 28.0f : 18.0f);
                         }
                     }
                 }
 
-                if (d >= -1.25f && d <= 0.25f) {
-                    float ba = kc_osd_clampf(1.0f - fabsf(d + 0.5f) / 0.75f, 0.0f, 1.0f) * 0.88f;
-                    float rim_r, rim_g, rim_b, rim_a;
-                    if (osd->dark_mode) {
-                        rim_r = 145.0f + (74.0f - 145.0f) * vy;
-                        rim_g = 148.0f + (76.0f - 148.0f) * vy;
-                        rim_b = 165.0f + (90.0f - 165.0f) * vy;
-                        rim_a = 228.0f;
-                    } else {
-                        rim_r = 255.0f + (186.0f - 255.0f) * vy;
-                        rim_g = 255.0f + (190.0f - 255.0f) * vy;
-                        rim_b = 255.0f + (204.0f - 255.0f) * vy;
-                        rim_a = 236.0f;
+                /* Dual directional specular liquid rim caustics */
+                if (d >= -5.2f) {
+                    float key_dot = kc_osd_clampf(nx * (-0.42f) + ny * (-0.907f), 0.0f, 1.0f);
+                    float key_spec = key_dot * key_dot;
+                    float bounce_dot = kc_osd_clampf(nx * 0.38f + ny * 0.925f, 0.0f, 1.0f);
+                    float bounce_spec = bounce_dot * bounce_dot;
+
+                    if (d >= -4.8f && d <= -0.8f) {
+                        float inner_w = kc_osd_clampf(1.0f - fabsf(d + 2.3f) / 2.2f, 0.0f, 1.0f);
+                        float inner_k = inner_w * (key_spec * (osd->dark_mode ? 0.16f : 0.20f) +
+                                                   bounce_spec * (osd->dark_mode ? 0.09f : 0.12f));
+                        float ir_t = osd->dark_mode ? 242.0f : 255.0f;
+                        float ig_t = osd->dark_mode ? 246.0f : 255.0f;
+                        float ib_t = 255.0f;
+                        pr = pr * (1.0f - inner_k) + ir_t * inner_k;
+                        pg = pg * (1.0f - inner_k) + ig_t * inner_k;
+                        pb = pb * (1.0f - inner_k) + ib_t * inner_k;
                     }
-                    pr = pr * (1.0f - ba) + rim_r * ba;
-                    pg = pg * (1.0f - ba) + rim_g * ba;
-                    pb = pb * (1.0f - ba) + rim_b * ba;
-                    px_a = px_a * (1.0f - ba) + rim_a * ba;
+
+                    if (d >= -1.55f && d <= 0.35f) {
+                        float edge_w = kc_osd_clampf(1.0f - fabsf(d + 0.55f) / 0.95f, 0.0f, 1.0f);
+                        if (osd->dark_mode) {
+                            float rim_k = edge_w * (0.14f + 0.62f * key_spec + 0.28f * bounce_spec);
+                            if (rim_k > 0.88f) rim_k = 0.88f;
+                            pr = pr * (1.0f - rim_k) + 244.0f * rim_k;
+                            pg = pg * (1.0f - rim_k) + 248.0f * rim_k;
+                            pb = pb * (1.0f - rim_k) + 255.0f * rim_k;
+                            if (!has_liquid_bg) {
+                                px_a = px_a * (1.0f - rim_k) + 238.0f * rim_k;
+                            }
+                        } else {
+                            float rim_k = edge_w * (0.24f + 0.68f * key_spec + 0.32f * bounce_spec);
+                            if (rim_k > 0.92f) rim_k = 0.92f;
+                            pr = pr * (1.0f - rim_k) + 255.0f * rim_k;
+                            pg = pg * (1.0f - rim_k) + 255.0f * rim_k;
+                            pb = pb * (1.0f - rim_k) + 255.0f * rim_k;
+                            if (!has_liquid_bg) {
+                                px_a = px_a * (1.0f - rim_k) + 242.0f * rim_k;
+                            }
+                        }
+                    }
+
+                    if (!osd->dark_mode && d >= -0.25f && d <= 0.45f) {
+                        float hair = kc_osd_clampf(1.0f - fabsf(d - 0.10f) / 0.35f, 0.0f, 1.0f) * 0.20f;
+                        pr = pr * (1.0f - hair) + 148.0f * hair;
+                        pg = pg * (1.0f - hair) + 156.0f * hair;
+                        pb = pb * (1.0f - hair) + 174.0f * hair;
+                    }
                 }
 
-                int ir = (int)(pr + 0.5f); if (ir > 255) ir = 255;
-                int ig = (int)(pg + 0.5f); if (ig > 255) ig = 255;
-                int ib = (int)(pb + 0.5f); if (ib > 255) ib = 255;
+                int ir = (int)(pr + 0.5f); if (ir < 0) ir = 0; if (ir > 255) ir = 255;
+                int ig = (int)(pg + 0.5f); if (ig < 0) ig = 0; if (ig > 255) ig = 255;
+                int ib = (int)(pb + 0.5f); if (ib < 0) ib = 0; if (ib > 255) ib = 255;
                 if (px_a < 0.0f) px_a = 0.0f;
                 if (px_a > 255.0f) px_a = 255.0f;
                 uint8_t sa = (uint8_t)(px_a * cov + 0.5f);
@@ -903,9 +1260,9 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     }
 
     /* Pass 4: 2x supersampled grayscale anti-aliased text (zero ClearType fringes) */
-    COLORREF fg_title = osd->dark_mode ? RGB(250, 250, 254) : RGB(18, 18, 24);
-    COLORREF fg_unit = osd->dark_mode ? RGB(172, 174, 188) : RGB(96, 98, 114);
-    COLORREF fg_sub = osd->dark_mode ? RGB(192, 195, 208) : RGB(82, 84, 98);
+    COLORREF fg_title = osd->dark_mode ? RGB(255, 255, 255) : RGB(14, 16, 22);
+    COLORREF fg_unit = osd->dark_mode ? RGB(194, 198, 212) : RGB(84, 88, 104);
+    COLORREF fg_sub = osd->dark_mode ? RGB(214, 218, 230) : RGB(70, 74, 90);
 
     size_t num_len = 0U;
     const wchar_t *unit_str = NULL;
@@ -1136,6 +1493,7 @@ void kc_osd_destroy(kc_osd_t *osd) {
         return;
     }
     kc_osd_hide(osd);
+    kc_osd_free_backdrop(osd);
     kc_osd_free_surface(osd);
     if (osd->hwnd) {
         DestroyWindow(osd->hwnd);
@@ -1156,6 +1514,7 @@ void kc_osd_set_position(kc_osd_t *osd, kc_osd_pos_t pos) {
 static void kc_osd_commit_show(kc_osd_t *osd, bool keep_solid) {
     osd->dark_mode = kc_osd_is_dark_theme();
     kc_osd_measure_and_place(osd);
+    kc_osd_capture_backdrop(osd);
     kc_osd_render_surface(osd);
 
     if (keep_solid) {
@@ -1295,4 +1654,29 @@ void kc_osd_hide(kc_osd_t *osd) {
     osd->visible = false;
     osd->animating_in = false;
     osd->alpha = 0U;
+    kc_osd_free_backdrop(osd);
+}
+
+bool kc_osd_apply_backdrop(kc_osd_t *osd, const uint32_t *bg_rgbx, int bg_w, int bg_h) {
+    if (!osd || osd->width_px <= 0 || osd->height_px <= 0) {
+        return false;
+    }
+    if (!bg_rgbx) {
+        kc_osd_free_backdrop(osd);
+        kc_osd_render_surface(osd);
+        return true;
+    }
+    if (bg_w != osd->width_px || bg_h != osd->height_px) {
+        return false;
+    }
+    if (!kc_osd_ensure_backdrop(osd, bg_w, bg_h)) {
+        return false;
+    }
+    memcpy(osd->bg_px, bg_rgbx, (size_t)bg_w * (size_t)bg_h * sizeof(uint32_t));
+    osd->bg_x = osd->base_x;
+    osd->bg_y = osd->base_y;
+    kc_osd_blur_backdrop(osd);
+    osd->has_bg = true;
+    kc_osd_render_surface(osd);
+    return true;
 }

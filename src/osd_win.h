@@ -59,6 +59,13 @@ typedef struct kc_osd {
     uint32_t *surf_px;
     int surf_w;
     int surf_h;
+    uint32_t *bg_px;
+    uint32_t *bg_blur_px;
+    int bg_w;
+    int bg_h;
+    int bg_x;
+    int bg_y;
+    bool has_bg;
 } kc_osd_t;
 
 bool kc_osd_create(kc_osd_t *osd, HINSTANCE inst);
@@ -87,5 +94,6 @@ void kc_osd_show_leds(kc_osd_t *osd,
                       uint8_t led_count);
 void kc_osd_show(kc_osd_t *osd, const wchar_t *title, const wchar_t *subtitle, COLORREF accent);
 void kc_osd_hide(kc_osd_t *osd);
+bool kc_osd_apply_backdrop(kc_osd_t *osd, const uint32_t *bg_rgbx, int bg_w, int bg_h);
 
 #endif /* KEYCHRON_OSD_WIN_H */
