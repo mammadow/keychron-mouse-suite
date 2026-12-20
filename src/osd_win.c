@@ -7,10 +7,15 @@
 #define KC_OSD_CLASS_NAME     L"KeychronMouseSuiteOsdClass"
 #define KC_OSD_TIMER_ID       1U
 #define KC_OSD_TICK_MS        16U
+#define KC_OSD_HOLD_TICK_MS   33U
 #define KC_OSD_FADE_IN_MS     160ULL
 #define KC_OSD_HOLD_MS        1500ULL
 #define KC_OSD_FADE_OUT_MS    240ULL
 #define KC_OSD_TARGET_ALPHA   255U
+
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011U
+#endif
 
 static int kc_osd_scale(const kc_osd_t *osd, int px) {
     UINT dpi = (osd && osd->dpi >= 96U) ? osd->dpi : 96U;
@@ -34,30 +39,53 @@ static float kc_osd_sdf_round_rect(float px, float py, float cx, float cy, float
     return outside + inside - r;
 }
 
-static void kc_osd_sdf_round_rect_normal(float px, float py, float cx, float cy,
-                                         float hw, float hh, float r,
-                                         float *out_nx, float *out_ny) {
+static float kc_osd_sdf_squircle(float px, float py, float cx, float cy,
+                                 float hw, float hh, float r,
+                                 float *out_nx, float *out_ny) {
     float rx = px - cx;
     float ry = py - cy;
     float sx = (rx >= 0.0f) ? 1.0f : -1.0f;
     float sy = (ry >= 0.0f) ? 1.0f : -1.0f;
     float dx = fabsf(rx) - (hw - r);
     float dy = fabsf(ry) - (hh - r);
-    if (dx > 0.0f && dy > 0.0f) {
-        float len = sqrtf(dx * dx + dy * dy);
-        if (len > 1e-5f) {
-            *out_nx = sx * (dx / len);
-            *out_ny = sy * (dy / len);
-            return;
-        }
+    if (dx > 1e-5f && dy > 1e-5f) {
+        /* Exact n=4 quartic continuous-curvature Apple squircle (G^3 smooth, scale-normalized) */
+        float sc = (dx > dy) ? dx : dy;
+        float ax = dx / sc;
+        float ay = dy / sc;
+        float ax2 = ax * ax;
+        float ay2 = ay * ay;
+        float lp = sc * sqrtf(sqrtf(ax2 * ax2 + ay2 * ay2));
+        float inv_lp = (lp > 1e-5f) ? (1.0f / lp) : 0.0f;
+        float ux = dx * inv_lp;
+        float uy = dy * inv_lp;
+        float gx = ux * ux * ux;
+        float gy = uy * uy * uy;
+        float glen = sqrtf(gx * gx + gy * gy);
+        if (glen < 1e-5f) glen = 1.0f;
+        if (out_nx) *out_nx = sx * (gx / glen);
+        if (out_ny) *out_ny = sy * (gy / glen);
+        return (lp - r) / glen;
     }
     if (dx > dy) {
-        *out_nx = sx;
-        *out_ny = 0.0f;
-    } else {
-        *out_nx = 0.0f;
-        *out_ny = sy;
+        if (out_nx) *out_nx = sx;
+        if (out_ny) *out_ny = 0.0f;
+        return dx - r;
     }
+    if (out_nx) *out_nx = 0.0f;
+    if (out_ny) *out_ny = sy;
+    return dy - r;
+}
+
+static float kc_osd_snell_shift(float s, float c, float eta, float glass_h) {
+    float s2 = s * s;
+    float k = 1.0f - eta * eta * s2;
+    float c2 = (k > 0.0f) ? sqrtf(k) : 0.0f;
+    float denom = eta * s2 + c * c2;
+    if (denom < 1e-4f) denom = 1e-4f;
+    float num = (c2 - eta * c) * s;
+    if (num < 0.0f) num = 0.0f;
+    return glass_h * (num / denom);
 }
 
 static void kc_osd_blend_over(uint32_t *dst, uint8_t sr, uint8_t sg, uint8_t sb, uint8_t sa) {
@@ -190,7 +218,7 @@ static bool kc_osd_is_dark_theme(void) {
 
 static void kc_osd_free_fonts(kc_osd_t *osd) {
     HFONT *fonts[] = {
-        &osd->font_num_1x, &osd->font_unit_1x, &osd->font_title_1x, &osd->font_sub_1x,
+        &osd->font_num_1x, &osd->font_unit_1x,
         &osd->font_num_2x, &osd->font_unit_2x, &osd->font_title_2x, &osd->font_sub_2x
     };
     for (size_t i = 0U; i < sizeof(fonts) / sizeof(fonts[0]); ++i) {
@@ -218,12 +246,6 @@ static void kc_osd_rebuild_fonts(kc_osd_t *osd) {
     osd->font_unit_1x = CreateFontW(-h_unit, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                     ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
-    osd->font_title_1x = CreateFontW(-h_title, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                     ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
-    osd->font_sub_1x = CreateFontW(-h_sub, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                   ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
 
     osd->font_num_2x = CreateFontW(-h_num * 2, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -299,10 +321,72 @@ static bool kc_osd_ensure_surface(kc_osd_t *osd, int w, int h) {
     return true;
 }
 
+static void kc_osd_free_capture(kc_osd_t *osd) {
+    if (!osd) {
+        return;
+    }
+    if (osd->cap_dc) {
+        if (osd->cap_old_bmp) {
+            SelectObject(osd->cap_dc, osd->cap_old_bmp);
+            osd->cap_old_bmp = NULL;
+        }
+        DeleteDC(osd->cap_dc);
+        osd->cap_dc = NULL;
+    }
+    if (osd->cap_bmp) {
+        DeleteObject(osd->cap_bmp);
+        osd->cap_bmp = NULL;
+    }
+    osd->cap_px = NULL;
+    osd->cap_w = 0;
+    osd->cap_h = 0;
+}
+
+static bool kc_osd_ensure_capture(kc_osd_t *osd, int w, int h) {
+    if (!osd || w <= 0 || h <= 0 || w > 4096 || h > 4096) {
+        return false;
+    }
+    if (osd->cap_bmp && osd->cap_dc && osd->cap_px && osd->cap_w == w && osd->cap_h == h) {
+        return true;
+    }
+    kc_osd_free_capture(osd);
+
+    HDC ref = GetDC(NULL);
+    if (!ref) {
+        return false;
+    }
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void *bits = NULL;
+    HBITMAP bmp = CreateDIBSection(ref, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    HDC dc = bmp ? CreateCompatibleDC(ref) : NULL;
+    ReleaseDC(NULL, ref);
+    if (!bmp || !dc || !bits) {
+        if (dc) DeleteDC(dc);
+        if (bmp) DeleteObject(bmp);
+        return false;
+    }
+    osd->cap_bmp = bmp;
+    osd->cap_dc = dc;
+    osd->cap_old_bmp = SelectObject(dc, bmp);
+    osd->cap_px = (uint32_t *)bits;
+    osd->cap_w = w;
+    osd->cap_h = h;
+    return true;
+}
+
 static void kc_osd_free_backdrop(kc_osd_t *osd) {
     if (!osd) {
         return;
     }
+    kc_osd_free_capture(osd);
     free(osd->bg_px);
     free(osd->bg_blur_px);
     osd->bg_px = NULL;
@@ -417,12 +501,42 @@ static void kc_osd_blur_backdrop(kc_osd_t *osd) {
         memcpy(osd->bg_blur_px, osd->bg_px, bytes);
         return;
     }
-    int r1 = kc_osd_scale(osd, 5);
-    int r2 = kc_osd_scale(osd, 4);
+    /* Content-aware variance-adaptive diffusion (iOS 27): clear on smooth walls, softer on busy code/grids */
+    int sx0 = (osd->pill_w > 0 && osd->pad_x >= 0) ? osd->pad_x : 0;
+    int sy0 = (osd->pill_h > 0 && osd->pad_top >= 0) ? osd->pad_top : 0;
+    int sx1 = (osd->pill_w > 0) ? (sx0 + osd->pill_w) : osd->bg_w;
+    int sy1 = (osd->pill_h > 0) ? (sy0 + osd->pill_h) : osd->bg_h;
+    if (sx1 > osd->bg_w) sx1 = osd->bg_w;
+    if (sy1 > osd->bg_h) sy1 = osd->bg_h;
+    double lsum = 0.0, lsum2 = 0.0;
+    int lcnt = 0;
+    for (int sy = sy0; sy < sy1; sy += 4) {
+        const uint32_t *srow = osd->bg_px + (size_t)sy * (size_t)osd->bg_w;
+        for (int sx = sx0; sx < sx1; sx += 4) {
+            uint32_t p = srow[sx];
+            double l = (0.299 * (double)((p >> 16) & 0xFFU) +
+                        0.587 * (double)((p >> 8) & 0xFFU) +
+                        0.114 * (double)(p & 0xFFU)) / 255.0;
+            lsum += l;
+            lsum2 += l * l;
+            lcnt++;
+        }
+    }
+    float busy = 0.0f;
+    if (lcnt > 1) {
+        double mean = lsum / (double)lcnt;
+        double var = (lsum2 / (double)lcnt) - (mean * mean);
+        double std_l = (var > 0.0) ? sqrt(var) : 0.0;
+        busy = kc_osd_clampf(((float)std_l - 0.07f) / 0.20f, 0.0f, 1.0f);
+    }
+    int base_r1 = 2 + (int)(busy * 2.4f + 0.5f);
+    int base_r2 = 1 + (int)(busy * 2.0f + 0.5f);
+    int r1 = kc_osd_scale(osd, base_r1);
+    int r2 = kc_osd_scale(osd, base_r2);
     if (r1 < 1) r1 = 1;
-    if (r1 > 20) r1 = 20;
+    if (r1 > 16) r1 = 16;
     if (r2 < 1) r2 = 1;
-    if (r2 > 20) r2 = 20;
+    if (r2 > 16) r2 = 16;
     kc_osd_box_blur_pass(osd->bg_px, tmp, osd->bg_blur_px, osd->bg_w, osd->bg_h, r1);
     kc_osd_box_blur_pass(osd->bg_blur_px, tmp, osd->bg_blur_px, osd->bg_w, osd->bg_h, r2);
     free(tmp);
@@ -463,50 +577,70 @@ static void kc_osd_sample_rgb(const uint32_t *px, int w, int h, float fx, float 
              (float)(p01 & 0xFFU) * w01 + (float)(p11 & 0xFFU) * w11;
 }
 
-static void kc_osd_capture_backdrop(kc_osd_t *osd) {
+static bool kc_osd_capture_backdrop(kc_osd_t *osd, int dy, bool force) {
     if (!osd || osd->width_px <= 0 || osd->height_px <= 0) {
-        return;
+        return false;
     }
     int w = osd->width_px;
     int h = osd->height_px;
-    if (osd->visible) {
-        if (osd->has_bg && osd->bg_w == w && osd->bg_h == h &&
-            osd->bg_x == osd->base_x && osd->bg_y == osd->base_y) {
-            return;
-        }
+    int cap_x = osd->base_x;
+    int cap_y = osd->base_y + dy;
+    if (osd->visible && !osd->capture_excluded) {
+        bool had_bg = osd->has_bg;
         RECT wr;
         if (!osd->hwnd || !GetWindowRect(osd->hwnd, &wr)) {
-            osd->has_bg = false;
-            return;
+            kc_osd_free_backdrop(osd);
+            return had_bg;
         }
-        bool disjoint = (osd->base_x + w <= wr.left) || (wr.right <= osd->base_x) ||
-                        (osd->base_y + h <= wr.top) || (wr.bottom <= osd->base_y);
+        bool disjoint = (cap_x + w <= wr.left) || (wr.right <= cap_x) ||
+                        (cap_y + h <= wr.top) || (wr.bottom <= cap_y);
         if (!disjoint) {
-            osd->has_bg = false;
-            return;
+            kc_osd_free_backdrop(osd);
+            return had_bg;
         }
     }
-    if (!kc_osd_ensure_surface(osd, w, h) || !kc_osd_ensure_backdrop(osd, w, h)) {
+    if (!kc_osd_ensure_capture(osd, w, h) || !kc_osd_ensure_backdrop(osd, w, h)) {
         osd->has_bg = false;
-        return;
+        return false;
     }
     HDC screen_dc = GetDC(NULL);
     if (!screen_dc) {
         osd->has_bg = false;
-        return;
+        return false;
     }
-    BOOL ok = BitBlt(osd->surf_dc, 0, 0, w, h, screen_dc, osd->base_x, osd->base_y, SRCCOPY);
+    BOOL ok = BitBlt(osd->cap_dc, 0, 0, w, h, screen_dc, cap_x, cap_y, SRCCOPY);
     ReleaseDC(NULL, screen_dc);
     if (!ok) {
         osd->has_bg = false;
-        return;
+        return false;
     }
     GdiFlush();
-    memcpy(osd->bg_px, osd->surf_px, (size_t)w * (size_t)h * sizeof(uint32_t));
-    osd->bg_x = osd->base_x;
-    osd->bg_y = osd->base_y;
+    size_t bytes = (size_t)w * (size_t)h * sizeof(uint32_t);
+    if (!force && osd->has_bg && osd->bg_w == w && osd->bg_h == h &&
+        memcmp(osd->cap_px, osd->bg_px, bytes) == 0) {
+        osd->bg_x = cap_x;
+        osd->bg_y = cap_y;
+        return false;
+    }
+    memcpy(osd->bg_px, osd->cap_px, bytes);
+    osd->bg_x = cap_x;
+    osd->bg_y = cap_y;
     kc_osd_blur_backdrop(osd);
     osd->has_bg = true;
+    return true;
+}
+
+static uint32_t kc_osd_text_cov_2x(const uint32_t *src, int sw, int box_w, int box_h, int x, int y) {
+    if (x < 0 || y < 0 || x >= box_w || y >= box_h) {
+        return 0U;
+    }
+    const uint32_t *r0 = src + (size_t)(y * 2) * (size_t)sw;
+    const uint32_t *r1 = r0 + sw;
+    uint32_t g00 = (r0[x * 2] >> 8) & 0xFFU;
+    uint32_t g01 = (r0[x * 2 + 1] >> 8) & 0xFFU;
+    uint32_t g10 = (r1[x * 2] >> 8) & 0xFFU;
+    uint32_t g11 = (r1[x * 2 + 1] >> 8) & 0xFFU;
+    return (g00 + g01 + g10 + g11 + 2U) >> 2;
 }
 
 static void kc_osd_draw_text_2x(kc_osd_t *osd,
@@ -566,6 +700,39 @@ static void kc_osd_draw_text_2x(kc_osd_t *osd,
     uint8_t sg = GetGValue(col);
     uint8_t sb = GetBValue(col);
     const uint32_t *src = (const uint32_t *)bits;
+    /* Pre-pass: silky 5-tap Gaussian optical text halo reusing the existing 2x DIB */
+    {
+        uint8_t sh_r = osd->dark_mode ? 4U : 255U;
+        uint8_t sh_g = osd->dark_mode ? 6U : 255U;
+        uint8_t sh_b = osd->dark_mode ? 10U : 255U;
+        uint32_t sh_mul = osd->dark_mode ? 108U : 84U;
+        for (int y = 0; y < box_h; ++y) {
+            int dy = dst_y + y;
+            if (dy < 0 || dy >= osd->surf_h) continue;
+            uint32_t *drow = osd->surf_px + (size_t)dy * (size_t)osd->surf_w;
+            uint32_t *drow_next = (osd->dark_mode && dy + 1 < osd->surf_h)
+                ? (osd->surf_px + (size_t)(dy + 1) * (size_t)osd->surf_w)
+                : NULL;
+            for (int x = 0; x < box_w; ++x) {
+                int dx = dst_x + x;
+                if (dx < 0 || dx >= osd->surf_w) continue;
+                uint32_t c0 = kc_osd_text_cov_2x(src, sw, box_w, box_h, x, y);
+                uint32_t cl = kc_osd_text_cov_2x(src, sw, box_w, box_h, x - 1, y);
+                uint32_t cr = kc_osd_text_cov_2x(src, sw, box_w, box_h, x + 1, y);
+                uint32_t cu = kc_osd_text_cov_2x(src, sw, box_w, box_h, x, y - 1);
+                uint32_t cd = kc_osd_text_cov_2x(src, sw, box_w, box_h, x, y + 1);
+                uint32_t halo = (c0 * 4U + (cl + cr + cu + cd) * 2U + 6U) / 12U;
+                if (halo > 0U) {
+                    uint8_t sa = (uint8_t)((halo * sh_mul + 127U) / 255U);
+                    kc_osd_blend_over(&drow[dx], sh_r, sh_g, sh_b, sa);
+                    if (drow_next) {
+                        uint8_t sa2 = (uint8_t)((halo * 32U + 127U) / 255U);
+                        kc_osd_blend_over(&drow_next[dx], sh_r, sh_g, sh_b, sa2);
+                    }
+                }
+            }
+        }
+    }
     for (int y = 0; y < box_h; ++y) {
         int dy = dst_y + y;
         if (dy < 0 || dy >= osd->surf_h) continue;
@@ -678,8 +845,8 @@ static void kc_osd_measure_and_place(kc_osd_t *osd) {
     if (has_strip) {
         int content_w = (line1_w > strip_w) ? line1_w : strip_w;
         if (sub_w > content_w) content_w = sub_w;
-        int pad_h = kc_osd_scale(osd, 14);
-        int min_w = kc_osd_scale(osd, 104);
+        int pad_h = kc_osd_scale(osd, 15);
+        int min_w = kc_osd_scale(osd, 108);
         pill_w = content_w + pad_h * 2 + kc_osd_scale(osd, 2);
         if (pill_w < min_w) pill_w = min_w;
         if (pill_w > max_w) pill_w = max_w;
@@ -762,49 +929,58 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     float pill_cy = (float)py0 + (float)ph * 0.5f;
     float pill_hw = (float)pw * 0.5f;
     float pill_hh = (float)ph * 0.5f;
-    float pill_r = (float)kc_osd_scale(osd, 16);
+    float pill_r = (float)kc_osd_scale(osd, 32);
     if (pill_r > pill_hh) pill_r = pill_hh;
 
-    float bevel_w = (float)kc_osd_scale(osd, 12);
-    if (bevel_w > pill_r * 0.85f) bevel_w = pill_r * 0.85f;
+    float bevel_w = (float)kc_osd_scale(osd, 16);
+    if (bevel_w > pill_r * 0.90f) bevel_w = pill_r * 0.90f;
     if (bevel_w < 2.0f) bevel_w = 2.0f;
-    float refract_px = (float)kc_osd_scale(osd, 8);
+    float glass_h = (float)kc_osd_scale(osd, 26);
 
-    float sh_dy = (float)kc_osd_scale(osd, 5);
-    float sh_sigma = (float)kc_osd_scale(osd, 6);
-    if (sh_sigma < 1.0f) sh_sigma = 1.0f;
-    float inv_2s2 = 1.0f / (2.0f * sh_sigma * sh_sigma);
-    float sh_peak = osd->dark_mode ? 0.48f : 0.22f;
+    float sh_inset = (float)kc_osd_scale(osd, 2);
+    float sh_hw = (pill_hw > sh_inset + 1.0f) ? (pill_hw - sh_inset) : 1.0f;
+    float sh_hh = (pill_hh > sh_inset + 1.0f) ? (pill_hh - sh_inset) : 1.0f;
+    float sh_rad = (pill_r < sh_hh) ? pill_r : sh_hh;
+    float sh_dy = (float)kc_osd_scale(osd, 4);
+    float sh_sig = (float)kc_osd_scale(osd, 6);
+    if (sh_sig < 1.0f) sh_sig = 1.0f;
+    float inv_2s = 1.0f / (2.0f * sh_sig * sh_sig);
+    float sh_peak = osd->dark_mode ? 0.16f : 0.10f;
 
     bool has_liquid_bg = (osd->has_bg && osd->bg_px && osd->bg_blur_px &&
                           osd->bg_w == w && osd->bg_h == h);
-    float tint_r = osd->dark_mode ? 14.0f : 246.0f;
-    float tint_g = osd->dark_mode ? 16.0f : 249.0f;
-    float tint_b = osd->dark_mode ? 22.0f : 255.0f;
-    float tint_a = osd->dark_mode ? 0.44f : 0.50f;
+    float absorb = 0.28f;
+    float glaze = 0.24f;
     if (has_liquid_bg) {
         double luma_sum = 0.0;
+        double luma_sum2 = 0.0;
         int luma_cnt = 0;
         int sy_end = py0 + ph;
         int sx_end = px0 + pw;
         if (sy_end > h) sy_end = h;
         if (sx_end > w) sx_end = w;
         for (int sy = (py0 > 0) ? py0 : 0; sy < sy_end; sy += 4) {
-            const uint32_t *brow = osd->bg_blur_px + (size_t)sy * (size_t)w;
+            const uint32_t *rrow = osd->bg_px + (size_t)sy * (size_t)w;
             for (int sx = (px0 > 0) ? px0 : 0; sx < sx_end; sx += 4) {
-                uint32_t bp = brow[sx];
-                float br = (float)((bp >> 16) & 0xFFU);
-                float bg_c = (float)((bp >> 8) & 0xFFU);
-                float bb = (float)(bp & 0xFFU);
-                luma_sum += (double)(0.299f * br + 0.587f * bg_c + 0.114f * bb);
+                uint32_t rp = rrow[sx];
+                double l = (0.299 * (double)((rp >> 16) & 0xFFU) +
+                            0.587 * (double)((rp >> 8) & 0xFFU) +
+                            0.114 * (double)(rp & 0xFFU)) / 255.0;
+                luma_sum += l;
+                luma_sum2 += l * l;
                 luma_cnt++;
             }
         }
-        float avg_luma = (luma_cnt > 0) ? (float)(luma_sum / ((double)luma_cnt * 255.0)) : 0.5f;
+        float avg_luma = (luma_cnt > 0) ? (float)(luma_sum / (double)luma_cnt) : 0.5f;
         avg_luma = kc_osd_clampf(avg_luma, 0.0f, 1.0f);
-        tint_a = osd->dark_mode
-            ? (0.34f + 0.30f * avg_luma)
-            : (0.38f + 0.30f * (1.0f - avg_luma));
+        float busy = 0.0f;
+        if (luma_cnt > 1) {
+            double var = (luma_sum2 / (double)luma_cnt) - ((double)avg_luma * (double)avg_luma);
+            double std_l = (var > 0.0) ? sqrt(var) : 0.0;
+            busy = kc_osd_clampf(((float)std_l - 0.07f) / 0.20f, 0.0f, 1.0f);
+        }
+        absorb = kc_osd_clampf(0.18f + 0.44f * avg_luma + 0.08f * busy, 0.18f, 0.70f);
+        glaze = kc_osd_clampf(0.14f + 0.36f * (1.0f - avg_luma) + 0.08f * busy, 0.14f, 0.62f);
     }
 
     COLORREF bg_c = osd->dark_mode ? RGB(16, 17, 22) : RGB(250, 251, 254);
@@ -858,7 +1034,7 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
             dx_cur += sw_slot + slot_gap;
         }
         glow_r = (float)kc_osd_scale(osd, 30);
-        glow_peak = (osd->dark_mode ? 0.24f : 0.12f) / (float)(glow_cnt > 0 ? glow_cnt : 1);
+        glow_peak = (osd->dark_mode ? 0.22f : 0.11f) / (float)(glow_cnt > 0 ? glow_cnt : 1);
     } else {
         glow_x[0] = bar_cx;
         glow_y[0] = pill_cy;
@@ -876,19 +1052,21 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     float bg_b = (float)GetBValue(bg_c);
     float inv_ph = (ph > 0) ? (1.0f / (float)ph) : 0.0f;
 
-    /* Pass 1: Diffused shadow (knocked out under pill) + Liquid Glass optics + ambient LED glow + specular rim */
+    /* Pass 1: Feather-light inset squircle shadow + iOS 27 Liquid Glass meniscus + dual-lobe GGX specular */
     for (int y = 0; y < h; ++y) {
         float fy = (float)y + 0.5f;
         float vy = kc_osd_clampf((fy - (float)py0) * inv_ph, 0.0f, 1.0f);
         uint32_t *row = osd->surf_px + (size_t)y * (size_t)w;
         for (int x = 0; x < w; ++x) {
             float fx = (float)x + 0.5f;
-            float d = kc_osd_sdf_round_rect(fx, fy, pill_cx, pill_cy, pill_hw, pill_hh, pill_r);
+            float nx = 0.0f;
+            float ny = 0.0f;
+            float d = kc_osd_sdf_squircle(fx, fy, pill_cx, pill_cy, pill_hw, pill_hh, pill_r, &nx, &ny);
             float cov = kc_osd_clampf(0.5f - d, 0.0f, 1.0f);
 
             if (cov < 1.0f) {
-                float ds = kc_osd_sdf_round_rect(fx, fy, pill_cx, pill_cy + sh_dy, pill_hw, pill_hh, pill_r);
-                float s = (ds >= 0.0f) ? expf(-(ds * ds) * inv_2s2) : 1.0f;
+                float ds = kc_osd_sdf_squircle(fx, fy, pill_cx, pill_cy + sh_dy, sh_hw, sh_hh, sh_rad, NULL, NULL);
+                float s = (ds >= 0.0f) ? expf(-(ds * ds) * inv_2s) : 1.0f;
                 int sh_a = (int)(s * sh_peak * (1.0f - cov) * 255.0f + 0.5f);
                 if (sh_a > 0) {
                     if (sh_a > 255) sh_a = 255;
@@ -898,57 +1076,77 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
 
             if (d < 1.0f && cov > 0.0f) {
                 float depth = (d < 0.0f) ? (-d) : 0.0f;
-                float bt = kc_osd_clampf(1.0f - depth / bevel_w, 0.0f, 1.0f);
-                float nx = 0.0f;
-                float ny = 0.0f;
-                if (bt > 0.0f || d >= -5.5f) {
-                    kc_osd_sdf_round_rect_normal(fx, fy, pill_cx, pill_cy, pill_hw, pill_hh, pill_r, &nx, &ny);
+                float u = kc_osd_clampf(depth / bevel_w, 0.0f, 1.0f);
+                float s = 0.0f;
+                float c = 1.0f;
+                if (u < 0.999f) {
+                    /* Exact Apple convex squircle meniscus slope (1 - (1 - u)^4)^(1/4) */
+                    float u_eff = (u < 0.015f) ? 0.015f : u;
+                    float w1 = 1.0f - u_eff;
+                    float w1_2 = w1 * w1;
+                    float w1_3 = w1_2 * w1;
+                    float w1_4 = w1_2 * w1_2;
+                    float base = 1.0f - w1_4;
+                    if (base < 1e-4f) base = 1e-4f;
+                    float m = w1_3 / powf(base, 0.75f);
+                    float inv_n = 1.0f / sqrtf(1.0f + m * m);
+                    s = m * inv_n;
+                    c = inv_n;
                 }
+                float rim_t = (1.0f - u) * (1.0f - u);
 
                 float pr;
                 float pg;
                 float pb;
                 float px_a;
                 if (has_liquid_bg) {
-                    if (bt > 0.001f) {
-                        float bend = bt * bt;
-                        float shift = bend * refract_px;
-                        if (bt > 0.15f) {
-                            float br, bg_v, bb;
-                            float sr_r, sr_g, sr_b, unused_a, unused_b;
-                            kc_osd_sample_rgb(osd->bg_blur_px, w, h, fx - nx * shift, fy - ny * shift,
-                                              &br, &bg_v, &bb);
-                            kc_osd_sample_rgb(osd->bg_px, w, h, fx - nx * (shift * 0.86f), fy - ny * (shift * 0.86f),
-                                              &sr_r, &unused_a, &unused_b);
-                            kc_osd_sample_rgb(osd->bg_px, w, h, fx - nx * shift, fy - ny * shift,
-                                              &unused_a, &sr_g, &unused_b);
-                            kc_osd_sample_rgb(osd->bg_px, w, h, fx - nx * (shift * 1.14f), fy - ny * (shift * 1.14f),
-                                              &unused_a, &unused_b, &sr_b);
-                            float sharp_w = bend * 0.68f;
-                            pr = br + (sr_r - br) * sharp_w;
-                            pg = bg_v + (sr_g - bg_v) * sharp_w;
-                            pb = bb + (sr_b - bb) * sharp_w;
-                        } else {
-                            kc_osd_sample_rgb(osd->bg_blur_px, w, h, fx - nx * shift, fy - ny * shift,
-                                              &pr, &pg, &pb);
-                        }
+                    float mfx = fx - (fx - pill_cx) * 0.055f;
+                    float mfy = fy - (fy - pill_cy) * 0.055f;
+                    if (s > 0.002f) {
+                        /* Exact 3D Snell refraction with smooth Cauchy dispersion (IOR 1.45 / 1.52 / 1.61) */
+                        float sh_r = kc_osd_snell_shift(s, c, 0.6897f, glass_h);
+                        float sh_g = kc_osd_snell_shift(s, c, 0.6579f, glass_h);
+                        float sh_b = kc_osd_snell_shift(s, c, 0.6211f, glass_h);
+                        float br, bg_v, bb;
+                        float sr_r, sr_g, sr_b, unused_a, unused_b;
+                        kc_osd_sample_rgb(osd->bg_blur_px, w, h, mfx - nx * sh_g, mfy - ny * sh_g,
+                                          &br, &bg_v, &bb);
+                        kc_osd_sample_rgb(osd->bg_px, w, h, mfx - nx * sh_r, mfy - ny * sh_r,
+                                          &sr_r, &unused_a, &unused_b);
+                        kc_osd_sample_rgb(osd->bg_px, w, h, mfx - nx * sh_g, mfy - ny * sh_g,
+                                          &unused_a, &sr_g, &unused_b);
+                        kc_osd_sample_rgb(osd->bg_px, w, h, mfx - nx * sh_b, mfy - ny * sh_b,
+                                          &unused_a, &unused_b, &sr_b);
+                        float sharp_w = kc_osd_clampf(rim_t * 1.15f, 0.0f, 0.86f);
+                        pr = br + (sr_r - br) * sharp_w;
+                        pg = bg_v + (sr_g - bg_v) * sharp_w;
+                        pb = bb + (sr_b - bb) * sharp_w;
                     } else {
-                        uint32_t bp = osd->bg_blur_px[(size_t)y * (size_t)w + (size_t)x];
-                        pr = (float)((bp >> 16) & 0xFFU);
-                        pg = (float)((bp >> 8) & 0xFFU);
-                        pb = (float)(bp & 0xFFU);
+                        kc_osd_sample_rgb(osd->bg_blur_px, w, h, mfx, mfy, &pr, &pg, &pb);
                     }
 
+                    /* Vivid vibrancy boost + colored rim light-piping */
                     float luma = 0.299f * pr + 0.587f * pg + 0.114f * pb;
-                    pr = kc_osd_clampf(luma + (pr - luma) * 1.18f, 0.0f, 255.0f);
-                    pg = kc_osd_clampf(luma + (pg - luma) * 1.18f, 0.0f, 255.0f);
-                    pb = kc_osd_clampf(luma + (pb - luma) * 1.18f, 0.0f, 255.0f);
+                    float vib = osd->dark_mode ? 1.32f : 1.28f;
+                    float pipe_gain = 1.0f + 0.24f * rim_t * (1.0f - u);
+                    pr = kc_osd_clampf((luma + (pr - luma) * vib) * pipe_gain, 0.0f, 255.0f);
+                    pg = kc_osd_clampf((luma + (pg - luma) * vib) * pipe_gain, 0.0f, 255.0f);
+                    pb = kc_osd_clampf((luma + (pb - luma) * vib) * pipe_gain, 0.0f, 255.0f);
 
-                    float local_tint = tint_a - 0.09f * (bt * bt);
-                    if (local_tint < 0.20f) local_tint = 0.20f;
-                    pr = pr * (1.0f - local_tint) + tint_r * local_tint;
-                    pg = pg * (1.0f - local_tint) + tint_g * local_tint;
-                    pb = pb * (1.0f - local_tint) + tint_b * local_tint;
+                    /* Non-milky Beer-Lambert crystal absorption (dark) / icy glaze (light) */
+                    if (osd->dark_mode) {
+                        float local_abs = absorb * (1.0f - 0.62f * rim_t);
+                        if (local_abs < 0.04f) local_abs = 0.04f;
+                        pr = pr * (1.0f - local_abs) + 10.0f * local_abs;
+                        pg = pg * (1.0f - local_abs) + 13.0f * local_abs;
+                        pb = pb * (1.0f - local_abs) + 20.0f * local_abs;
+                    } else {
+                        float local_gl = glaze * (1.0f - 0.72f * rim_t);
+                        if (local_gl < 0.03f) local_gl = 0.03f;
+                        pr = pr * (1.0f - local_gl) + 252.0f * local_gl;
+                        pg = pg * (1.0f - local_gl) + 254.0f * local_gl;
+                        pb = pb * (1.0f - local_gl) + 255.0f * local_gl;
+                    }
                     px_a = 255.0f;
                 } else {
                     pr = bg_r;
@@ -968,20 +1166,25 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
                     }
                 }
 
-                /* Convex upper dome sheen */
+                /* Subtle curved overhead dome crown sheen */
                 {
                     float hx = (pill_hw > 1.0f) ? ((fx - pill_cx) / pill_hw) : 0.0f;
-                    float dome_y = kc_osd_clampf(1.0f - vy * 2.15f, 0.0f, 1.0f);
-                    float dome = dome_y * dome_y * (1.0f - 0.30f * hx * hx);
-                    if (osd->dark_mode) {
-                        pr += 20.0f * dome;
-                        pg += 21.0f * dome;
-                        pb += 26.0f * dome;
-                    } else {
-                        pr += 16.0f * dome;
-                        pg += 16.0f * dome;
-                        pb += 18.0f * dome;
-                    }
+                    float dome_y = kc_osd_clampf(1.0f - vy * 2.4f, 0.0f, 1.0f);
+                    float dome = dome_y * dome_y * (1.0f - 0.35f * hx * hx);
+                    float k_dome = dome * (osd->dark_mode ? 0.07f : 0.11f);
+                    pr += (255.0f - pr) * k_dome;
+                    pg += (255.0f - pg) * k_dome;
+                    pb += (255.0f - pb) * k_dome;
+                }
+
+                /* Schlick Fresnel grazing rim luminosity */
+                {
+                    float omc = 1.0f - c;
+                    float fresnel = omc * omc * omc;
+                    float fk = fresnel * (osd->dark_mode ? 0.16f : 0.22f);
+                    pr += (255.0f - pr) * fk;
+                    pg += (255.0f - pg) * fk;
+                    pb += (255.0f - pb) * fk;
                 }
 
                 if (glow_cnt > 0) {
@@ -1004,7 +1207,7 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
                     }
                     if (ga_sum > 0.0f) {
                         float inv_ga = 1.0f / ga_sum;
-                        float k = (ga_sum > 0.32f) ? 0.32f : ga_sum;
+                        float k = (ga_sum > 0.28f) ? 0.28f : ga_sum;
                         pr = pr * (1.0f - k) + (gr_sum * inv_ga) * k;
                         pg = pg * (1.0f - k) + (gg_sum * inv_ga) * k;
                         pb = pb * (1.0f - k) + (gb_sum * inv_ga) * k;
@@ -1014,53 +1217,63 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
                     }
                 }
 
-                /* Dual directional specular liquid rim caustics */
-                if (d >= -5.2f) {
-                    float key_dot = kc_osd_clampf(nx * (-0.42f) + ny * (-0.907f), 0.0f, 1.0f);
-                    float key_spec = key_dot * key_dot;
-                    float bounce_dot = kc_osd_clampf(nx * 0.38f + ny * 0.925f, 0.0f, 1.0f);
-                    float bounce_spec = bounce_dot * bounce_dot;
+                /* iOS 27 darkened outer glass edge + blazing dual-lobe GGX specular meniscus */
+                if (d >= -7.5f) {
+                    float d1 = kc_osd_clampf(nx * (-0.62f) + ny * (-0.785f), 0.0f, 1.0f);
+                    float d2 = kc_osd_clampf(nx * 0.62f + ny * 0.785f, 0.0f, 1.0f);
+                    float s1_w = d1 * d1;
+                    float s1_s = s1_w * s1_w * s1_w;
+                    float s2_w = d2 * d2;
+                    float s2_s = s2_w * s2_w * s2_w;
 
-                    if (d >= -4.8f && d <= -0.8f) {
-                        float inner_w = kc_osd_clampf(1.0f - fabsf(d + 2.3f) / 2.2f, 0.0f, 1.0f);
-                        float inner_k = inner_w * (key_spec * (osd->dark_mode ? 0.16f : 0.20f) +
-                                                   bounce_spec * (osd->dark_mode ? 0.09f : 0.12f));
-                        float ir_t = osd->dark_mode ? 242.0f : 255.0f;
-                        float ig_t = osd->dark_mode ? 246.0f : 255.0f;
-                        float ib_t = 255.0f;
-                        pr = pr * (1.0f - inner_k) + ir_t * inner_k;
-                        pg = pg * (1.0f - inner_k) + ig_t * inner_k;
-                        pb = pb * (1.0f - inner_k) + ib_t * inner_k;
+                    /* Soft internal bezel caustic wall */
+                    if (d >= -7.5f && d <= -1.0f) {
+                        float iw = kc_osd_clampf(1.0f - fabsf(d + 3.0f) / 3.8f, 0.0f, 1.0f);
+                        float ik = iw * iw * (s1_w * (osd->dark_mode ? 0.22f : 0.26f) +
+                                              s2_w * (osd->dark_mode ? 0.14f : 0.18f));
+                        pr += (248.0f - pr) * ik;
+                        pg += (251.0f - pg) * ik;
+                        pb += (255.0f - pb) * ik;
                     }
 
-                    if (d >= -1.55f && d <= 0.35f) {
-                        float edge_w = kc_osd_clampf(1.0f - fabsf(d + 0.55f) / 0.95f, 0.0f, 1.0f);
+                    /* Signature iOS 27 darkened outer rim anchor */
+                    if (d >= -0.45f && d <= 0.45f) {
+                        float rd_w = kc_osd_clampf(1.0f - fabsf(d - 0.02f) / 0.48f, 0.0f, 1.0f);
+                        float spec_mask = kc_osd_clampf(s1_w + s2_w * 0.75f, 0.0f, 1.0f);
+                        float rd_k = osd->dark_mode
+                            ? (rd_w * (0.34f - 0.16f * spec_mask))
+                            : (rd_w * (0.24f - 0.14f * spec_mask));
+                        pr *= (1.0f - rd_k);
+                        pg *= (1.0f - rd_k);
+                        pb *= (1.0f - rd_k);
+                    }
+
+                    /* Blazing dual-lobe inner specular meniscus lip */
+                    if (d >= -2.2f && d <= -0.15f) {
+                        float top_g = kc_osd_clampf(-ny, 0.0f, 1.0f);
+                        float top_spec = top_g * top_g * 0.12f;
+                        float ei = kc_osd_clampf(1.0f - fabsf(d + 0.95f) / 1.05f, 0.0f, 1.0f);
                         if (osd->dark_mode) {
-                            float rim_k = edge_w * (0.14f + 0.62f * key_spec + 0.28f * bounce_spec);
-                            if (rim_k > 0.88f) rim_k = 0.88f;
-                            pr = pr * (1.0f - rim_k) + 244.0f * rim_k;
-                            pg = pg * (1.0f - rim_k) + 248.0f * rim_k;
-                            pb = pb * (1.0f - rim_k) + 255.0f * rim_k;
+                            float glint = ei * (0.08f + 0.36f * s1_w + 0.62f * s1_s +
+                                                0.22f * s2_w + 0.48f * s2_s + top_spec);
+                            if (glint > 0.96f) glint = 0.96f;
+                            pr += (252.0f - pr) * glint;
+                            pg += (254.0f - pg) * glint;
+                            pb += (255.0f - pb) * glint;
                             if (!has_liquid_bg) {
-                                px_a = px_a * (1.0f - rim_k) + 238.0f * rim_k;
+                                px_a = px_a * (1.0f - glint) + 242.0f * glint;
                             }
                         } else {
-                            float rim_k = edge_w * (0.24f + 0.68f * key_spec + 0.32f * bounce_spec);
-                            if (rim_k > 0.92f) rim_k = 0.92f;
-                            pr = pr * (1.0f - rim_k) + 255.0f * rim_k;
-                            pg = pg * (1.0f - rim_k) + 255.0f * rim_k;
-                            pb = pb * (1.0f - rim_k) + 255.0f * rim_k;
+                            float glint = ei * (0.24f + 0.40f * s1_w + 0.68f * s1_s +
+                                                0.26f * s2_w + 0.52f * s2_s + top_spec);
+                            if (glint > 0.98f) glint = 0.98f;
+                            pr += (255.0f - pr) * glint;
+                            pg += (255.0f - pg) * glint;
+                            pb += (255.0f - pb) * glint;
                             if (!has_liquid_bg) {
-                                px_a = px_a * (1.0f - rim_k) + 242.0f * rim_k;
+                                px_a = px_a * (1.0f - glint) + 246.0f * glint;
                             }
                         }
-                    }
-
-                    if (!osd->dark_mode && d >= -0.25f && d <= 0.45f) {
-                        float hair = kc_osd_clampf(1.0f - fabsf(d - 0.10f) / 0.35f, 0.0f, 1.0f) * 0.20f;
-                        pr = pr * (1.0f - hair) + 148.0f * hair;
-                        pg = pg * (1.0f - hair) + 156.0f * hair;
-                        pb = pb * (1.0f - hair) + 174.0f * hair;
                     }
                 }
 
@@ -1130,15 +1343,92 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     if (has_strip) {
         float pitch = (float)(dot_d + slot_gap);
         if (pitch < 1.0f) pitch = 1.0f;
-        float adj_w = osd->dark_mode ? 0.26f : 0.15f;
-        float far_w = osd->dark_mode ? 0.03f : 0.015f;
-        float bleed_cap = osd->dark_mode ? 0.34f : 0.20f;
-        COLORREF c_ina = osd->dark_mode ? RGB(72, 74, 88) : RGB(186, 188, 202);
-        float una = osd->dark_mode ? 208.0f : 214.0f;
+        float adj_w = 0.28f;
+        float far_w = 0.03f;
+        float bleed_cap = 0.36f;
+        COLORREF c_ina = osd->dark_mode ? RGB(52, 56, 68) : RGB(108, 114, 130);
+        float una = osd->dark_mode ? 216.0f : 212.0f;
         float ina_r = (float)GetRValue(c_ina);
         float ina_g = (float)GetGValue(c_ina);
         float ina_b = (float)GetBValue(c_ina);
         float hh_d = (float)dot_d * 0.5f;
+
+        /* Sub-pass 3_0: Recessed hardware oval (obsidian black in dark mode, pearl white in light mode) */
+        {
+            float pad_ox = (float)kc_osd_scale(osd, 5);
+            float pad_oy = (float)kc_osd_scale(osd, 25) * 0.1f;
+            float cx_tray = (float)slot_x[0] + (float)strip_w * 0.5f;
+            float hw_tray = (float)strip_w * 0.5f + pad_ox;
+            float hh_tray = hh_d + pad_oy;
+            float inv_hh = (hh_tray > 1.0f) ? (1.0f / hh_tray) : 1.0f;
+            int ty0 = (int)(cy_led - hh_tray) - 2; if (ty0 < 0) ty0 = 0;
+            int ty1 = (int)(cy_led + hh_tray) + 3; if (ty1 > h) ty1 = h;
+            int tx0 = (int)(cx_tray - hw_tray) - 2; if (tx0 < 0) tx0 = 0;
+            int tx1 = (int)(cx_tray + hw_tray) + 3; if (tx1 > w) tx1 = w;
+            float tray_a = osd->dark_mode ? 206.0f : 216.0f;
+            for (int y = ty0; y < ty1; ++y) {
+                float fy = (float)y + 0.5f;
+                uint32_t *row = osd->surf_px + (size_t)y * (size_t)w;
+                for (int x = tx0; x < tx1; ++x) {
+                    float fx = (float)x + 0.5f;
+                    float d = kc_osd_sdf_round_rect(fx, fy, cx_tray, cy_led, hw_tray, hh_tray, hh_tray);
+                    if (d < 0.7f) {
+                        float ca = kc_osd_clampf(0.5f - d, 0.0f, 1.0f);
+                        uint8_t tr, tg, tb;
+                        float base_a = tray_a;
+                        if (osd->dark_mode) {
+                            tr = 8U; tg = 10U; tb = 14U;
+                            if (fy < cy_led && d > -1.8f) {
+                                tr = 3U; tg = 4U; tb = 6U;
+                                base_a = tray_a + 18.0f;
+                                if (base_a > 255.0f) base_a = 255.0f;
+                            }
+                        } else {
+                            tr = 246U; tg = 248U; tb = 252U;
+                            if (fy < cy_led && d > -1.6f) {
+                                tr = 224U; tg = 229U; tb = 240U;
+                                base_a = 228.0f;
+                            }
+                        }
+                        uint8_t sa = (uint8_t)(ca * base_a + 0.5f);
+                        if (sa > 0U) {
+                            kc_osd_blend_over(&row[x], tr, tg, tb, sa);
+                        }
+                    }
+                    if (!osd->dark_mode && d >= -0.55f && d <= 0.45f) {
+                        float edge_h = kc_osd_clampf(1.0f - fabsf(d + 0.05f) / 0.50f, 0.0f, 1.0f);
+                        uint8_t ha = (uint8_t)(edge_h * 78.0f + 0.5f);
+                        if (ha > 0U) {
+                            kc_osd_blend_over(&row[x], 160U, 170U, 190U, ha);
+                        }
+                    }
+                    if (d >= -0.35f && d <= 1.05f && fy > cy_led) {
+                        float lip = kc_osd_clampf(1.0f - fabsf(d - 0.30f) / 0.70f, 0.0f, 1.0f);
+                        float vy_l = kc_osd_clampf((fy - cy_led) * inv_hh, 0.0f, 1.0f);
+                        float hx_l = (hw_tray > 1.0f) ? ((fx - cx_tray) / hw_tray) : 0.0f;
+                        float align = kc_osd_clampf(0.62f * hx_l + 0.785f * vy_l, 0.25f, 1.0f);
+                        uint8_t la = (uint8_t)(lip * align * (osd->dark_mode ? 78.0f : 186.0f) + 0.5f);
+                        if (la > 0U) {
+                            kc_osd_blend_over(&row[x], 255U, 255U, 255U, la);
+                        }
+                    }
+                    if (d >= -0.8f && d <= 0.3f && fy <= cy_led) {
+                        float top_edge = kc_osd_clampf(1.0f - fabsf(d + 0.25f) / 0.55f, 0.0f, 1.0f);
+                        if (osd->dark_mode) {
+                            uint8_t ta = (uint8_t)(top_edge * 42.0f + 0.5f);
+                            if (ta > 0U) {
+                                kc_osd_blend_over(&row[x], 0U, 0U, 0U, ta);
+                            }
+                        } else {
+                            uint8_t ta = (uint8_t)(top_edge * 88.0f + 0.5f);
+                            if (ta > 0U) {
+                                kc_osd_blend_over(&row[x], 130U, 140U, 160U, ta);
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         /* Sub-pass 3a: Unlit circles with one uniform light-pipe bleed color per circle */
         for (uint8_t i = 0U; i < osd->strip_count && i < KC_OSD_MAX_STAGES; ++i) {
@@ -1207,8 +1497,8 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
             }
         }
 
-        /* Sub-pass 3b: Clean uniform lit LED lenses with soft outer bloom & light-mode white ring */
-        float bloom_peak = osd->dark_mode ? 0.32f : 0.15f;
+        /* Sub-pass 3b: Clean uniform lit LED lenses with soft outer bloom inside recessed housing */
+        float bloom_peak = osd->dark_mode ? 0.34f : 0.30f;
         float bloom_r = (float)kc_osd_scale(osd, 4) + 0.2f;
         int margin = (int)ceilf(bloom_r) + 2;
         for (uint8_t i = 0U; i < osd->strip_count && i < KC_OSD_MAX_STAGES; ++i) {
@@ -1222,7 +1512,11 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
             uint8_t lr = GetRValue(dc);
             uint8_t lg = GetGValue(dc);
             uint8_t lb = GetBValue(dc);
-            bool need_ring = (!osd->dark_mode && lr > 235U && lg > 235U && lb > 235U);
+            bool light_white_led = (!osd->dark_mode && lr > 235U && lg > 235U && lb > 235U);
+            uint8_t blr = light_white_led ? 190U : lr;
+            uint8_t blg = light_white_led ? 214U : lg;
+            uint8_t blb = light_white_led ? 250U : lb;
+            float bp = light_white_led ? 0.28f : bloom_peak;
             float cx_d = (float)dx_cur + (float)dw * 0.5f;
             float hw_d = (float)dw * 0.5f;
             int y0 = (int)(cy_led - hh_d) - margin; if (y0 < 0) y0 = 0;
@@ -1235,17 +1529,17 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
                 for (int x = x0; x < x1; ++x) {
                     float fx = (float)x + 0.5f;
                     float d = kc_osd_sdf_round_rect(fx, fy, cx_d, cy_led, hw_d, hh_d, hh_d);
-                    if (!need_ring && d >= 0.0f && d < bloom_r) {
+                    if (d >= 0.0f && d < bloom_r) {
                         float bt = 1.0f - (d / bloom_r);
-                        float ba = bt * bt * bloom_peak;
+                        float ba = bt * bt * bp;
                         if (ba > 0.0f) {
-                            kc_osd_blend_over(&row[x], lr, lg, lb, (uint8_t)(ba * 255.0f + 0.5f));
+                            kc_osd_blend_over(&row[x], blr, blg, blb, (uint8_t)(ba * 255.0f + 0.5f));
                         }
                     }
-                    if (need_ring && d >= -0.7f && d <= 0.9f) {
-                        float ra = kc_osd_clampf(1.0f - fabsf(d - 0.1f) / 0.8f, 0.0f, 1.0f);
+                    if (light_white_led && d >= -0.45f && d <= 0.85f) {
+                        float ra = kc_osd_clampf(1.0f - fabsf(d - 0.20f) / 0.65f, 0.0f, 1.0f);
                         if (ra > 0.0f) {
-                            kc_osd_blend_over(&row[x], 148U, 148U, 162U, (uint8_t)(ra * 255.0f + 0.5f));
+                            kc_osd_blend_over(&row[x], 152U, 164U, 188U, (uint8_t)(ra * 185.0f + 0.5f));
                         }
                     }
                     if (d < 0.7f) {
@@ -1267,9 +1561,9 @@ static void kc_osd_render_surface(kc_osd_t *osd) {
     size_t num_len = 0U;
     const wchar_t *unit_str = NULL;
     if (has_strip) {
-        int line1_y = py0 + kc_osd_scale(osd, has_sub ? 7 : 8);
+        int line1_y = py0 + kc_osd_scale(osd, has_sub ? 4 : 6);
         int line1_h = kc_osd_scale(osd, 22);
-        int line2_y = py0 + kc_osd_scale(osd, 41);
+        int line2_y = py0 + kc_osd_scale(osd, 43);
         int line2_h = kc_osd_scale(osd, 16);
         int pad_text = kc_osd_scale(osd, 8);
         int box_x = px0 + pad_text;
@@ -1425,17 +1719,31 @@ static LRESULT CALLBACK kc_osd_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                     if (ai > 255) ai = 255;
                     int glide_px = kc_osd_scale(osd, 6);
                     int dy = (int)((float)(osd->glide_dir * glide_px) * (1.0f - ease) + (osd->glide_dir > 0 ? 0.5f : -0.5f));
+                    if (osd->capture_excluded && kc_osd_capture_backdrop(osd, dy, false)) {
+                        kc_osd_render_surface(osd);
+                    }
                     osd->alpha = (BYTE)ai;
                     kc_osd_present(osd, osd->alpha, dy);
                 } else if (elapsed < KC_OSD_FADE_IN_MS + KC_OSD_HOLD_MS) {
-                    if (osd->alpha != KC_OSD_TARGET_ALPHA || osd->animating_in) {
+                    bool need_present = (osd->alpha != KC_OSD_TARGET_ALPHA || osd->animating_in);
+                    ULONGLONG hold_rem = (KC_OSD_FADE_IN_MS + KC_OSD_HOLD_MS) - elapsed;
+                    if (osd->capture_excluded) {
+                        if (kc_osd_capture_backdrop(osd, 0, false)) {
+                            kc_osd_render_surface(osd);
+                            need_present = true;
+                        }
+                        UINT next_ms = (hold_rem < (ULONGLONG)KC_OSD_HOLD_TICK_MS)
+                            ? (UINT)hold_rem
+                            : KC_OSD_HOLD_TICK_MS;
+                        if (next_ms < 1U) next_ms = 1U;
+                        SetTimer(hwnd, KC_OSD_TIMER_ID, next_ms, NULL);
+                    } else if (hold_rem > 0ULL) {
+                        SetTimer(hwnd, KC_OSD_TIMER_ID, (UINT)hold_rem, NULL);
+                    }
+                    if (need_present) {
                         osd->alpha = (BYTE)KC_OSD_TARGET_ALPHA;
                         osd->animating_in = false;
                         kc_osd_present(osd, osd->alpha, 0);
-                    }
-                    ULONGLONG hold_rem = (KC_OSD_FADE_IN_MS + KC_OSD_HOLD_MS) - elapsed;
-                    if (hold_rem > 0ULL) {
-                        SetTimer(hwnd, KC_OSD_TIMER_ID, (UINT)hold_rem, NULL);
                     }
                 } else if (elapsed < KC_OSD_FADE_IN_MS + KC_OSD_HOLD_MS + KC_OSD_FADE_OUT_MS) {
                     SetTimer(hwnd, KC_OSD_TIMER_ID, KC_OSD_TICK_MS, NULL);
@@ -1447,6 +1755,9 @@ static LRESULT CALLBACK kc_osd_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                     if (ai > 255) ai = 255;
                     int exit_px = kc_osd_scale(osd, 3);
                     int dy = (int)((float)(osd->glide_dir * exit_px) * ease + (osd->glide_dir > 0 ? 0.5f : -0.5f));
+                    if (osd->capture_excluded && kc_osd_capture_backdrop(osd, dy, false)) {
+                        kc_osd_render_surface(osd);
+                    }
                     osd->alpha = (BYTE)ai;
                     kc_osd_present(osd, osd->alpha, dy);
                 } else {
@@ -1485,6 +1796,9 @@ bool kc_osd_create(kc_osd_t *osd, HINSTANCE inst) {
         WS_POPUP,
         0, 0, 200, 80,
         NULL, NULL, inst, osd);
+    if (osd->hwnd) {
+        osd->capture_excluded = (SetWindowDisplayAffinity(osd->hwnd, WDA_EXCLUDEFROMCAPTURE) != FALSE);
+    }
     return osd->hwnd != NULL;
 }
 
@@ -1514,7 +1828,8 @@ void kc_osd_set_position(kc_osd_t *osd, kc_osd_pos_t pos) {
 static void kc_osd_commit_show(kc_osd_t *osd, bool keep_solid) {
     osd->dark_mode = kc_osd_is_dark_theme();
     kc_osd_measure_and_place(osd);
-    kc_osd_capture_backdrop(osd);
+    int init_dy = keep_solid ? 0 : (osd->glide_dir * kc_osd_scale(osd, 6));
+    (void)kc_osd_capture_backdrop(osd, init_dy, true);
     kc_osd_render_surface(osd);
 
     if (keep_solid) {
@@ -1523,13 +1838,14 @@ static void kc_osd_commit_show(kc_osd_t *osd, bool keep_solid) {
         osd->start_ms = GetTickCount64() - KC_OSD_FADE_IN_MS;
         kc_osd_present(osd, osd->alpha, 0);
         ShowWindow(osd->hwnd, SW_SHOWNOACTIVATE);
-        SetTimer(osd->hwnd, KC_OSD_TIMER_ID, (UINT)KC_OSD_HOLD_MS, NULL);
+        SetTimer(osd->hwnd, KC_OSD_TIMER_ID,
+                 osd->capture_excluded ? KC_OSD_HOLD_TICK_MS : (UINT)KC_OSD_HOLD_MS, NULL);
     } else {
         osd->start_ms = GetTickCount64();
         osd->alpha = 1U;
         osd->visible = true;
         osd->animating_in = true;
-        kc_osd_present(osd, osd->alpha, osd->glide_dir * kc_osd_scale(osd, 6));
+        kc_osd_present(osd, osd->alpha, init_dy);
         ShowWindow(osd->hwnd, SW_SHOWNOACTIVATE);
         SetTimer(osd->hwnd, KC_OSD_TIMER_ID, KC_OSD_TICK_MS, NULL);
     }
@@ -1678,5 +1994,17 @@ bool kc_osd_apply_backdrop(kc_osd_t *osd, const uint32_t *bg_rgbx, int bg_w, int
     kc_osd_blur_backdrop(osd);
     osd->has_bg = true;
     kc_osd_render_surface(osd);
+    return true;
+}
+
+bool kc_osd_refresh_backdrop(kc_osd_t *osd) {
+    if (!osd || !osd->visible || !osd->capture_excluded) {
+        return false;
+    }
+    if (!kc_osd_capture_backdrop(osd, 0, false)) {
+        return false;
+    }
+    kc_osd_render_surface(osd);
+    kc_osd_present(osd, osd->alpha, 0);
     return true;
 }

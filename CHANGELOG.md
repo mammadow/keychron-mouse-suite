@@ -2,6 +2,18 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.8.7] - 2026-12-20
+
+### Added
+- **Real-Time iOS 27 Liquid Glass OSD Transparency (`src/osd_win.h`, `src/osd_win.c`)**:
+  - Applied `SetWindowDisplayAffinity(..., WDA_EXCLUDEFROMCAPTURE)` (`0x11`) so `BitBlt(..., SRCCOPY)` reads live underlying desktop content through the active pill without self-capture or cursor flicker, with `memcmp`-gated 60 fps glide and 30 fps live hold refresh (`0%` idle CPU/GPU, `0 bytes` idle backdrop RAM freed on `kc_osd_hide`).
+  - Upgraded optics to iOS 27 continuous-curvature quartic (`n = 4`) Apple squircle SDF (`kc_osd_sdf_squircle`), meniscus edge refraction with Cauchy RGB dispersion, content-aware variance-adaptive frosted blur, Beer-Lambert crystal absorption, opposing-corner dual-lobe GGX specular rims, 5-tap Gaussian optical text halo, and feather-light inset drop shadow.
+  - Added theme-matched recessed LED bezel oval (smoked black in dark mode, pearl white with cool-slate unlit dots and luminous white-LED ice bloom in light mode) with balanced vertical spacing, plus `kc_osd_refresh_backdrop`.
+  - Removed unused `font_title_1x`/`font_sub_1x` handles so the dedicated `cap_dc`/`cap_bmp` stays within the `<= 10` active / `8` idle GDI handle budget.
+
+### Tests
+- Verified `WDA_EXCLUDEFROMCAPTURE` live-refresh safety, quartic squircle geometry, theme-matched LED bezel contrast, and GDI handle bounds in `tests/test_win.c`.
+
 ## [2.8.6] - 2026-12-20
 
 ### Added
