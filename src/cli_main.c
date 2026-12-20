@@ -102,7 +102,7 @@ static void list_interfaces(uint16_t vid, bool json_mode) {
 
     if (json_mode) {
         printf("[");
-        for (size_t i = 0; i < limit; ++i) {
+        for (size_t i = 0; list && i < limit; ++i) {
             char prod_utf8[512];
             char prod_esc[1024];
             wide_to_utf8(list[i].product, prod_utf8, sizeof(prod_utf8));
@@ -130,7 +130,7 @@ static void list_interfaces(uint16_t vid, bool json_mode) {
 
     wprintf(L"%-8ls%-11ls%-12ls%-8ls%ls\n",
             L"PID", L"Interface", L"UsagePage", L"Usage", L"Product");
-    for (size_t i = 0; i < limit; ++i) {
+    for (size_t i = 0; list && i < limit; ++i) {
         wprintf(L"0x%04x  %-11d0x%04x      0x%04x  %ls\n",
                 list[i].pid,
                 list[i].interface_number,

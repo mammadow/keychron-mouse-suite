@@ -34,7 +34,7 @@ static kc_m7_macro_t *kc_cur_macro(kc_gui_app_t *app) {
     return &app->library.macros[app->selected_macro_idx];
 }
 
-static int kc_t4_selected_step(kc_gui_app_t *app) {
+static int kc_t4_selected_step(const kc_gui_app_t *app) {
     return ListView_GetNextItem(kc_t4(app, IDC_MAC_STEPS), -1, LVNI_SELECTED);
 }
 
@@ -105,16 +105,19 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app) {
     HWND name_ed = kc_mk4(p3, hi, fui, L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 0, IDC_MAC_NAME_ED);
     SendMessageW(name_ed, EM_SETLIMITTEXT, (WPARAM)(KC_M7_MACRO_NAME_CAP - 1U), 0);
     kc_theme_attach_edit(name_ed, app);
-    kc_theme_attach_button(kc_mk4(p3, hi, fb, L"BUTTON", L"New", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_NEW), app, KC_BTN_PRIMARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fb, L"BUTTON", L"New", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_NEW), app, KC_BTN_TONAL);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Rename", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_RENAME), app, KC_BTN_SECONDARY);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Delete", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_DELETE), app, KC_BTN_DANGER);
 
     kc_mk4(p3, hi, fui, L"STATIC", L"Import from mouse button:", 0, 0, 961);
     HWND cb_imp = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_MAC_IMP_CB);
     kc_theme_attach_combo(cb_imp, app);
-    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Import", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_IMP_BTN), app, KC_BTN_SECONDARY);
-    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Export Pack...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_EXP_PACK), app, KC_BTN_SECONDARY);
-    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Import Pack...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_IMP_PACK), app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Read Button", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_IMP_BTN), app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Export...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_EXP_PACK), app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Import File...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_IMP_PACK), app, KC_BTN_SECONDARY);
+
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Steps & Record", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_SEG_T4_STEPS), app, KC_BTN_SEG);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Playback & Bind", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_SEG_T4_PLAY), app, KC_BTN_SEG);
 
     HWND lv = kc_mk4(p3, hi, fui, WC_LISTVIEWW, L"",
                      LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
@@ -175,8 +178,8 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app) {
 
     HWND ed_dly = kc_mk4(p3, hi, fui, L"EDIT", L"50", ES_NUMBER | ES_CENTER | WS_BORDER | WS_TABSTOP, 0, IDC_MAC_DLY_ED);
     kc_theme_attach_edit(ed_dly, app);
-    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"+ Delay (ms)", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_ADD_DLY), app, KC_BTN_SECONDARY);
-    kc_theme_attach_button(kc_mk4(p3, hi, fb, L"BUTTON", L"Record Keys", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_RECORD), app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"+ Delay", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_ADD_DLY), app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fb, L"BUTTON", L"Record Keys", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_RECORD), app, KC_BTN_TONAL);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Up", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_UP), app, KC_BTN_SUBTLE);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Down", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_DOWN), app, KC_BTN_SUBTLE);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Del Step", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_DEL_STEP), app, KC_BTN_DANGER);
@@ -221,12 +224,12 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app) {
     SendMessageW(cb_tgt, CB_SETCURSEL, 5, 0);
 
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Save Library", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_SAVE_LIB), app, KC_BTN_SECONDARY);
-    kc_theme_attach_button(kc_mk4(p3, hi, fb, L"BUTTON", L"Write to Mouse Button", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_WRITE_DEV), app, KC_BTN_PRIMARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fb, L"BUTTON", L"Write to Mouse", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_WRITE_DEV), app, KC_BTN_PRIMARY);
 
     return true;
 }
 
-void kc_gui_macros_on_dpi_changed(kc_gui_app_t *app) {
+void kc_gui_macros_on_dpi_changed(const kc_gui_app_t *app) {
     if (!app || !app->tab_pages[3]) return;
     HWND lb = kc_t4(app, IDC_MAC_LIST);
     if (lb) {
@@ -305,35 +308,68 @@ bool kc_gui_macros_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis)
     return true;
 }
 
+static void kc_t4_apply_subtab_vis(const kc_gui_app_t *app) {
+    if (!app || !app->tab_pages[3]) return;
+    int s0 = (app->subtab_macros == 0) ? SW_SHOW : SW_HIDE;
+    int s1 = (app->subtab_macros == 1) ? SW_SHOW : SW_HIDE;
+    kc_theme_set_seg_active(kc_t4(app, IDC_SEG_T4_STEPS), app->subtab_macros == 0);
+    kc_theme_set_seg_active(kc_t4(app, IDC_SEG_T4_PLAY), app->subtab_macros == 1);
+
+    ShowWindow(kc_t4(app, IDC_MAC_RECORD), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_UP), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_DOWN), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_DEL_STEP), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_CLR_STEP), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_STEPS), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_KEY_CB), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_KACT_CB), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_ADD_KEY), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_MBTN_CB), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_MACT_CB), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_ADD_MOU), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_DLY_ED), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_ADD_DLY), s0);
+
+    ShowWindow(kc_t4(app, 963), s1);
+    ShowWindow(kc_t4(app, IDC_MAC_LOOP_CB), s1);
+    ShowWindow(kc_t4(app, 964), s1);
+    ShowWindow(kc_t4(app, IDC_MAC_LCNT_ED), s1);
+    ShowWindow(kc_t4(app, IDC_MAC_DMODE_CB), s1);
+    ShowWindow(kc_t4(app, IDC_MAC_FDLY_ED), s1);
+    ShowWindow(kc_t4(app, 965), s1);
+    ShowWindow(kc_t4(app, IDC_MAC_TGT_CB), s1);
+}
+
 void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
     int w = rc->right - rc->left;
     int h = rc->bottom - rc->top;
-    int m = kc_scale(app, 14);
-    int cgap = kc_scale(app, 12);
-    int left_w = (w * 25) / 100;
-    int min_lw = kc_scale(app, 256);
-    int max_lw = kc_scale(app, 336);
+    int m = kc_scale(app, 18);
+    int my = kc_scale(app, 14);
+    int cgap = kc_scale(app, 14);
+    int left_w = (w * 27) / 100;
+    int min_lw = kc_scale(app, 264);
+    int max_lw = kc_scale(app, 320);
     if (left_w < min_lw) left_w = min_lw;
     if (left_w > max_lw) left_w = max_lw;
     int right_x = m + left_w + cgap;
     int right_w = w - right_x - m;
     int min_rw = kc_scale(app, 420);
     if (right_w < min_rw) right_w = min_rw;
-    int box_h = h - 2 * m;
-    int min_bh = kc_scale(app, 360);
+    int box_h = h - 2 * my;
+    int min_bh = kc_scale(app, 380);
     if (box_h < min_bh) box_h = min_bh;
 
     app->page_card_count[3] = 2;
-    app->page_cards[3][0].rc = (RECT){m, m, m + left_w, m + box_h};
+    app->page_cards[3][0].rc = (RECT){m, my, m + left_w, my + box_h};
     wcsncpy(app->page_cards[3][0].title, L"Saved Macros", 95);
     wcsncpy(app->page_cards[3][0].subtitle, L"Up to 32", 63);
-    app->page_cards[3][1].rc = (RECT){right_x, m, right_x + right_w, m + box_h};
-    wcsncpy(app->page_cards[3][1].title, L"Macro Timeline", 95);
+    app->page_cards[3][1].rc = (RECT){right_x, my, right_x + right_w, my + box_h};
+    wcsncpy(app->page_cards[3][1].title, L"Macro Editor", 95);
     wcsncpy(app->page_cards[3][1].subtitle, L"Max 200 events", 63);
 
     int lx = m + kc_scale(app, 16);
     int lw = left_w - kc_scale(app, 32);
-    int list_y = m + kc_scale(app, 50);
+    int list_y = my + kc_scale(app, 50);
     int list_h = box_h - kc_scale(app, 236);
     int min_lh = kc_scale(app, 80);
     if (list_h < min_lh) list_h = min_lh;
@@ -345,87 +381,114 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
     int bw = (lw - kc_scale(app, 10)) / 3;
     MoveWindow(kc_t4(app, IDC_MAC_NEW), lx, ly, bw, kc_scale(app, 28), TRUE);
     MoveWindow(kc_t4(app, IDC_MAC_RENAME), lx + bw + kc_scale(app, 5), ly, bw, kc_scale(app, 28), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_DELETE), lx + 2 * (bw + kc_scale(app, 5)), ly, bw, kc_scale(app, 28), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_DELETE), lx + 2 * (bw + kc_scale(app, 5)), ly, lw - 2 * (bw + kc_scale(app, 5)), kc_scale(app, 28), TRUE);
 
     ly += kc_scale(app, 38);
     MoveWindow(kc_t4(app, 961), lx, ly, lw, kc_scale(app, 18), TRUE);
     ly += kc_scale(app, 22);
-    int imp_bw = kc_scale(app, 78);
-    MoveWindow(kc_t4(app, IDC_MAC_IMP_CB), lx, ly, lw - imp_bw - kc_scale(app, 8), kc_scale(app, 180), TRUE);
+    int imp_bw = kc_scale(app, 94);
+    MoveWindow(kc_t4(app, IDC_MAC_IMP_CB), lx, ly, lw - imp_bw - kc_scale(app, 6), kc_scale(app, 180), TRUE);
     MoveWindow(kc_t4(app, IDC_MAC_IMP_BTN), lx + lw - imp_bw, ly - 1, imp_bw, kc_scale(app, 28), TRUE);
 
     ly += kc_scale(app, 36);
-    int pkw = (lw - kc_scale(app, 8)) / 2;
+    int pkw = (lw - kc_scale(app, 6)) / 2;
     MoveWindow(kc_t4(app, IDC_MAC_EXP_PACK), lx, ly, pkw, kc_scale(app, 28), TRUE);
     MoveWindow(kc_t4(app, IDC_MAC_IMP_PACK), lx + lw - pkw, ly, pkw, kc_scale(app, 28), TRUE);
 
-    /* Right box */
-    int rx = right_x + kc_scale(app, 16);
-    int rw = right_w - kc_scale(app, 32);
-    int steps_y = m + kc_scale(app, 50);
-    int steps_h = box_h - kc_scale(app, 244);
-    int min_sh = kc_scale(app, 90);
-    if (steps_h < min_sh) steps_h = min_sh;
-    HWND lv = kc_t4(app, IDC_MAC_STEPS);
-    MoveWindow(lv, rx, steps_y, rw, steps_h, TRUE);
-    RECT lcrc;
-    GetClientRect(lv, &lcrc);
-    int lcw = lcrc.right - lcrc.left;
-    if ((GetWindowLongPtrW(lv, GWL_STYLE) & WS_VSCROLL) != 0) {
-        UINT dpi = (app->dpi >= 96U) ? app->dpi : 96U;
-        int vscr = GetSystemMetricsForDpi(SM_CXVSCROLL, dpi);
-        if (lcw > vscr + kc_scale(app, 260)) lcw -= vscr;
-    }
-    int c0 = kc_scale(app, 42), c1 = kc_scale(app, 92), c2 = kc_scale(app, 84);
-    int c3 = lcw - c0 - c1 - c2;
-    if (c3 < kc_scale(app, 96)) c3 = kc_scale(app, 96);
-    ListView_SetColumnWidth(lv, 0, c0);
-    ListView_SetColumnWidth(lv, 1, c1);
-    ListView_SetColumnWidth(lv, 2, c2);
-    ListView_SetColumnWidth(lv, 3, c3);
+    /* Right card: Segmented Pill Sub-Tab Bar INSIDE card header area */
+    int rx = right_x + kc_scale(app, 18);
+    int rw = right_w - kc_scale(app, 36);
+    int seg_y = my + kc_scale(app, 48);
+    int seg_h = kc_scale(app, 34);
+    int seg_pad = kc_scale(app, 3);
+    int sbw = kc_scale(app, 148);
+    int stw = sbw * 2 + seg_pad * 2 + kc_scale(app, 4);
+    app->page_has_seg_track[3] = true;
+    app->page_seg_in_card[3] = true;
+    app->page_seg_track[3] = (RECT){rx, seg_y, rx + stw, seg_y + seg_h};
+    MoveWindow(kc_t4(app, IDC_SEG_T4_STEPS), rx + seg_pad, seg_y + seg_pad, sbw, seg_h - seg_pad * 2, TRUE);
+    MoveWindow(kc_t4(app, IDC_SEG_T4_PLAY), rx + seg_pad + sbw + kc_scale(app, 4), seg_y + seg_pad, sbw, seg_h - seg_pad * 2, TRUE);
 
-    int ry = steps_y + steps_h + kc_scale(app, 12);
-    int c1w = kc_scale(app, 142);
-    int c2w = kc_scale(app, 138);
-    int add_w = kc_scale(app, 112);
-    int rec_w = kc_scale(app, 122);
-    MoveWindow(kc_t4(app, IDC_MAC_KEY_CB), rx, ry, c1w, kc_scale(app, 220), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_KACT_CB), rx + c1w + kc_scale(app, 6), ry, c2w, kc_scale(app, 120), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_ADD_KEY), rx + c1w + c2w + kc_scale(app, 12), ry - 1, add_w, kc_scale(app, 28), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_RECORD), rx + rw - rec_w, ry - 1, rec_w, kc_scale(app, 28), TRUE);
-
-    ry += kc_scale(app, 34);
-    MoveWindow(kc_t4(app, IDC_MAC_MBTN_CB), rx, ry, c1w, kc_scale(app, 180), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_MACT_CB), rx + c1w + kc_scale(app, 6), ry, c2w, kc_scale(app, 120), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_ADD_MOU), rx + c1w + c2w + kc_scale(app, 12), ry - 1, add_w, kc_scale(app, 28), TRUE);
-
-    int ed_x = rx + c1w + c2w + add_w + kc_scale(app, 22);
-    int dly_btn_w = kc_scale(app, 98);
-    MoveWindow(kc_t4(app, IDC_MAC_DLY_ED), ed_x, ry, kc_scale(app, 58), kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_ADD_DLY), ed_x + kc_scale(app, 64), ry - 1, dly_btn_w, kc_scale(app, 28), TRUE);
-
-    ry += kc_scale(app, 34);
-    int smw = kc_scale(app, 70);
-    MoveWindow(kc_t4(app, IDC_MAC_UP), rx, ry, smw, kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_DOWN), rx + smw + kc_scale(app, 6), ry, smw, kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_DEL_STEP), rx + 2 * (smw + kc_scale(app, 6)), ry, smw + kc_scale(app, 10), kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_CLR_STEP), rx + 3 * (smw + kc_scale(app, 6)) + kc_scale(app, 10), ry, smw, kc_scale(app, 26), TRUE);
-
-    ry += kc_scale(app, 36);
-    MoveWindow(kc_t4(app, 963), rx, ry + kc_scale(app, 4), kc_scale(app, 76), kc_scale(app, 20), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_LOOP_CB), rx + kc_scale(app, 80), ry, kc_scale(app, 152), kc_scale(app, 150), TRUE);
-    MoveWindow(kc_t4(app, 964), rx + kc_scale(app, 240), ry + kc_scale(app, 4), kc_scale(app, 44), kc_scale(app, 20), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_LCNT_ED), rx + kc_scale(app, 286), ry, kc_scale(app, 46), kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_DMODE_CB), rx + kc_scale(app, 340), ry, kc_scale(app, 148), kc_scale(app, 120), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_FDLY_ED), rx + kc_scale(app, 494), ry, kc_scale(app, 54), kc_scale(app, 26), TRUE);
-
-    ry += kc_scale(app, 36);
+    int g6 = kc_scale(app, 6);
+    int foot_y = my + box_h - kc_scale(app, 46);
     int save_w = kc_scale(app, 114);
-    int write_w = kc_scale(app, 198);
-    MoveWindow(kc_t4(app, 965), rx, ry + kc_scale(app, 4), kc_scale(app, 96), kc_scale(app, 20), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_TGT_CB), rx + kc_scale(app, 100), ry, kc_scale(app, 140), kc_scale(app, 200), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_SAVE_LIB), rx + rw - save_w - write_w - kc_scale(app, 8), ry - 1, save_w, kc_scale(app, 30), TRUE);
-    MoveWindow(kc_t4(app, IDC_MAC_WRITE_DEV), rx + rw - write_w, ry - 1, write_w, kc_scale(app, 30), TRUE);
+    int write_w = kc_scale(app, 162);
+    MoveWindow(kc_t4(app, IDC_MAC_SAVE_LIB), rx + rw - save_w - write_w - g6, foot_y, save_w, kc_scale(app, 30), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_WRITE_DEV), rx + rw - write_w, foot_y, write_w, kc_scale(app, 30), TRUE);
+
+    if (app->subtab_macros == 0) {
+        /* Steps & Record sub-tab */
+        int tb_y = seg_y + seg_h + kc_scale(app, 12);
+        int rec_w = kc_scale(app, 124);
+        int smw = kc_scale(app, 64);
+        int del_w = kc_scale(app, 76);
+        MoveWindow(kc_t4(app, IDC_MAC_RECORD), rx, tb_y, rec_w, kc_scale(app, 28), TRUE);
+        int rx_r = rx + rw;
+        MoveWindow(kc_t4(app, IDC_MAC_CLR_STEP), rx_r - smw, tb_y, smw, kc_scale(app, 28), TRUE); rx_r -= smw + g6;
+        MoveWindow(kc_t4(app, IDC_MAC_DEL_STEP), rx_r - del_w, tb_y, del_w, kc_scale(app, 28), TRUE); rx_r -= del_w + g6;
+        MoveWindow(kc_t4(app, IDC_MAC_DOWN), rx_r - smw, tb_y, smw, kc_scale(app, 28), TRUE); rx_r -= smw + g6;
+        MoveWindow(kc_t4(app, IDC_MAC_UP), rx_r - smw, tb_y, smw, kc_scale(app, 28), TRUE);
+
+        int steps_y = tb_y + kc_scale(app, 38);
+        int add_block_h = kc_scale(app, 76);
+        int steps_h = (foot_y - kc_scale(app, 14) - add_block_h) - steps_y;
+        if (steps_h < kc_scale(app, 100)) steps_h = kc_scale(app, 100);
+        HWND lv = kc_t4(app, IDC_MAC_STEPS);
+        MoveWindow(lv, rx, steps_y, rw, steps_h, TRUE);
+        RECT lcrc;
+        GetClientRect(lv, &lcrc);
+        int lcw = lcrc.right - lcrc.left;
+        if ((GetWindowLongPtrW(lv, GWL_STYLE) & WS_VSCROLL) != 0) {
+            UINT dpi = (app->dpi >= 96U) ? app->dpi : 96U;
+            int vscr = GetSystemMetricsForDpi(SM_CXVSCROLL, dpi);
+            if (lcw > vscr + kc_scale(app, 260)) lcw -= vscr;
+        }
+        int c0 = kc_scale(app, 42), c1 = kc_scale(app, 92), c2 = kc_scale(app, 84);
+        int c3 = lcw - c0 - c1 - c2;
+        if (c3 < kc_scale(app, 96)) c3 = kc_scale(app, 96);
+        ListView_SetColumnWidth(lv, 0, c0);
+        ListView_SetColumnWidth(lv, 1, c1);
+        ListView_SetColumnWidth(lv, 2, c2);
+        ListView_SetColumnWidth(lv, 3, c3);
+
+        int ry = steps_y + steps_h + kc_scale(app, 12);
+        int add_w = kc_scale(app, 102);
+        int dly_ed_w = kc_scale(app, 52);
+        int dly_btn_w = kc_scale(app, 82);
+        int av = rw - add_w - dly_ed_w - dly_btn_w - 4 * g6;
+        if (av < kc_scale(app, 160)) av = kc_scale(app, 160);
+        int c1w = (av * 50) / 100;
+        int c2w = av - c1w;
+        MoveWindow(kc_t4(app, IDC_MAC_KEY_CB), rx, ry, c1w, kc_scale(app, 220), TRUE);
+        MoveWindow(kc_t4(app, IDC_MAC_KACT_CB), rx + c1w + g6, ry, c2w, kc_scale(app, 120), TRUE);
+        MoveWindow(kc_t4(app, IDC_MAC_ADD_KEY), rx + c1w + c2w + 2 * g6, ry - 1, add_w, kc_scale(app, 28), TRUE);
+
+        ry += kc_scale(app, 36);
+        MoveWindow(kc_t4(app, IDC_MAC_MBTN_CB), rx, ry, c1w, kc_scale(app, 180), TRUE);
+        MoveWindow(kc_t4(app, IDC_MAC_MACT_CB), rx + c1w + g6, ry, c2w, kc_scale(app, 120), TRUE);
+        MoveWindow(kc_t4(app, IDC_MAC_ADD_MOU), rx + c1w + c2w + 2 * g6, ry - 1, add_w, kc_scale(app, 28), TRUE);
+        MoveWindow(kc_t4(app, IDC_MAC_DLY_ED), rx + rw - dly_btn_w - g6 - dly_ed_w, ry, dly_ed_w, kc_scale(app, 26), TRUE);
+        MoveWindow(kc_t4(app, IDC_MAC_ADD_DLY), rx + rw - dly_btn_w, ry - 1, dly_btn_w, kc_scale(app, 28), TRUE);
+    } else {
+        /* Playback & Bind sub-tab: spacious calm form */
+        int fy = seg_y + seg_h + kc_scale(app, 32);
+        int flw = kc_scale(app, 124);
+        int fcb_w = kc_scale(app, 240);
+        if (fcb_w > rw - flw - kc_scale(app, 10)) fcb_w = rw - flw - kc_scale(app, 10);
+
+        MoveWindow(kc_t4(app, 963), rx, fy + kc_scale(app, 5), flw, kc_scale(app, 20), TRUE);
+        MoveWindow(kc_t4(app, IDC_MAC_LOOP_CB), rx + flw + g6, fy, fcb_w, kc_scale(app, 160), TRUE);
+        fy += kc_scale(app, 42);
+        MoveWindow(kc_t4(app, 964), rx, fy + kc_scale(app, 5), flw, kc_scale(app, 20), TRUE);
+        MoveWindow(kc_t4(app, IDC_MAC_LCNT_ED), rx + flw + g6, fy, kc_scale(app, 76), kc_scale(app, 28), TRUE);
+        fy += kc_scale(app, 42);
+        MoveWindow(kc_t4(app, IDC_MAC_DMODE_CB), rx + flw + g6, fy, kc_scale(app, 180), kc_scale(app, 120), TRUE);
+        MoveWindow(kc_t4(app, IDC_MAC_FDLY_ED), rx + flw + g6 + kc_scale(app, 188), fy, kc_scale(app, 76), kc_scale(app, 28), TRUE);
+        fy += kc_scale(app, 48);
+        MoveWindow(kc_t4(app, 965), rx, fy + kc_scale(app, 5), flw, kc_scale(app, 20), TRUE);
+        MoveWindow(kc_t4(app, IDC_MAC_TGT_CB), rx + flw + g6, fy, fcb_w, kc_scale(app, 200), TRUE);
+    }
+    kc_t4_apply_subtab_vis(app);
 }
 
 static void kc_t4_sync_mouse_action_enable(const kc_gui_app_t *app, bool have_m) {
@@ -501,10 +564,11 @@ void kc_gui_macros_sync(kc_gui_app_t *app) {
     EnableWindow(kc_t4(app, IDC_MAC_FDLY_ED), is_fixed);
     EnableWindow(kc_t4(app, IDC_MAC_IMP_BTN), app->dev.online);
     EnableWindow(kc_t4(app, IDC_MAC_WRITE_DEV), app->dev.online && have_m && m->event_count > 0U);
+    kc_t4_apply_subtab_vis(app);
     app->suppressing_sync = prev;
 }
 
-static void kc_t4_read_footer_into_macro(kc_gui_app_t *app, kc_m7_macro_t *m) {
+static void kc_t4_read_footer_into_macro(const kc_gui_app_t *app, kc_m7_macro_t *m) {
     if (!m) return;
     int lm = (int)SendMessageW(kc_t4(app, IDC_MAC_LOOP_CB), CB_GETCURSEL, 0, 0);
     m->loop_mode = (lm >= 0 && lm <= 3) ? (uint8_t)lm : 0U;
@@ -630,6 +694,26 @@ bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
     (void)ctrl;
     if (!app || app->suppressing_sync) {
         return false;
+    }
+
+    if ((id == IDC_SEG_T4_STEPS || id == IDC_SEG_T4_PLAY) && code == BN_CLICKED) {
+        int next = (id == IDC_SEG_T4_PLAY) ? 1 : 0;
+        if (app->subtab_macros != next) {
+            bool was_rec = app->recording_macro;
+            kc_t4_stop_recording(app);
+            kc_t4_read_footer_into_macro(app, kc_cur_macro(app));
+            app->subtab_macros = next;
+            RECT prc;
+            GetClientRect(app->tab_pages[3], &prc);
+            kc_gui_macros_layout(app, &prc);
+            kc_gui_macros_sync(app);
+            InvalidateRect(app->tab_pages[3], NULL, TRUE);
+            if (was_rec) {
+                kc_gui_set_status(app, L"Macro recording stopped.");
+            }
+            kc_gui_recover_hidden_focus(app);
+        }
+        return true;
     }
 
     if (id == IDC_MAC_LIST && code == LBN_SELCHANGE) {

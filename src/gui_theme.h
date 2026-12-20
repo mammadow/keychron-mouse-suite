@@ -15,7 +15,9 @@ typedef enum kc_btn_role {
     KC_BTN_HEADER,
     KC_BTN_SUBTLE,
     KC_BTN_NAV,
-    KC_BTN_THEME_TOGGLE
+    KC_BTN_THEME_TOGGLE,
+    KC_BTN_TONAL,
+    KC_BTN_SEG
 } kc_btn_role_t;
 
 typedef struct kc_gui_card {
@@ -31,6 +33,7 @@ typedef struct kc_gui_theme {
     COLORREF bg_canvas;
     COLORREF bg_header;
     COLORREF bg_nav;
+    COLORREF bg_nav_active;
     COLORREF bg_card;
     COLORREF bg_card_alt;
     COLORREF bg_input;
@@ -53,6 +56,7 @@ typedef struct kc_gui_theme {
     COLORREF accent_hover;
     COLORREF accent_press;
     COLORREF accent_soft;
+    COLORREF accent_border;
 
     COLORREF danger_bg;
     COLORREF danger_hover;
@@ -71,6 +75,10 @@ typedef struct kc_gui_theme {
 
     COLORREF status_bg;
     COLORREF status_border;
+
+    COLORREF bg_seg_track;
+    COLORREF bg_seg_active;
+    COLORREF border_seg_active;
 
     HBRUSH br_canvas;
     HBRUSH br_card;
@@ -106,6 +114,12 @@ void kc_theme_attach_button(HWND btn, struct kc_gui_app *app, kc_btn_role_t role
 
 /** Paint an owner-drawn button registered with kc_theme_attach_button. */
 bool kc_theme_draw_button(const struct kc_gui_app *app, const DRAWITEMSTRUCT *dis);
+
+/** Mark a KC_BTN_SEG button as active or inactive and repaint if changed. */
+void kc_theme_set_seg_active(HWND btn, bool active);
+
+/** Draw a 2x AA full-pill segmented sub-tab track behind KC_BTN_SEG buttons. */
+void kc_theme_draw_seg_track(HDC hdc, const struct kc_gui_app *app, const RECT *track_rc, COLORREF outer_bg);
 
 /** Paint crisp dark/light checkbox or radio button while preserving native group/check state. */
 void kc_theme_attach_toggle(HWND ctrl, struct kc_gui_app *app);

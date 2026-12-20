@@ -21,6 +21,7 @@
 #define WM_APP_TRAY_RELOAD_CONFIG (WM_APP + 5)
 #define KC_TRAY_WND_CLASS        L"KeychronBatteryTrayWindow"
 #define TIMER_HOTPLUG            10U
+#define TIMER_TOAST              12U
 #define KC_GUI_TAB_COUNT         8
 
 #define IDC_HDR_PROF_BASE 110 /* 110..114 */
@@ -56,6 +57,11 @@
 #define IDC_POLL_RESET    232
 #define IDC_POLL_TEST     233
 #define IDC_DPI_DYNCURVE  234
+#define IDC_SEG_T1_DPI    240
+#define IDC_SEG_T1_POLL   241
+#define IDC_POLL_CHART    242
+#define IDC_POLL_MODE_STD 243
+#define IDC_POLL_MODE_20K 244
 
 /* Tab 2: Performance & Power */
 #define IDC_LOD_07        300
@@ -94,6 +100,11 @@
 #define IDC_SCR_BATT_LED  340
 #define IDC_SCR_APPLY     341
 #define IDC_SCR_GUARD_LBL 342
+#define IDC_SEG_T2_SENS   350
+#define IDC_SEG_T2_DEB    351
+#define IDC_SEG_T2_PWR    352
+#define IDC_SEG_T2_PAIR   353
+#define IDC_PERF_LOCK_HINT 354
 #define IDC_PERF_FACTORY_DESC 943
 
 /* Tab 3: Buttons */
@@ -114,6 +125,8 @@
 #define IDC_KEY_LOAD_MAC  421
 #define IDC_KEY_EDIT_MAC  422
 #define IDC_KEY_CURRENT   423
+#define IDC_KEY_LOCK_HINT   430
+#define IDC_KEY_UNLOCK_LEFT 431
 
 /* Tab 4: Macros */
 #define IDC_MAC_LIST      500
@@ -148,6 +161,8 @@
 #define IDC_MAC_WRITE_DEV 531
 #define IDC_MAC_EXP_PACK  532
 #define IDC_MAC_IMP_PACK  533
+#define IDC_SEG_T4_STEPS  540
+#define IDC_SEG_T4_PLAY   541
 
 /* Tab 5: Aim Lab (Calibration, Polar Bias Analyzer & RawAccel) */
 #define IDC_AIM_POLAR_CHART 600
@@ -168,6 +183,8 @@
 #define IDC_AIM_RA_BROWSE   615
 #define IDC_AIM_RA_GET      616
 #define IDC_AIM_RA_VERIFY   617
+#define IDC_SEG_T5_CALIB    620
+#define IDC_SEG_T5_DRV      621
 
 /* Tab 6: Auto-Switch (Keychron Assist) */
 #define IDC_AST_ENABLE      700
@@ -197,6 +214,8 @@
 #define IDC_AST_QL_REMOVE   724
 #define IDC_AST_QL_NLBL     725
 #define IDC_AST_QL_TLBL     726
+#define IDC_SEG_T6_RULES    730
+#define IDC_SEG_T6_QL       731
 
 /* Tab 7: Cross-Screen LAN KVM & Transfer */
 #define IDC_XSCR_DIAGRAM    750
@@ -228,6 +247,9 @@
 #define IDC_XSCR_HOTKEY_LBL 776
 #define IDC_XSCR_DIR_LBL    777
 #define IDC_XSCR_IP_LBL     778
+#define IDC_SEG_T7_CONN     780
+#define IDC_SEG_T7_XFER     781
+#define IDC_SEG_T7_TRUST    782
 
 /* Tab 8: Tools Hub (Sound Lab, Typing Test, Device Doctor) */
 #define IDC_TLS_SND_ENABLE  800
@@ -247,6 +269,9 @@
 #define IDC_TLS_DOC_DYNDPI  823
 #define IDC_TLS_DOC_PRESETS 824
 #define IDC_TLS_DOC_PREVIEW 825
+#define IDC_SEG_T8_DIAG     830
+#define IDC_SEG_T8_TYPE     831
+#define IDC_SEG_T8_SND      832
 #define IDR_M7_DEVICE_PNG   201U
 
 typedef enum kc_job_kind {
@@ -307,6 +332,12 @@ typedef struct kc_gui_job_result {
     wchar_t message[192];
 } kc_gui_job_result_t;
 
+typedef enum kc_toast_kind {
+    KC_TOAST_INFO = 0,
+    KC_TOAST_OK,
+    KC_TOAST_WARN
+} kc_toast_kind_t;
+
 typedef struct kc_gui_app {
     HINSTANCE hinst;
     HWND hwnd;
@@ -332,6 +363,24 @@ typedef struct kc_gui_app {
     HWND tab_pages[KC_GUI_TAB_COUNT];
     kc_gui_card_t page_cards[KC_GUI_TAB_COUNT][8];
     int page_card_count[KC_GUI_TAB_COUNT];
+    RECT page_seg_track[KC_GUI_TAB_COUNT];
+    bool page_has_seg_track[KC_GUI_TAB_COUNT];
+    bool page_seg_in_card[KC_GUI_TAB_COUNT];
+    int subtab_perf;
+    int subtab_sensor;
+    int subtab_macros;
+    int subtab_aim;
+    int subtab_assist;
+    int subtab_cross;
+    int subtab_tools;
+    HWND toast_hwnd;
+    wchar_t toast_text[192];
+    kc_toast_kind_t toast_kind;
+    ULONGLONG toast_until_ms;
+    bool toast_visible;
+    int toast_w;
+    int toast_h;
+    int toast_sh_pad;
     int active_tab;
     int modal_depth;
     wchar_t status_text[256];
@@ -407,12 +456,16 @@ static inline UINT kc_gui_resolve_vk(WPARAM vk, LPARAM lparam) {
     return (UINT)vk;
 }
 
-bool kc_gui_confirm_left_click_change(const kc_gui_app_t *app, uint8_t hw_index, bool keeps_left_click);
+bool kc_gui_left_click_is_locked(const kc_gui_app_t *app);
+bool kc_gui_confirm_left_click_change(kc_gui_app_t *app, uint8_t hw_index, bool keeps_left_click);
 
+void kc_gui_show_toast(kc_gui_app_t *app, kc_toast_kind_t kind, const wchar_t *text);
+void kc_gui_hide_toast(kc_gui_app_t *app);
 void kc_gui_set_status(kc_gui_app_t *app, const wchar_t *text);
 bool kc_gui_enqueue_job(kc_gui_app_t *app, const kc_gui_job_t *job, const wchar_t *status_msg);
 void kc_gui_sync_all_tabs(kc_gui_app_t *app);
 void kc_gui_switch_tab(kc_gui_app_t *app, int tab_idx);
+void kc_gui_recover_hidden_focus(const kc_gui_app_t *app);
 void kc_gui_notify_tray_reload(void);
 void kc_gui_open_hz_tester(kc_gui_app_t *app);
 void kc_gui_open_batt_history(kc_gui_app_t *app);
@@ -440,7 +493,7 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *page_rc);
 void kc_gui_macros_sync(kc_gui_app_t *app);
 bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
 bool kc_gui_macros_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
-void kc_gui_macros_on_dpi_changed(kc_gui_app_t *app);
+void kc_gui_macros_on_dpi_changed(const kc_gui_app_t *app);
 bool kc_gui_macros_handle_record_key(kc_gui_app_t *app, UINT msg, WPARAM vk, LPARAM lparam);
 void kc_gui_macros_on_device_macro_loaded(kc_gui_app_t *app, const kc_m7_macro_t *macro);
 void kc_gui_macros_flush_footer(kc_gui_app_t *app);
@@ -459,7 +512,7 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *page_rc);
 void kc_gui_assist_sync(kc_gui_app_t *app);
 bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
 bool kc_gui_assist_handle_notify(kc_gui_app_t *app, const NMHDR *nm);
-void kc_gui_assist_refresh_running_apps(kc_gui_app_t *app);
+void kc_gui_assist_refresh_running_apps(const kc_gui_app_t *app);
 
 /* Tab 1 Dynamic DPI Modal */
 bool kc_gui_open_dyn_dpi_dialog(kc_gui_app_t *app);

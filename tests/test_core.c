@@ -2428,7 +2428,7 @@ static void test_rawaccel_live_parser(void) {
         kc_test_ra_wr_u32(blob + 32U, 1U);
         uint8_t *m0 = blob + KC_RA_V17_BASE_SIZE;
         kc_test_ra_init_mod(m0, "NaNProf");
-        double nan_val = sqrt(-1.0);
+        double nan_val = nan("");
         kc_test_ra_wr_f64(m0 + 4984U, nan_val);
         KC_CHECK(!kc_ra_parse_driver_blob(blob, sz, 1, 7, 0, &lv) && !lv.live_read_ok &&
                  lv.state == KC_RA_DRV_UNSUPPORTED_VER);

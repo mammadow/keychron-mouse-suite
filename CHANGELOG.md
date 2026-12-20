@@ -2,6 +2,27 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.9.0] - 2026-12-20
+
+### Added & Changed
+- **Smoked Titanium Liquid Glass GUI Icon (`assets/gui.ico`)**: Refreshed multi-resolution application icon matching the redesigned desktop suite.
+- **Calm Studio GUI Redesign (`src/gui_theme.h`, `src/gui_theme.c`, `src/gui_main.c`, `src/gui_state.h`, Tabs 1–8)**:
+  - Introduced left-sidebar navigation rail (`224 px`), streamlined `58 px` header, Dark & warm alabaster Light themes, and seamless composite-rendered segmented pill sub-tabs (`page_seg_track` composited directly inside `KC_BTN_SEG`'s 2× AA buffer, removing square corner ears across all 7 sub-tabbed views).
+  - Added floating per-pixel-alpha pill toast (`KeychronGuiToastWnd`) with SDF capsule mask and symmetric shadow.
+- **Interactive Keychron M7 8K Buttons Diagram (`src/gui_tab_keys.c`)**:
+  - Preserved the real M7 8K photo and strictly its 8 physical buttons with a 5-pass region-clipped 3-row Scroll Wheel stack, centered `ExtCreatePen` wheel badge with per-part highlighting, and smooth cubic Bezier leader line when clamped vertically at narrow widths.
+  - Defaults to an empty selection on open/tab switch with Left-Click Lock enabled (`left_click_lock: 1` persisted in `m7_config.json`), inline `"Unlock Left-Click configuration"` toggle synced with Tab 2, and unified protection against both self-lockout and removing the last Left Click binding on secondary buttons.
+
+### Fixed
+- **Cross-Screen (`src/gui_tab_cross.c`)**: Auto-committed Crossing controls (`IDC_XSCR_KBM_CHK`, `IDC_XSCR_CTRL_CHK`, `IDC_XSCR_EDGE_CB`) via `kc_t7_save_cfg_from_ui` so edits persist across sub-tab switches and `WM_APP_CROSS_UPDATE`.
+- **Narrow `1080×720` Layouts (`src/gui_tab_perf.c`, `src/gui_tab_keys.c`, `src/gui_tab_aim.c`)**: Dynamic DPI stage count subtitle, aligned `34 px` hero DPI stepper, compact bottom DPI buttons, second-row Wired/Wireless polling tabs when narrow, unconditional `MoveWindow` for conditional controls, clean 2-line `20K FPS Competitive` copy, `32 px` `IDC_PERF_LOCK_HINT` height, `"Scroll Enhancements:"` label, toast feedback on `Lock Left Click` / `Apply Scroll Settings`, symmetric Tab 3 card margins with `Capture Key...` on its own row, and dynamic Aim Lab banner height with `78 px` stats box.
+- **Tab 4, 6, & 8 State Bugs (`src/gui_tab_macros.c`, `src/gui_tab_assist.c`, `src/gui_tab_tools.c`)**: Stopped macro recording, flushed footer, and updated status text when switching Tab 4 sub-tabs; removed 1-frame `Start Tray` flicker on Quick Launch; added `suppressing_sync` guards and `"Game Presets (DPI)"` reset to Tab 0 DPI sub-tab on Tab 8.
+- **Toast Lifecycle, Focus & Capture (`src/gui_main.c`, `src/gui_theme.c`, `src/gui_tab_keys.c`)**: Added `kc_gui_toast_can_show` / `kc_gui_toast_current_alpha` / lightweight position-only & alpha-only `UpdateLayeredWindow` updates, hid toasts on minimize/deactivate/disable/Aim Arena, re-rendered on `WM_SETTINGCHANGE`, released slider mouse capture on disable, handled `VK_SPACE` / `VK_RETURN` on the Tab 3 schematic safely, removed duplicate `kc_gui_cross_sync`, and recovered hidden focus across tab/sub-tab switches.
+- **Repo-Wide `cppcheck` Cleanups (`src/cli_main.c`, `src/cross_win.c`, `src/aim_calib.c`, `tests/test_core.c`)**: Guarded `list_interfaces` loops against null `calloc`, added fail-closed `if (!pl)` check before MAC verification, removed redundant `selected_prof_idx`/`selected_input_dpi` assignments, and replaced `sqrt(-1.0)` with `nan("")`.
+
+### Verified
+- MinGW Release, MinGW Debug, and MSVC Release (`/W4 /WX`) builds clean (0 errors, 0 warnings); `ctest` passed **2/2** (`core_tests`, `win_icon_tests`) in both Release builds; 30-file `cppcheck` reported **0 errors and 0 warnings**; live `1080×720` / `1220×780` GUI sweep passed (Dark & Light, GDI delta = 1).
+
 ## [2.8.7] - 2026-12-20
 
 ### Added

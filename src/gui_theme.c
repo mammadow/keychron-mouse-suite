@@ -107,95 +107,107 @@ void kc_theme_init(kc_gui_theme_t *th, bool dark) {
     th->manual_override = manual;
 
     if (dark) {
-        /* Calm Keychron Launcher matte charcoal palette */
-        th->bg_canvas        = RGB(20, 20, 22);
-        th->bg_header        = RGB(16, 16, 18);
-        th->bg_nav           = RGB(24, 24, 27);
-        th->bg_card          = RGB(29, 29, 33);
-        th->bg_card_alt      = RGB(37, 37, 42);
-        th->bg_input         = RGB(22, 22, 25);
-        th->bg_readonly      = RGB(24, 24, 28);
+        /* Calm warm matte slate palette (low-glare, low-halation) */
+        th->bg_canvas        = RGB(29, 31, 37);
+        th->bg_header        = RGB(24, 26, 31);
+        th->bg_nav           = RGB(24, 26, 31);
+        th->bg_nav_active    = RGB(38, 41, 49);
+        th->bg_card          = RGB(36, 39, 46);
+        th->bg_card_alt      = RGB(43, 47, 56);
+        th->bg_input         = RGB(26, 28, 34);
+        th->bg_readonly      = RGB(31, 34, 40);
 
-        th->bg_btn           = RGB(42, 42, 48);
-        th->bg_btn_hover     = RGB(54, 54, 62);
-        th->bg_btn_press     = RGB(34, 34, 39);
-        th->bg_btn_disabled  = RGB(31, 31, 35);
+        th->bg_btn           = RGB(46, 50, 60);
+        th->bg_btn_hover     = RGB(56, 61, 73);
+        th->bg_btn_press     = RGB(38, 42, 50);
+        th->bg_btn_disabled  = RGB(34, 37, 44);
 
-        th->bg_hdr_btn       = RGB(34, 34, 39);
-        th->bg_hdr_btn_hover = RGB(48, 48, 55);
-        th->bg_hdr_btn_press = RGB(26, 26, 30);
+        th->bg_hdr_btn       = RGB(35, 38, 46);
+        th->bg_hdr_btn_hover = RGB(45, 49, 59);
+        th->bg_hdr_btn_press = RGB(30, 33, 40);
 
-        th->border_card      = RGB(46, 46, 53);
-        th->border_ctrl      = RGB(62, 62, 71);
-        th->border_focus     = RGB(255, 107, 58);
+        th->border_card      = RGB(50, 54, 65);
+        th->border_ctrl      = RGB(64, 69, 82);
+        th->border_focus     = RGB(232, 108, 66);
 
-        th->accent           = RGB(255, 107, 58);
-        th->accent_hover     = RGB(255, 128, 84);
-        th->accent_press     = RGB(224, 86, 40);
-        th->accent_soft      = RGB(48, 34, 29);
+        th->accent           = RGB(232, 108, 66);
+        th->accent_hover     = RGB(242, 126, 86);
+        th->accent_press     = RGB(205, 90, 52);
+        th->accent_soft      = RGB(54, 41, 39);
+        th->accent_border    = RGB(132, 74, 58);
 
-        th->danger_bg        = RGB(52, 26, 30);
-        th->danger_hover     = RGB(70, 32, 38);
-        th->danger_press     = RGB(42, 21, 25);
-        th->danger_border    = RGB(140, 52, 60);
-        th->danger_text      = RGB(252, 165, 165);
+        th->danger_bg        = RGB(52, 33, 38);
+        th->danger_hover     = RGB(66, 40, 46);
+        th->danger_press     = RGB(44, 28, 32);
+        th->danger_border    = RGB(122, 62, 70);
+        th->danger_text      = RGB(238, 160, 165);
 
-        th->success          = RGB(34, 197, 138);
-        th->warning          = RGB(245, 185, 45);
-        th->info             = RGB(56, 182, 248);
+        th->success          = RGB(58, 196, 146);
+        th->warning          = RGB(232, 182, 76);
+        th->info             = RGB(88, 178, 232);
 
-        th->text_primary     = RGB(242, 242, 245);
-        th->text_secondary   = RGB(161, 161, 170);
-        th->text_muted       = RGB(113, 113, 122);
+        th->text_primary     = RGB(228, 231, 238);
+        th->text_secondary   = RGB(154, 161, 176);
+        th->text_muted       = RGB(115, 122, 138);
         th->text_on_accent   = RGB(255, 255, 255);
 
-        th->status_bg        = RGB(16, 16, 18);
-        th->status_border    = RGB(40, 40, 46);
+        th->status_bg        = RGB(24, 26, 31);
+        th->status_border    = RGB(45, 49, 59);
+
+        th->bg_seg_track      = RGB(24, 26, 32);
+        th->bg_seg_active     = RGB(64, 70, 84);
+        th->border_seg_active = RGB(104, 112, 130);
     } else {
-        /* Crisp neutral alabaster light palette */
-        th->bg_canvas        = RGB(245, 245, 247);
-        th->bg_header        = RGB(24, 24, 27);
-        th->bg_nav           = RGB(255, 255, 255);
-        th->bg_card          = RGB(255, 255, 255);
-        th->bg_card_alt      = RGB(244, 244, 246);
+        /* Unified warm paper alabaster light palette (no harsh black header) */
+        th->bg_canvas        = RGB(245, 246, 249);
+        th->bg_header        = RGB(236, 238, 243);
+        th->bg_nav           = RGB(236, 238, 243);
+        th->bg_nav_active    = RGB(252, 253, 255);
+        th->bg_card          = RGB(252, 253, 255);
+        th->bg_card_alt      = RGB(241, 243, 248);
         th->bg_input         = RGB(255, 255, 255);
-        th->bg_readonly      = RGB(246, 246, 248);
+        th->bg_readonly      = RGB(246, 247, 250);
 
-        th->bg_btn           = RGB(244, 244, 246);
-        th->bg_btn_hover     = RGB(232, 232, 236);
-        th->bg_btn_press     = RGB(218, 218, 224);
-        th->bg_btn_disabled  = RGB(244, 244, 246);
+        th->bg_btn           = RGB(241, 243, 248);
+        th->bg_btn_hover     = RGB(230, 233, 240);
+        th->bg_btn_press     = RGB(219, 223, 232);
+        th->bg_btn_disabled  = RGB(244, 245, 248);
 
-        th->bg_hdr_btn       = RGB(39, 39, 44);
-        th->bg_hdr_btn_hover = RGB(54, 54, 61);
-        th->bg_hdr_btn_press = RGB(30, 30, 34);
+        th->bg_hdr_btn       = RGB(227, 230, 238);
+        th->bg_hdr_btn_hover = RGB(217, 221, 230);
+        th->bg_hdr_btn_press = RGB(205, 210, 222);
 
-        th->border_card      = RGB(228, 228, 231);
-        th->border_ctrl      = RGB(204, 204, 212);
-        th->border_focus     = RGB(242, 92, 42);
+        th->border_card      = RGB(222, 226, 234);
+        th->border_ctrl      = RGB(198, 204, 216);
+        th->border_focus     = RGB(218, 94, 52);
 
-        th->accent           = RGB(242, 92, 42);
-        th->accent_hover     = RGB(255, 112, 62);
-        th->accent_press     = RGB(212, 74, 28);
-        th->accent_soft      = RGB(255, 240, 234);
+        th->accent           = RGB(218, 94, 52);
+        th->accent_hover     = RGB(234, 110, 68);
+        th->accent_press     = RGB(192, 78, 40);
+        th->accent_soft      = RGB(252, 236, 230);
+        th->accent_border    = RGB(236, 174, 152);
 
-        th->danger_bg        = RGB(254, 242, 242);
-        th->danger_hover     = RGB(254, 226, 226);
-        th->danger_press     = RGB(252, 206, 206);
-        th->danger_border    = RGB(239, 136, 136);
-        th->danger_text      = RGB(185, 28, 28);
+        th->danger_bg        = RGB(253, 242, 242);
+        th->danger_hover     = RGB(252, 228, 228);
+        th->danger_press     = RGB(249, 212, 212);
+        th->danger_border    = RGB(232, 154, 154);
+        th->danger_text      = RGB(178, 44, 48);
 
-        th->success          = RGB(16, 163, 108);
-        th->warning          = RGB(217, 119, 6);
-        th->info             = RGB(14, 140, 214);
+        th->success          = RGB(24, 154, 108);
+        th->warning          = RGB(198, 120, 18);
+        th->info             = RGB(26, 132, 202);
 
-        th->text_primary     = RGB(24, 24, 27);
-        th->text_secondary   = RGB(82, 82, 91);
-        th->text_muted       = RGB(138, 138, 150);
+        th->text_primary     = RGB(30, 34, 42);
+        th->text_secondary   = RGB(88, 95, 110);
+        th->text_muted       = RGB(134, 141, 156);
         th->text_on_accent   = RGB(255, 255, 255);
 
-        th->status_bg        = RGB(238, 238, 242);
-        th->status_border    = RGB(218, 218, 224);
+        th->status_bg        = RGB(236, 238, 243);
+        th->status_border    = RGB(220, 224, 232);
+
+        th->bg_seg_track      = RGB(232, 235, 243);
+        th->bg_seg_active     = RGB(255, 255, 255);
+        th->border_seg_active = RGB(204, 210, 224);
     }
 
     th->br_canvas   = CreateSolidBrush(th->bg_canvas);
@@ -220,7 +232,7 @@ void kc_theme_apply_window_chrome(HWND hwnd, const kc_gui_theme_t *th) {
     }
     DWORD corner = DWMWCP_ROUND;
     g_dwm_set_attr(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-    COLORREF cap = th->dark ? th->bg_header : (COLORREF)DWMWA_COLOR_DEFAULT;
+    COLORREF cap = th->bg_header;
     g_dwm_set_attr(hwnd, DWMWA_CAPTION_COLOR, &cap, sizeof(cap));
 }
 
@@ -398,77 +410,37 @@ void kc_theme_draw_card(HDC hdc, const kc_gui_app_t *app, const kc_gui_card_t *c
         return;
     }
 
-    int radius = kc_scale(app, 10);
-    int pad_x = kc_scale(app, 16);
+    int radius = kc_scale(app, 11);
+    int pad_x = kc_scale(app, 18);
     int hdr_h = kc_scale(app, 38);
 
-    /* Subtle drop shadow edge beneath card for crisp tonal elevation */
-    COLORREF sh_col = kc_theme_blend(RGB(0, 0, 0), th->bg_canvas, th->dark ? 35 : 8);
-    HBRUSH sh_br = CreateSolidBrush(sh_col);
-    HPEN sh_pen = CreatePen(PS_SOLID, 1, sh_col);
-    HGDIOBJ ob = SelectObject(hdc, sh_br);
-    HGDIOBJ op = SelectObject(hdc, sh_pen);
-    RoundRect(hdc, rc->left, rc->top + 1, rc->right, rc->bottom + 2, radius, radius);
-    SelectObject(hdc, ob);
-    SelectObject(hdc, op);
-    DeleteObject(sh_br);
-    DeleteObject(sh_pen);
-
-    HBRUSH br = th->br_card ? th->br_card : CreateSolidBrush(th->bg_card);
-    HPEN pen = CreatePen(PS_SOLID, 1, th->border_card);
-    ob = SelectObject(hdc, br);
-    op = SelectObject(hdc, pen);
-    RoundRect(hdc, rc->left, rc->top, rc->right, rc->bottom, radius, radius);
-    SelectObject(hdc, ob);
-    SelectObject(hdc, op);
-    if (!th->br_card) DeleteObject(br);
-    DeleteObject(pen);
-
-    /* Subtle tinted header band inside rounded card top */
-    HRGN hdr_rgn = CreateRoundRectRgn(rc->left + 1, rc->top + 1, rc->right, rc->top + hdr_h + radius, radius, radius);
-    if (hdr_rgn) {
-        RECT hclip = {rc->left + 1, rc->top + 1, rc->right - 1, rc->top + hdr_h};
-        HRGN rect_rgn = CreateRectRgnIndirect(&hclip);
-        if (rect_rgn) {
-            CombineRgn(hdr_rgn, hdr_rgn, rect_rgn, RGN_AND);
-            COLORREF hbg_col = th->dark
-                ? kc_theme_blend(th->bg_card_alt, th->bg_card, 38)
-                : kc_theme_blend(th->bg_card_alt, th->bg_card, 35);
-            HBRUSH hbr = CreateSolidBrush(hbg_col);
-            FillRgn(hdc, hdr_rgn, hbr);
-            DeleteObject(hbr);
-            DeleteObject(rect_rgn);
-        }
-        DeleteObject(hdr_rgn);
-    }
-
-    /* Delicate top inner sheen in dark mode */
-    if (th->dark) {
-        HPEN spen = CreatePen(PS_SOLID, 1, kc_theme_blend(RGB(255, 255, 255), th->bg_card, 5));
-        op = SelectObject(hdc, spen);
-        MoveToEx(hdc, rc->left + radius / 2 + 2, rc->top + 1, NULL);
-        LineTo(hdc, rc->right - radius / 2 - 2, rc->top + 1);
+    /* Calm border-light rounded card (no drop shadow, tinted band, or repeating orange bar) */
+    kc_aa2x_t aa_c;
+    if (kc_theme_aa2x_begin(&aa_c, hdc, cw, ch, th->bg_canvas)) {
+        HBRUSH br = CreateSolidBrush(th->bg_card);
+        HPEN pen = CreatePen(PS_SOLID, 2, th->border_card);
+        HGDIOBJ ob = SelectObject(aa_c.dc, br);
+        HGDIOBJ op = SelectObject(aa_c.dc, pen);
+        RoundRect(aa_c.dc, 1, 1, cw * 2 - 1, ch * 2 - 1, radius * 2, radius * 2);
+        SelectObject(aa_c.dc, ob);
+        SelectObject(aa_c.dc, op);
+        DeleteObject(br);
+        DeleteObject(pen);
+        kc_theme_aa2x_end(&aa_c, hdc, rc->left, rc->top);
+    } else {
+        HBRUSH br = th->br_card ? th->br_card : CreateSolidBrush(th->bg_card);
+        HPEN pen = CreatePen(PS_SOLID, 1, th->border_card);
+        HGDIOBJ ob = SelectObject(hdc, br);
+        HGDIOBJ op = SelectObject(hdc, pen);
+        RoundRect(hdc, rc->left, rc->top, rc->right, rc->bottom, radius, radius);
+        SelectObject(hdc, ob);
         SelectObject(hdc, op);
-        DeleteObject(spen);
+        if (!th->br_card) DeleteObject(br);
+        DeleteObject(pen);
     }
-
-    /* Slimmer Keychron Orange section marker */
-    int bar_w = kc_scale(app, 3);
-    int bar_h = kc_scale(app, 14);
-    int bar_y = rc->top + (hdr_h - bar_h) / 2 + 1;
-    RECT pill = {rc->left + pad_x, bar_y, rc->left + pad_x + bar_w, bar_y + bar_h};
-    HBRUSH abr = CreateSolidBrush(th->accent);
-    HPEN apen = CreatePen(PS_SOLID, 1, th->accent);
-    ob = SelectObject(hdc, abr);
-    op = SelectObject(hdc, apen);
-    RoundRect(hdc, pill.left, pill.top, pill.right, pill.bottom, bar_w, bar_w);
-    SelectObject(hdc, ob);
-    SelectObject(hdc, op);
-    DeleteObject(abr);
-    DeleteObject(apen);
 
     SetBkMode(hdc, TRANSPARENT);
-    int title_left = rc->left + pad_x + bar_w + kc_scale(app, 9);
+    int title_left = rc->left + pad_x;
     int title_right = rc->right - pad_x;
 
     if (card->subtitle[0] != L'\0') {
@@ -499,10 +471,10 @@ void kc_theme_draw_card(HDC hdc, const kc_gui_app_t *app, const kc_gui_card_t *c
     DrawTextW(hdc, card->title, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     SelectObject(hdc, of);
 
-    HPEN div_pen = CreatePen(PS_SOLID, 1, kc_theme_blend(th->border_card, th->bg_card, 72));
-    op = SelectObject(hdc, div_pen);
-    MoveToEx(hdc, rc->left + 1, rc->top + hdr_h, NULL);
-    LineTo(hdc, rc->right - 1, rc->top + hdr_h);
+    HPEN div_pen = CreatePen(PS_SOLID, 1, kc_theme_blend(th->border_card, th->bg_card, 55));
+    HGDIOBJ op = SelectObject(hdc, div_pen);
+    MoveToEx(hdc, rc->left + pad_x, rc->top + hdr_h, NULL);
+    LineTo(hdc, rc->right - pad_x, rc->top + hdr_h);
     SelectObject(hdc, op);
     DeleteObject(div_pen);
 }
@@ -513,6 +485,7 @@ void kc_theme_draw_card(HDC hdc, const kc_gui_app_t *app, const kc_gui_card_t *c
 
 #define KC_BTN_SUBCLASS_ID 0x4B434254ULL
 #define KC_BTN_STATE_PROP  L"kc_btn_st"
+#define KC_SEG_ACTIVE_PROP L"kc_seg_act"
 #define KC_TOG_SUBCLASS_ID 0x4B435447ULL
 #define KC_TOG_STATE_PROP  L"kc_tog_st"
 #define KC_CB_SUBCLASS_ID  0x4B434342ULL
@@ -627,6 +600,7 @@ static LRESULT CALLBACK kc_btn_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam,
             break;
         case WM_NCDESTROY:
             RemovePropW(hwnd, KC_BTN_STATE_PROP);
+            RemovePropW(hwnd, KC_SEG_ACTIVE_PROP);
             RemoveWindowSubclass(hwnd, kc_btn_subclass_proc, KC_BTN_SUBCLASS_ID);
             break;
         default:
@@ -665,13 +639,187 @@ static COLORREF kc_ctrl_outer_surface(const kc_gui_app_t *app, HWND ctrl) {
 
 static COLORREF kc_btn_outer_surface(const kc_gui_app_t *app, HWND btn, kc_btn_role_t role) {
     const kc_gui_theme_t *th = &app->theme;
-    if (role == KC_BTN_HEADER || role == KC_BTN_THEME_TOGGLE) {
+    if (role == KC_BTN_SEG) {
+        return th->bg_seg_track;
+    }
+    if (role == KC_BTN_HEADER || role == KC_BTN_THEME_TOGGLE || role == KC_BTN_NAV) {
         return th->bg_header;
     }
-    if (role == KC_BTN_NAV) {
-        return th->bg_nav;
-    }
     return kc_ctrl_outer_surface(app, btn);
+}
+
+void kc_theme_set_seg_active(HWND btn, bool active) {
+    if (!btn) {
+        return;
+    }
+    bool cur = (GetPropW(btn, KC_SEG_ACTIVE_PROP) != NULL);
+    if (cur == active) {
+        return;
+    }
+    if (active) {
+        SetPropW(btn, KC_SEG_ACTIVE_PROP, (HANDLE)(uintptr_t)1U);
+    } else {
+        RemovePropW(btn, KC_SEG_ACTIVE_PROP);
+    }
+    InvalidateRect(btn, NULL, FALSE);
+}
+
+void kc_theme_draw_seg_track(HDC hdc, const kc_gui_app_t *app, const RECT *track_rc, COLORREF outer_bg) {
+    if (!hdc || !app || !track_rc) {
+        return;
+    }
+    int w = track_rc->right - track_rc->left;
+    int h = track_rc->bottom - track_rc->top;
+    if (w < 12 || h < 10) {
+        return;
+    }
+    const kc_gui_theme_t *th = &app->theme;
+    kc_aa2x_t aa;
+    if (kc_theme_aa2x_begin(&aa, hdc, w, h, outer_bg)) {
+        HBRUSH br = CreateSolidBrush(th->bg_seg_track);
+        HPEN pen = CreatePen(PS_SOLID, 2, th->border_card);
+        HGDIOBJ ob = SelectObject(aa.dc, br);
+        HGDIOBJ op = SelectObject(aa.dc, pen);
+        RoundRect(aa.dc, 1, 1, w * 2 - 1, h * 2 - 1, h * 2, h * 2);
+        SelectObject(aa.dc, ob);
+        SelectObject(aa.dc, op);
+        DeleteObject(br);
+        DeleteObject(pen);
+        kc_theme_aa2x_end(&aa, hdc, track_rc->left, track_rc->top);
+    } else {
+        HBRUSH br = CreateSolidBrush(th->bg_seg_track);
+        HPEN pen = CreatePen(PS_SOLID, 1, th->border_card);
+        HGDIOBJ ob = SelectObject(hdc, br);
+        HGDIOBJ op = SelectObject(hdc, pen);
+        RoundRect(hdc, track_rc->left, track_rc->top, track_rc->right, track_rc->bottom, h, h);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        DeleteObject(br);
+        DeleteObject(pen);
+    }
+}
+
+static void kc_draw_nav_icon(const kc_gui_app_t *app, HDC hdc, int x, int y, int sz,
+                             int tab_idx, COLORREF bg, COLORREF col) {
+    if (sz < 10) return;
+    kc_aa2x_t aa;
+    if (!kc_theme_aa2x_begin(&aa, hdc, sz, sz, bg)) {
+        return;
+    }
+    int d2 = sz * 2;
+    int w = d2;
+    int h = d2;
+    int pw = (sz >= 20) ? 3 : 2;
+    if (app && app->dpi >= 144U) pw = 3;
+    HPEN pen = CreatePen(PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, pw, col);
+    HBRUSH br_fill = CreateSolidBrush(col);
+    HBRUSH br_bg = CreateSolidBrush(bg);
+    HGDIOBJ op = SelectObject(aa.dc, pen);
+    HGDIOBJ ob = SelectObject(aa.dc, GetStockObject(NULL_BRUSH));
+
+    switch (tab_idx) {
+        case 0: { /* DPI & Polling: two crisp sliders */
+            int y1 = (h * 34) / 100;
+            int y2 = (h * 68) / 100;
+            int l = w / 8;
+            int r = w - l;
+            int k1 = (w * 38) / 100;
+            int k2 = (w * 66) / 100;
+            int kr = w / 8;
+            if (kr < 3) kr = 3;
+            MoveToEx(aa.dc, l, y1, NULL); LineTo(aa.dc, r, y1);
+            MoveToEx(aa.dc, l, y2, NULL); LineTo(aa.dc, r, y2);
+            SelectObject(aa.dc, br_bg);
+            Ellipse(aa.dc, k1 - kr, y1 - kr, k1 + kr, y1 + kr);
+            Ellipse(aa.dc, k2 - kr, y2 - kr, k2 + kr, y2 + kr);
+            break;
+        }
+        case 1: { /* Sensor & Power: clean lightning pulse */
+            POINT pts[6] = {
+                {(w * 56) / 100, (h * 12) / 100},
+                {(w * 24) / 100, (h * 54) / 100},
+                {(w * 50) / 100, (h * 54) / 100},
+                {(w * 44) / 100, (h * 88) / 100},
+                {(w * 76) / 100, (h * 46) / 100},
+                {(w * 50) / 100, (h * 46) / 100}
+            };
+            Polygon(aa.dc, pts, 6);
+            break;
+        }
+        case 2: { /* Buttons: minimal mouse outline + wheel */
+            int ml = (w * 24) / 100;
+            int mr = (w * 76) / 100;
+            int mt = (h * 12) / 100;
+            int mb = (h * 88) / 100;
+            RoundRect(aa.dc, ml, mt, mr, mb, mr - ml, mr - ml);
+            MoveToEx(aa.dc, w / 2, mt + 2, NULL);
+            LineTo(aa.dc, w / 2, (h * 42) / 100);
+            MoveToEx(aa.dc, ml + 2, (h * 42) / 100, NULL);
+            LineTo(aa.dc, mr - 2, (h * 42) / 100);
+            break;
+        }
+        case 3: { /* Macros: 3 staggered timeline bars */
+            int y0 = (h * 26) / 100;
+            int y1 = (h * 50) / 100;
+            int y2 = (h * 74) / 100;
+            MoveToEx(aa.dc, (w * 14) / 100, y0, NULL); LineTo(aa.dc, (w * 64) / 100, y0);
+            MoveToEx(aa.dc, (w * 32) / 100, y1, NULL); LineTo(aa.dc, (w * 86) / 100, y1);
+            MoveToEx(aa.dc, (w * 14) / 100, y2, NULL); LineTo(aa.dc, (w * 52) / 100, y2);
+            SelectObject(aa.dc, br_fill);
+            Ellipse(aa.dc, (w * 72) / 100, y0 - 2, (w * 86) / 100, y0 + 2);
+            break;
+        }
+        case 4: { /* Aim Lab: crosshair ring + ticks */
+            int c = w / 2;
+            int r = (w * 28) / 100;
+            int t1 = r - 2;
+            int t2 = (w * 42) / 100;
+            Ellipse(aa.dc, c - r, c - r, c + r, c + r);
+            MoveToEx(aa.dc, c, c - t2, NULL); LineTo(aa.dc, c, c - t1);
+            MoveToEx(aa.dc, c, c + t1, NULL); LineTo(aa.dc, c, c + t2);
+            MoveToEx(aa.dc, c - t2, c, NULL); LineTo(aa.dc, c - t1, c);
+            MoveToEx(aa.dc, c + t1, c, NULL); LineTo(aa.dc, c + t2, c);
+            break;
+        }
+        case 5: { /* Auto-Switch: 2x2 rounded app grid */
+            int g = (w * 12) / 100;
+            int s = (w * 32) / 100;
+            int r = 4;
+            int p0 = (w - 2 * s - g) / 2;
+            int p1 = p0 + s + g;
+            RoundRect(aa.dc, p0, p0, p0 + s, p0 + s, r, r);
+            RoundRect(aa.dc, p1, p0, p1 + s, p0 + s, r, r);
+            RoundRect(aa.dc, p0, p1, p0 + s, p1 + s, r, r);
+            RoundRect(aa.dc, p1, p1, p1 + s, p1 + s, r, r);
+            break;
+        }
+        case 6: { /* Cross-Screen: two linked displays */
+            int t = (h * 26) / 100;
+            int b = (h * 72) / 100;
+            RoundRect(aa.dc, (w * 8) / 100, t, (w * 42) / 100, b, 4, 4);
+            RoundRect(aa.dc, (w * 58) / 100, t, (w * 92) / 100, b, 4, 4);
+            MoveToEx(aa.dc, (w * 42) / 100, (t + b) / 2, NULL);
+            LineTo(aa.dc, (w * 58) / 100, (t + b) / 2);
+            break;
+        }
+        default: { /* Tools: 3-bar equalizer/diagnostics */
+            int b = (h * 82) / 100;
+            int x0 = (w * 24) / 100;
+            int x1 = w / 2;
+            int x2 = (w * 76) / 100;
+            MoveToEx(aa.dc, x0, b, NULL); LineTo(aa.dc, x0, (h * 44) / 100);
+            MoveToEx(aa.dc, x1, b, NULL); LineTo(aa.dc, x1, (h * 20) / 100);
+            MoveToEx(aa.dc, x2, b, NULL); LineTo(aa.dc, x2, (h * 36) / 100);
+            break;
+        }
+    }
+
+    SelectObject(aa.dc, ob);
+    SelectObject(aa.dc, op);
+    DeleteObject(br_bg);
+    DeleteObject(br_fill);
+    DeleteObject(pen);
+    kc_theme_aa2x_end(&aa, hdc, x, y);
 }
 
 static void kc_draw_theme_icon(const kc_gui_app_t *app, HDC hdc, const RECT *rc,
@@ -786,55 +934,179 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     if (role == KC_BTN_NAV) {
         int tab_idx = (int)(dis->CtlID - IDC_NAV_TAB_0);
         bool active = (app->active_tab == tab_idx);
-        COLORREF fill = active ? (hover ? th->bg_card_alt : th->bg_nav)
-                               : (pressed ? th->bg_card_alt : (hover ? th->bg_card_alt : th->bg_nav));
-        if (hover || active) {
-            RECT pill = {kc_scale(app, 2), kc_scale(app, 4), w - kc_scale(app, 2), h - kc_scale(app, 5)};
-            HBRUSH pbr = CreateSolidBrush(fill);
-            HPEN ppen = CreatePen(PS_SOLID, 1, fill);
-            HGDIOBJ ob = SelectObject(mem, pbr);
-            HGDIOBJ op = SelectObject(mem, ppen);
-            RoundRect(mem, pill.left, pill.top, pill.right, pill.bottom, kc_scale(app, 6), kc_scale(app, 6));
-            SelectObject(mem, ob);
-            SelectObject(mem, op);
-            DeleteObject(pbr);
-            DeleteObject(ppen);
+        COLORREF fill = active ? th->bg_nav_active
+                               : (pressed ? kc_theme_blend(th->bg_nav_active, th->bg_header, 80)
+                                          : (hover ? kc_theme_blend(th->bg_nav_active, th->bg_header, 58)
+                                                   : th->bg_header));
+        COLORREF pill_bd = active ? (th->dark ? kc_theme_blend(th->border_ctrl, th->bg_nav_active, 55)
+                                              : th->border_card)
+                                  : fill;
+        if (hover || active || pressed) {
+            int px0 = kc_scale(app, 10);
+            int py0 = kc_scale(app, 2);
+            int pw_p = w - 2 * px0;
+            int ph_p = h - 2 * py0;
+            int rad_p = kc_scale(app, 8);
+            kc_aa2x_t aa_nav;
+            if (pw_p > 4 && ph_p > 4 && kc_theme_aa2x_begin(&aa_nav, dis->hDC, pw_p, ph_p, th->bg_header)) {
+                HBRUSH pbr = CreateSolidBrush(fill);
+                HPEN ppen = CreatePen(PS_SOLID, active ? 2 : 1, pill_bd);
+                HGDIOBJ ob = SelectObject(aa_nav.dc, pbr);
+                HGDIOBJ op = SelectObject(aa_nav.dc, ppen);
+                RoundRect(aa_nav.dc, 1, 1, pw_p * 2 - 1, ph_p * 2 - 1, rad_p * 2, rad_p * 2);
+                SelectObject(aa_nav.dc, ob);
+                SelectObject(aa_nav.dc, op);
+                DeleteObject(pbr);
+                DeleteObject(ppen);
+                kc_theme_aa2x_end(&aa_nav, mem, px0, py0);
+            } else {
+                RECT pill = {px0, py0, w - px0, h - py0};
+                HBRUSH pbr = CreateSolidBrush(fill);
+                HPEN ppen = CreatePen(PS_SOLID, 1, pill_bd);
+                HGDIOBJ ob = SelectObject(mem, pbr);
+                HGDIOBJ op = SelectObject(mem, ppen);
+                RoundRect(mem, pill.left, pill.top, pill.right, pill.bottom, rad_p, rad_p);
+                SelectObject(mem, ob);
+                SelectObject(mem, op);
+                DeleteObject(pbr);
+                DeleteObject(ppen);
+            }
         }
         if (active) {
-            int bar_h = kc_scale(app, 3);
-            int pad_b = kc_scale(app, 8);
-            RECT bar = {pad_b, h - bar_h, w - pad_b, h};
+            int bar_w = kc_scale(app, 3);
+            if (bar_w < 3) bar_w = 3;
+            int bar_h = kc_scale(app, 16);
+            int bx = kc_scale(app, 10);
+            int by = (h - bar_h) / 2;
             HBRUSH abr = CreateSolidBrush(th->accent);
             HPEN apen = CreatePen(PS_SOLID, 1, th->accent);
             HGDIOBJ ob = SelectObject(mem, abr);
             HGDIOBJ op = SelectObject(mem, apen);
-            RoundRect(mem, bar.left, bar.top, bar.right, bar.bottom + bar_h, bar_h, bar_h);
+            RoundRect(mem, bx, by, bx + bar_w, by + bar_h, bar_w, bar_w);
             SelectObject(mem, ob);
             SelectObject(mem, op);
             DeleteObject(abr);
             DeleteObject(apen);
-        } else {
-            HPEN bpen = CreatePen(PS_SOLID, 1, th->border_card);
-            HGDIOBJ op = SelectObject(mem, bpen);
-            MoveToEx(mem, 0, h - 1, NULL);
-            LineTo(mem, w, h - 1);
-            SelectObject(mem, op);
-            DeleteObject(bpen);
         }
+
+        int icon_sz = kc_scale(app, 16);
+        int icon_x = kc_scale(app, 20);
+        int icon_y = (h - icon_sz) / 2;
+        COLORREF ic_col = active ? th->accent : (hover ? th->text_primary : th->text_secondary);
+        kc_draw_nav_icon(app, mem, icon_x, icon_y, icon_sz, tab_idx,
+                         (hover || active || pressed) ? fill : th->bg_header, ic_col);
 
         wchar_t txt[64] = L"";
         GetWindowTextW(dis->hwndItem, txt, 64);
         SetBkMode(mem, TRANSPARENT);
         HFONT of = (HFONT)SelectObject(mem, active ? app->font_bold : app->font_ui);
         SetTextColor(mem, active ? th->text_primary : (hover ? th->text_primary : th->text_secondary));
-        RECT trc = {0, 0, w, h - kc_scale(app, 2)};
-        DrawTextW(mem, txt, -1, &trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        RECT trc = {icon_x + icon_sz + kc_scale(app, 10), 0, w - kc_scale(app, 14), h};
+        DrawTextW(mem, txt, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         SelectObject(mem, of);
         if (focused && !disabled && (dis->itemState & ODS_NOFOCUSRECT) == 0U) {
-            RECT frc = {kc_scale(app, 4), kc_scale(app, 5), w - kc_scale(app, 4), h - kc_scale(app, 6)};
+            RECT frc = {kc_scale(app, 12), kc_scale(app, 4), w - kc_scale(app, 12), h - kc_scale(app, 4)};
             DrawFocusRect(mem, &frc);
         }
 
+        BitBlt(dis->hDC, rc->left, rc->top, w, h, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, obmp);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        return true;
+    }
+
+    if (role == KC_BTN_SEG) {
+        bool seg_active = (GetPropW(dis->hwndItem, KC_SEG_ACTIVE_PROP) != NULL);
+        COLORREF fill = seg_active
+            ? th->bg_seg_active
+            : (pressed ? th->bg_nav_active
+                       : (hover ? th->bg_nav_active : th->bg_seg_track));
+        COLORREF bd_seg = seg_active ? th->border_seg_active : fill;
+        if (focused && !disabled && !seg_active) {
+            bd_seg = th->border_focus;
+        }
+        HWND parent = GetParent(dis->hwndItem);
+        int pidx = parent ? GetDlgCtrlID(parent) : -1;
+        bool has_track = (pidx >= 0 && pidx < KC_GUI_TAB_COUNT && app->page_has_seg_track[pidx]);
+        COLORREF page_bg = (has_track && app->page_seg_in_card[pidx]) ? th->bg_card : th->bg_canvas;
+        RECT tr = {0, 0, w, h};
+        if (has_track) {
+            tr = app->page_seg_track[pidx];
+            MapWindowPoints(parent, dis->hwndItem, (POINT *)&tr, 2);
+        }
+        int tr_h = tr.bottom - tr.top;
+        bool draw_pill = seg_active || hover || pressed || (focused && !disabled);
+        int rad_s = h;
+        kc_aa2x_t aa_seg;
+        if (kc_theme_aa2x_begin(&aa_seg, dis->hDC, w, h, has_track ? page_bg : th->bg_seg_track)) {
+            if (has_track && tr_h >= 10) {
+                HBRUSH tbr = CreateSolidBrush(th->bg_seg_track);
+                HPEN tpen = CreatePen(PS_SOLID, 2, th->border_card);
+                HGDIOBJ otb = SelectObject(aa_seg.dc, tbr);
+                HGDIOBJ otp = SelectObject(aa_seg.dc, tpen);
+                RoundRect(aa_seg.dc, tr.left * 2 + 1, tr.top * 2 + 1,
+                          tr.right * 2 - 1, tr.bottom * 2 - 1, tr_h * 2, tr_h * 2);
+                SelectObject(aa_seg.dc, otb);
+                SelectObject(aa_seg.dc, otp);
+                DeleteObject(tbr);
+                DeleteObject(tpen);
+            }
+            if (draw_pill) {
+                HBRUSH sbr = CreateSolidBrush(fill);
+                HPEN spen = CreatePen(PS_SOLID, 2, bd_seg);
+                HGDIOBJ ob = SelectObject(aa_seg.dc, sbr);
+                HGDIOBJ op = SelectObject(aa_seg.dc, spen);
+                RoundRect(aa_seg.dc, 1, 1, w * 2 - 1, h * 2 - 1, rad_s * 2, rad_s * 2);
+                SelectObject(aa_seg.dc, ob);
+                SelectObject(aa_seg.dc, op);
+                DeleteObject(sbr);
+                DeleteObject(spen);
+            }
+            kc_theme_aa2x_end(&aa_seg, mem, 0, 0);
+        } else {
+            HBRUSH bg_br = CreateSolidBrush(has_track ? page_bg : th->bg_seg_track);
+            FillRect(mem, &lrc, bg_br);
+            DeleteObject(bg_br);
+            if (has_track && tr_h >= 10) {
+                HBRUSH tbr = CreateSolidBrush(th->bg_seg_track);
+                HPEN tpen = CreatePen(PS_SOLID, 1, th->border_card);
+                HGDIOBJ otb = SelectObject(mem, tbr);
+                HGDIOBJ otp = SelectObject(mem, tpen);
+                RoundRect(mem, tr.left, tr.top, tr.right, tr.bottom, tr_h, tr_h);
+                SelectObject(mem, otb);
+                SelectObject(mem, otp);
+                DeleteObject(tbr);
+                DeleteObject(tpen);
+            }
+            if (draw_pill) {
+                HBRUSH sbr = CreateSolidBrush(fill);
+                HPEN spen = CreatePen(PS_SOLID, 1, bd_seg);
+                HGDIOBJ ob = SelectObject(mem, sbr);
+                HGDIOBJ op = SelectObject(mem, spen);
+                RoundRect(mem, 0, 0, w, h, rad_s, rad_s);
+                SelectObject(mem, ob);
+                SelectObject(mem, op);
+                DeleteObject(sbr);
+                DeleteObject(spen);
+            }
+        }
+
+        wchar_t stxt[96] = L"";
+        GetWindowTextW(dis->hwndItem, stxt, 96);
+        SetBkMode(mem, TRANSPARENT);
+        HFONT of = (HFONT)SelectObject(mem, seg_active ? app->font_bold : app->font_ui);
+        SetTextColor(mem, seg_active
+                              ? (th->dark ? RGB(244, 246, 250) : RGB(24, 28, 36))
+                              : (hover ? th->text_primary : th->text_secondary));
+        RECT trc = {kc_scale(app, 6), 0, w - kc_scale(app, 6), h};
+        DrawTextW(mem, stxt, -1, &trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SelectObject(mem, of);
+
+        if (focused && !disabled && (dis->itemState & ODS_NOFOCUSRECT) == 0U) {
+            RECT frc = {kc_scale(app, 6), kc_scale(app, 4), w - kc_scale(app, 6), h - kc_scale(app, 4)};
+            DrawFocusRect(mem, &frc);
+        }
         BitBlt(dis->hDC, rc->left, rc->top, w, h, mem, 0, 0, SRCCOPY);
         SelectObject(mem, obmp);
         DeleteObject(bmp);
@@ -870,16 +1142,29 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
                 fg = th->danger_text;
             }
             break;
+        case KC_BTN_TONAL:
+            if (disabled) {
+                bg = th->bg_btn_disabled;
+                bd = th->border_card;
+                fg = th->text_muted;
+            } else {
+                bg = pressed ? kc_theme_blend(th->accent, th->bg_card, 28)
+                             : (hover ? kc_theme_blend(th->accent, th->bg_card, 20)
+                                      : th->accent_soft);
+                bd = hover ? th->accent : th->accent_border;
+                fg = th->dark ? RGB(246, 146, 110) : th->accent_press;
+            }
+            break;
         case KC_BTN_HEADER:
         case KC_BTN_THEME_TOGGLE:
             if (disabled) {
-                bg = RGB(26, 26, 30);
-                bd = RGB(44, 44, 50);
-                fg = RGB(108, 108, 118);
+                bg = th->bg_header;
+                bd = th->border_card;
+                fg = th->text_muted;
             } else {
                 bg = pressed ? th->bg_hdr_btn_press : (hover ? th->bg_hdr_btn_hover : th->bg_hdr_btn);
-                bd = hover ? RGB(104, 104, 116) : RGB(60, 60, 68);
-                fg = RGB(242, 242, 245);
+                bd = hover ? th->border_ctrl : th->border_card;
+                fg = th->text_primary;
             }
             break;
         case KC_BTN_SUBTLE:
@@ -889,7 +1174,7 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
                 fg = th->text_muted;
             } else {
                 bg = pressed ? th->bg_btn_press : (hover ? th->bg_btn_hover : th->bg_card_alt);
-                bd = hover ? th->accent : th->border_ctrl;
+                bd = hover ? kc_theme_blend(th->text_secondary, th->border_ctrl, 45) : th->border_ctrl;
                 fg = th->text_primary;
             }
             break;
@@ -901,7 +1186,7 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
                 fg = th->text_muted;
             } else {
                 bg = pressed ? th->bg_btn_press : (hover ? th->bg_btn_hover : th->bg_btn);
-                bd = hover ? th->border_focus : th->border_ctrl;
+                bd = hover ? kc_theme_blend(th->text_secondary, th->border_ctrl, 45) : th->border_ctrl;
                 fg = th->text_primary;
             }
             break;
@@ -940,13 +1225,29 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     }
 
     if (role == KC_BTN_THEME_TOGGLE) {
-        kc_draw_theme_icon(app, mem, &lrc, th->dark, bg,
-                           th->dark ? RGB(251, 191, 36) : RGB(226, 232, 240));
+        int ic_sz = kc_scale(app, 18);
+        if (w >= kc_scale(app, 58)) {
+            int ix = kc_scale(app, 10);
+            int iy = (h - ic_sz) / 2;
+            RECT irc = {ix, iy, ix + ic_sz, iy + ic_sz};
+            kc_draw_theme_icon(app, mem, &irc, th->dark, bg,
+                               th->dark ? RGB(236, 188, 86) : RGB(84, 96, 122));
+            SetBkMode(mem, TRANSPARENT);
+            HFONT of = (HFONT)SelectObject(mem, app->font_small);
+            SetTextColor(mem, fg);
+            RECT trc = {ix + ic_sz + kc_scale(app, 4), 0, w - kc_scale(app, 8), h};
+            DrawTextW(mem, th->dark ? L"Light" : L"Dark", -1, &trc,
+                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(mem, of);
+        } else {
+            kc_draw_theme_icon(app, mem, &lrc, th->dark, bg,
+                               th->dark ? RGB(236, 188, 86) : RGB(84, 96, 122));
+        }
     } else {
         wchar_t txt[128] = L"";
         GetWindowTextW(dis->hwndItem, txt, 128);
         SetBkMode(mem, TRANSPARENT);
-        HFONT use_font = (role == KC_BTN_PRIMARY) ? app->font_bold
+        HFONT use_font = (role == KC_BTN_PRIMARY || role == KC_BTN_TONAL) ? app->font_bold
                        : (role == KC_BTN_SUBTLE ? app->font_small : app->font_ui);
         HFONT of = (HFONT)SelectObject(mem, use_font);
         SetTextColor(mem, fg);
@@ -1214,8 +1515,9 @@ static LRESULT CALLBACK kc_toggle_subclass_proc(HWND hwnd, UINT msg, WPARAM wpar
             COLORREF ind_bd = checked ? ind_fill
                             : ((hover || focus) && enabled ? th->accent : th->border_ctrl);
 
-            int iw = box + 4;
-            int ih = box + 4;
+            int isz = box + 4;
+            int iw = isz;
+            int ih = isz;
             kc_aa2x_t aa_ind;
             if (kc_theme_aa2x_begin(&aa_ind, hdc, iw, ih, outer_bg)) {
                 int ox = 4;
@@ -1427,7 +1729,8 @@ static LRESULT CALLBACK kc_combo_subclass_proc(HWND hwnd, UINT msg, WPARAM wpara
             DeleteObject(pbg);
 
             COLORREF fill = enabled ? th->bg_input : th->bg_btn_disabled;
-            COLORREF bd = !enabled ? th->border_card : (focus ? th->border_focus : (hover ? th->accent : th->border_ctrl));
+            COLORREF bd = !enabled ? th->border_card : (focus ? th->border_focus
+                            : (hover ? kc_theme_blend(th->text_secondary, th->border_ctrl, 45) : th->border_ctrl));
             int rad = kc_scale(app, 6);
             int arrow_area = kc_scale(app, 22);
             kc_aa2x_t aa_cb;
@@ -2042,7 +2345,6 @@ static void kc_sl_paint(HWND hwnd, const kc_gui_app_t *app, kc_slider_state_t *s
     int cx = track_l + (int)((double)span * frac + 0.5);
 
     static const uint16_t k_tick_vals[7] = {50U, 400U, 800U, 1600U, 4000U, 10000U, 30000U};
-    static const wchar_t *k_tick_lbls[7] = {L"50", L"400", L"800", L"1600", L"4K", L"10K", L"30K"};
 
     HDC mem = CreateCompatibleDC(hdc);
     HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
@@ -2174,6 +2476,7 @@ static void kc_sl_paint(HWND hwnd, const kc_gui_app_t *app, kc_slider_state_t *s
 
     /* Crisp 1x ClearType scale labels under DPI groove */
     if (show_ticks) {
+        static const wchar_t *k_tick_lbls[7] = {L"50", L"400", L"800", L"1600", L"4K", L"10K", L"30K"};
         uint16_t min_d = st->min_dpi ? st->min_dpi : 50U;
         uint16_t max_d = st->max_dpi >= 400U ? st->max_dpi : 30000U;
         SetBkMode(mem, TRANSPARENT);
@@ -2316,9 +2619,14 @@ static LRESULT CALLBACK kc_slider_subclass_proc(HWND hwnd, UINT msg, WPARAM wpar
             InvalidateRect(hwnd, NULL, FALSE);
             break;
         case WM_ENABLE:
-            if (!wparam && st) {
-                st->hover = false;
-                st->dragging = false;
+            if (!wparam) {
+                if (GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
+                if (st) {
+                    st->hover = false;
+                    st->dragging = false;
+                }
             }
             InvalidateRect(hwnd, NULL, FALSE);
             break;

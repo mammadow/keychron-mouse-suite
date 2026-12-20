@@ -1604,13 +1604,9 @@ bool kc_ra_parse_driver_blob(const uint8_t *buf,
         out->m7_only_scope = (out->default_disabled && out->other_enabled_devices == 0U);
     } else if (m7_disabled_devices > 0U || out->default_disabled) {
         m7_effective = false;
-        selected_prof_idx = 0U;
-        selected_input_dpi = default_dpi;
         out->m7_only_scope = false;
     } else {
         m7_effective = true;
-        selected_prof_idx = 0U;
-        selected_input_dpi = default_dpi;
         out->m7_only_scope = false;
     }
 

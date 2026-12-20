@@ -2086,16 +2086,25 @@ static DWORD WINAPI kc_cross_tcp_proc(LPVOID param) {
 
             uint32_t plain_len = plen;
             if (expect_mac) {
+                if (!pl) {
+                    kc_secure_zero(rx_enc, sizeof(rx_enc));
+                    kc_secure_zero(rx_mac, sizeof(rx_mac));
+                    EnterCriticalSection(&eng->lock);
+                    if (eng->peer_sock == ps) {
+                        kc_cross_close_peer_socket_locked(eng, "Missing frame payload");
+                    }
+                    LeaveCriticalSection(&eng->lock);
+                    kc_cross_notify_ui(eng);
+                    continue;
+                }
                 plain_len = plen - KC_CROSS_MAC_LEN;
                 uint8_t calc_mac[KC_CROSS_MAC_LEN];
                 kc_cross_frame_mac(rx_mac, rseq, mtype, pl, (size_t)plain_len, calc_mac);
                 bool mac_ok = kc_ct_memeq(calc_mac, pl + plain_len, KC_CROSS_MAC_LEN);
                 kc_secure_zero(calc_mac, sizeof(calc_mac));
                 if (!mac_ok) {
-                    if (pl) {
-                        kc_secure_zero(pl, (size_t)plen + 1U);
-                        free(pl);
-                    }
+                    kc_secure_zero(pl, (size_t)plen + 1U);
+                    free(pl);
                     kc_secure_zero(rx_enc, sizeof(rx_enc));
                     kc_secure_zero(rx_mac, sizeof(rx_mac));
                     EnterCriticalSection(&eng->lock);

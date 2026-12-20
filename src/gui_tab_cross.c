@@ -40,15 +40,19 @@ bool kc_gui_cross_create_page(kc_gui_app_t *app) {
     wcsncpy(app->page_cards[6][0].subtitle, L"UDP 47470 Discovery \x00B7 TCP 47471 HMAC-SHA256", 63);
     app->page_cards[6][0].subtitle[63] = L'\0';
 
-    wcsncpy(app->page_cards[6][1].title, L"Nearby LAN Hosts & Edge Routing", 95);
+    wcsncpy(app->page_cards[6][1].title, L"Nearby LAN Hosts", 95);
     app->page_cards[6][1].title[95] = L'\0';
-    wcsncpy(app->page_cards[6][1].subtitle, L"Seamless Cursor & Keyboard Sharing", 63);
+    wcsncpy(app->page_cards[6][1].subtitle, L"Seamless Cursor & Keyboard", 63);
     app->page_cards[6][1].subtitle[63] = L'\0';
 
-    wcsncpy(app->page_cards[6][2].title, L"Clipboard Sync, File Drop & Trusted Hosts", 95);
+    wcsncpy(app->page_cards[6][2].title, L"Clipboard & Files", 95);
     app->page_cards[6][2].title[95] = L'\0';
     wcsncpy(app->page_cards[6][2].subtitle, L"Zero-Cloud LAN Transfer", 63);
     app->page_cards[6][2].subtitle[63] = L'\0';
+
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Connect & Crossing", BS_OWNERDRAW | WS_TABSTOP, IDC_SEG_T7_CONN), app, KC_BTN_SEG);
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Clipboard & Files", BS_OWNERDRAW | WS_TABSTOP, IDC_SEG_T7_XFER), app, KC_BTN_SEG);
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Trusted Devices", BS_OWNERDRAW | WS_TABSTOP, IDC_SEG_T7_TRUST), app, KC_BTN_SEG);
 
     kc_mk7(p6, hi, fui, L"STATIC", L"", SS_OWNERDRAW, IDC_XSCR_DIAGRAM);
     kc_mk7(p6, hi, fui, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDC_XSCR_STATUS_LBL);
@@ -78,7 +82,7 @@ bool kc_gui_cross_create_page(kc_gui_app_t *app) {
     col.pszText = L"Port";       col.cx = kc_scale(app, 60);  ListView_InsertColumn(lv_peers, 2, &col);
     col.pszText = L"State";      col.cx = kc_scale(app, 100); ListView_InsertColumn(lv_peers, 3, &col);
 
-    kc_mk7(p6, hi, fui, L"STATIC", L"Target IP / Port:", SS_LEFT, IDC_XSCR_IP_LBL);
+    kc_mk7(p6, hi, fui, L"STATIC", L"IP / Port:", SS_LEFT, IDC_XSCR_IP_LBL);
     HWND ip_ed = kc_mk7(p6, hi, fui, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, IDC_XSCR_IP_ED);
     kc_theme_attach_edit(ip_ed, app);
     HWND pt_ed = kc_mk7(p6, hi, fui, L"EDIT", L"47471", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_CENTER, IDC_XSCR_PORT_ED);
@@ -91,7 +95,7 @@ bool kc_gui_cross_create_page(kc_gui_app_t *app) {
 
     kc_theme_attach_toggle(kc_mk7(p6, hi, fui, L"BUTTON", L"Enable Mouse && Keyboard Crossing",
                                   BS_AUTOCHECKBOX | WS_TABSTOP, IDC_XSCR_KBM_CHK), app);
-    kc_mk7(p6, hi, fui, L"STATIC", L"Remote Edge:", SS_LEFT, IDC_XSCR_DIR_LBL);
+    kc_mk7(p6, hi, fui, L"STATIC", L"Edge:", SS_LEFT, IDC_XSCR_DIR_LBL);
     HWND edge_cb = kc_mk7(p6, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_XSCR_EDGE_CB);
     SendMessageW(edge_cb, CB_ADDSTRING, 0, (LPARAM)L"Off (Hotkey Only)");
     SendMessageW(edge_cb, CB_ADDSTRING, 0, (LPARAM)L"Left Edge");
@@ -114,13 +118,13 @@ bool kc_gui_cross_create_page(kc_gui_app_t *app) {
     kc_theme_attach_toggle(kc_mk7(p6, hi, fui, L"BUTTON", L"Allow Files",
                                   BS_AUTOCHECKBOX | WS_TABSTOP, IDC_XSCR_FILE_CHK), app);
 
-    kc_theme_attach_button(kc_mk7(p6, hi, fb, L"BUTTON", L"Save Settings", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_APPLY_CFG),
-                           app, KC_BTN_PRIMARY);
-    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Sync Clipboard", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_SEND_CLIP),
+    kc_theme_attach_button(kc_mk7(p6, hi, fb, L"BUTTON", L"Save", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_APPLY_CFG),
+                           app, KC_BTN_TONAL);
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Sync Clip", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_SEND_CLIP),
                            app, KC_BTN_SECONDARY);
-    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Send File...", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_SEND_FILE),
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Send File", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_SEND_FILE),
                            app, KC_BTN_SECONDARY);
-    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Downloads", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_OPEN_RX),
+    kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Folder", BS_OWNERDRAW | WS_TABSTOP, IDC_XSCR_OPEN_RX),
                            app, KC_BTN_SUBTLE);
     kc_mk7(p6, hi, app->font_small, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDC_XSCR_DROP_LBL);
 
@@ -140,133 +144,211 @@ bool kc_gui_cross_create_page(kc_gui_app_t *app) {
     return true;
 }
 
+static void kc_t7_apply_subtab_vis(const kc_gui_app_t *app, bool pairing_active) {
+    if (!app || !app->tab_pages[6]) return;
+    int s0 = (app->subtab_cross == 0) ? SW_SHOW : SW_HIDE;
+    int s1 = (app->subtab_cross == 1) ? SW_SHOW : SW_HIDE;
+    int s2 = (app->subtab_cross == 2) ? SW_SHOW : SW_HIDE;
+    int sp = (app->subtab_cross == 0 && pairing_active) ? SW_SHOW : SW_HIDE;
+
+    kc_theme_set_seg_active(kc_t7((kc_gui_app_t *)app, IDC_SEG_T7_CONN), app->subtab_cross == 0);
+    kc_theme_set_seg_active(kc_t7((kc_gui_app_t *)app, IDC_SEG_T7_XFER), app->subtab_cross == 1);
+    kc_theme_set_seg_active(kc_t7((kc_gui_app_t *)app, IDC_SEG_T7_TRUST), app->subtab_cross == 2);
+
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_DIAGRAM), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_STATUS_LBL), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_TOGGLE_REM), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_PAIR_LBL), sp);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_PIN_ED), sp);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_PAIR_OK), sp);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_PAIR_NO), sp);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_PEERS_LV), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_IP_LBL), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_IP_ED), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_PORT_ED), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_CONNECT_BTN), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_DISCONN_BTN), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_KBM_CHK), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_DIR_LBL), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_EDGE_CB), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_CTRL_CHK), s0);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_HOTKEY_LBL), s0);
+
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_CLIP_CHK), s1);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_ACLIP_CHK), s1);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_FILE_CHK), s1);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_APPLY_CFG), s1);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_SEND_CLIP), s1);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_SEND_FILE), s1);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_OPEN_RX), s1);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_DROP_LBL), s1);
+
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_TRUST_LV), s2);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_TRUST_DEL), s2);
+    ShowWindow(kc_t7((kc_gui_app_t *)app, IDC_XSCR_TRUST_CLR), s2);
+}
+
 void kc_gui_cross_layout(kc_gui_app_t *app, const RECT *page_rc) {
-    int pad = kc_scale(app, 14);
-    int gap = kc_scale(app, 12);
+    int pad = kc_scale(app, 18);
+    int gap = kc_scale(app, 14);
     int w = (page_rc->right - page_rc->left) - 2 * pad;
-    int h = (page_rc->bottom - page_rc->top) - 2 * pad;
-    int min_w = kc_scale(app, 400);
-    if (w < min_w) w = min_w;
+    if (w < kc_scale(app, 400)) w = kc_scale(app, 400);
+
+    int seg_y = kc_scale(app, 12);
+    int seg_h = kc_scale(app, 36);
+    int seg_pad = kc_scale(app, 4);
+    int content_y = seg_y + seg_h + kc_scale(app, 14);
+    int h = (page_rc->bottom - page_rc->top) - content_y - kc_scale(app, 14);
+    if (h < kc_scale(app, 360)) h = kc_scale(app, 360);
+
+    int sbw = kc_scale(app, 162);
+    int stw = sbw * 3 + seg_pad * 2 + kc_scale(app, 8);
+    app->page_has_seg_track[6] = true;
+    app->page_seg_in_card[6] = false;
+    app->page_seg_track[6] = (RECT){pad, seg_y, pad + stw, seg_y + seg_h};
+    for (int i = 0; i < 3; ++i) {
+        MoveWindow(kc_t7(app, IDC_SEG_T7_CONN + i),
+                   pad + seg_pad + i * (sbw + kc_scale(app, 4)),
+                   seg_y + seg_pad, sbw, seg_h - seg_pad * 2, TRUE);
+    }
+
+    bool pairing_active = false;
+    if (app->cross) {
+        kc_cross_ui_snapshot_t tmp;
+        kc_cross_engine_get_snapshot(app->cross, &tmp);
+        pairing_active = tmp.incoming_pair || tmp.outgoing_pair;
+    }
 
     UINT dpi = (app->dpi >= 96U) ? app->dpi : 96U;
     int vscr_w = GetSystemMetricsForDpi(SM_CXVSCROLL, dpi);
-
-    int top_h = kc_scale(app, 192);
-    int bot_y = pad + top_h + gap;
-    int bot_h = h - top_h - gap;
-    if (bot_h < kc_scale(app, 280)) bot_h = kc_scale(app, 280);
-    int lw = (w - gap) / 2;
-    int rw = w - gap - lw;
-    int rx = pad + lw + gap;
-
-    SetRect(&app->page_cards[6][0].rc, pad, pad, pad + w, pad + top_h);
-    SetRect(&app->page_cards[6][1].rc, pad, bot_y, pad + lw, bot_y + bot_h);
-    SetRect(&app->page_cards[6][2].rc, rx, bot_y, rx + rw, bot_y + bot_h);
-
-    int m = kc_scale(app, 16);
+    int m = kc_scale(app, 18);
     int cx = pad + m;
     int cw = w - 2 * m;
-    int cy = pad + kc_scale(app, 48);
 
-    MoveWindow(kc_t7(app, IDC_XSCR_DIAGRAM), cx, cy, cw, kc_scale(app, 78), TRUE);
-    cy += kc_scale(app, 84);
-    MoveWindow(kc_t7(app, IDC_XSCR_STATUS_LBL), cx, cy, cw, kc_scale(app, 18), TRUE);
-    cy += kc_scale(app, 22);
+    if (app->subtab_cross == 0) {
+        int top_h = pairing_active ? kc_scale(app, 196) : kc_scale(app, 162);
+        int bot_y = content_y + top_h + gap;
+        int bot_h = h - top_h - gap;
+        if (bot_h < kc_scale(app, 210)) bot_h = kc_scale(app, 210);
 
-    MoveWindow(kc_t7(app, IDC_XSCR_PAIR_LBL), cx, cy + kc_scale(app, 4), kc_scale(app, 286), kc_scale(app, 20), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_PIN_ED), cx + kc_scale(app, 290), cy, kc_scale(app, 86), kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_PAIR_OK), cx + kc_scale(app, 384), cy, kc_scale(app, 108), kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_PAIR_NO), cx + kc_scale(app, 500), cy, kc_scale(app, 104), kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_TOGGLE_REM), pad + w - m - kc_scale(app, 148), cy, kc_scale(app, 148), kc_scale(app, 26), TRUE);
+        app->page_card_count[6] = 2;
+        SetRect(&app->page_cards[6][0].rc, pad, content_y, pad + w, content_y + top_h);
+        wcsncpy(app->page_cards[6][0].title, L"Cross-Screen Link", 95);
+        wcsncpy(app->page_cards[6][0].subtitle, L"LAN Peer-to-Peer", 63);
+        SetRect(&app->page_cards[6][1].rc, pad, bot_y, pad + w, bot_y + bot_h);
+        wcsncpy(app->page_cards[6][1].title, L"Nearby LAN Hosts & Crossing", 95);
+        wcsncpy(app->page_cards[6][1].subtitle, L"Seamless Cursor & Keyboard", 63);
 
-    /* Left Card Layout */
-    int lx = pad + m;
-    int lwin = lw - 2 * m;
-    int ly = bot_y + kc_scale(app, 48);
-    int lv_h = bot_h - kc_scale(app, 198);
-    if (lv_h < kc_scale(app, 90)) lv_h = kc_scale(app, 90);
-    HWND lv_p = kc_t7(app, IDC_XSCR_PEERS_LV);
-    MoveWindow(lv_p, lx, ly, lwin, lv_h, TRUE);
-    RECT prc_lv;
-    GetClientRect(lv_p, &prc_lv);
-    int pcw = prc_lv.right - prc_lv.left;
-    if ((GetWindowLongPtrW(lv_p, GWL_STYLE) & WS_VSCROLL) != 0 && pcw > vscr_w + kc_scale(app, 160)) {
-        pcw -= vscr_w;
+        int cy = content_y + kc_scale(app, 48);
+        MoveWindow(kc_t7(app, IDC_XSCR_DIAGRAM), cx, cy, cw, kc_scale(app, 78), TRUE);
+        cy += kc_scale(app, 84);
+        int jrem_w = kc_scale(app, 138);
+        MoveWindow(kc_t7(app, IDC_XSCR_STATUS_LBL), cx, cy + kc_scale(app, 4), cw - jrem_w - kc_scale(app, 10), kc_scale(app, 20), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_TOGGLE_REM), pad + w - m - jrem_w, cy, jrem_w, kc_scale(app, 26), TRUE);
+        if (pairing_active) {
+            cy += kc_scale(app, 30);
+            int pin_w = kc_scale(app, 82);
+            int pok_w = kc_scale(app, 98);
+            int pno_w = kc_scale(app, 98);
+            int pair_lw = kc_scale(app, 280);
+            MoveWindow(kc_t7(app, IDC_XSCR_PAIR_LBL), cx, cy + kc_scale(app, 4), pair_lw, kc_scale(app, 20), TRUE);
+            int px_ed = cx + pair_lw + kc_scale(app, 8);
+            MoveWindow(kc_t7(app, IDC_XSCR_PIN_ED), px_ed, cy, pin_w, kc_scale(app, 26), TRUE);
+            MoveWindow(kc_t7(app, IDC_XSCR_PAIR_OK), px_ed + pin_w + kc_scale(app, 6), cy, pok_w, kc_scale(app, 26), TRUE);
+            MoveWindow(kc_t7(app, IDC_XSCR_PAIR_NO), px_ed + pin_w + pok_w + kc_scale(app, 12), cy, pno_w, kc_scale(app, 26), TRUE);
+        }
+
+        int ly = bot_y + kc_scale(app, 48);
+        int lv_h = bot_h - kc_scale(app, 162);
+        if (lv_h < kc_scale(app, 90)) lv_h = kc_scale(app, 90);
+        HWND lv_p = kc_t7(app, IDC_XSCR_PEERS_LV);
+        MoveWindow(lv_p, cx, ly, cw, lv_h, TRUE);
+        RECT prc_lv;
+        GetClientRect(lv_p, &prc_lv);
+        int pcw = prc_lv.right - prc_lv.left;
+        if ((GetWindowLongPtrW(lv_p, GWL_STYLE) & WS_VSCROLL) != 0 && pcw > vscr_w + kc_scale(app, 160)) {
+            pcw -= vscr_w;
+        }
+        int pc0 = (pcw * 32) / 100;
+        int pc1 = (pcw * 30) / 100;
+        int pc2 = (pcw * 14) / 100;
+        ListView_SetColumnWidth(lv_p, 0, pc0);
+        ListView_SetColumnWidth(lv_p, 1, pc1);
+        ListView_SetColumnWidth(lv_p, 2, pc2);
+        ListView_SetColumnWidth(lv_p, 3, pcw - pc0 - pc1 - pc2);
+        ly += lv_h + kc_scale(app, 12);
+
+        int ip_lw = kc_scale(app, 64);
+        int port_w = kc_scale(app, 58);
+        int btn_c_w = kc_scale(app, 92);
+        int btn_d_w = kc_scale(app, 98);
+        int ip_w = cw - ip_lw - port_w - btn_c_w - btn_d_w - kc_scale(app, 28);
+        if (ip_w < kc_scale(app, 110)) ip_w = kc_scale(app, 110);
+        MoveWindow(kc_t7(app, IDC_XSCR_IP_LBL), cx, ly + kc_scale(app, 4), ip_lw, kc_scale(app, 18), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_IP_ED), cx + ip_lw + kc_scale(app, 4), ly, ip_w, kc_scale(app, 26), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_PORT_ED), cx + ip_lw + kc_scale(app, 10) + ip_w, ly, port_w, kc_scale(app, 26), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_CONNECT_BTN), cx + cw - btn_d_w - btn_c_w - kc_scale(app, 6), ly, btn_c_w, kc_scale(app, 28), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_DISCONN_BTN), cx + cw - btn_d_w, ly, btn_d_w, kc_scale(app, 28), TRUE);
+        ly += kc_scale(app, 36);
+
+        MoveWindow(kc_t7(app, IDC_XSCR_KBM_CHK), cx, ly + kc_scale(app, 2), kc_scale(app, 260), kc_scale(app, 22), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_DIR_LBL), cx + kc_scale(app, 272), ly + kc_scale(app, 4), kc_scale(app, 42), kc_scale(app, 18), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_EDGE_CB), cx + kc_scale(app, 318), ly, kc_scale(app, 146), kc_scale(app, 180), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_CTRL_CHK), cx + kc_scale(app, 478), ly + kc_scale(app, 2), cw - kc_scale(app, 478), kc_scale(app, 22), TRUE);
+        ly += kc_scale(app, 32);
+        MoveWindow(kc_t7(app, IDC_XSCR_HOTKEY_LBL), cx, ly, cw, kc_scale(app, 20), TRUE);
+    } else if (app->subtab_cross == 1) {
+        int fw = w;
+        if (fw > kc_scale(app, 700)) fw = kc_scale(app, 700);
+        int card_h = kc_scale(app, 250);
+        app->page_card_count[6] = 1;
+        SetRect(&app->page_cards[6][0].rc, pad, content_y, pad + fw, content_y + card_h);
+        wcsncpy(app->page_cards[6][0].title, L"Clipboard & File Transfer", 95);
+        wcsncpy(app->page_cards[6][0].subtitle, L"Zero-Cloud LAN", 63);
+
+        int bx = pad + m;
+        int bw = fw - 2 * m;
+        int ry = content_y + kc_scale(app, 54);
+        int cw3 = bw / 3;
+        MoveWindow(kc_t7(app, IDC_XSCR_CLIP_CHK), bx, ry, cw3, kc_scale(app, 24), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_ACLIP_CHK), bx + cw3, ry, cw3, kc_scale(app, 24), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_FILE_CHK), bx + cw3 * 2, ry, bw - cw3 * 2, kc_scale(app, 24), TRUE);
+        ry += kc_scale(app, 38);
+        int b4 = (bw - kc_scale(app, 18)) / 4;
+        MoveWindow(kc_t7(app, IDC_XSCR_APPLY_CFG), bx, ry, b4, kc_scale(app, 30), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_SEND_CLIP), bx + b4 + kc_scale(app, 6), ry, b4, kc_scale(app, 30), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_SEND_FILE), bx + (b4 + kc_scale(app, 6)) * 2, ry, b4, kc_scale(app, 30), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_OPEN_RX), bx + (b4 + kc_scale(app, 6)) * 3, ry, bw - (b4 + kc_scale(app, 6)) * 3, kc_scale(app, 30), TRUE);
+        ry += kc_scale(app, 44);
+        MoveWindow(kc_t7(app, IDC_XSCR_DROP_LBL), bx, ry, bw, kc_scale(app, 70), TRUE);
+    } else {
+        app->page_card_count[6] = 1;
+        SetRect(&app->page_cards[6][0].rc, pad, content_y, pad + w, content_y + h);
+        wcsncpy(app->page_cards[6][0].title, L"Trusted Devices", 95);
+        wcsncpy(app->page_cards[6][0].subtitle, L"Paired PCs", 63);
+
+        int ty = content_y + kc_scale(app, 48);
+        int tlv_h = (content_y + h - kc_scale(app, 52)) - ty;
+        if (tlv_h < kc_scale(app, 120)) tlv_h = kc_scale(app, 120);
+        HWND lv_t = kc_t7(app, IDC_XSCR_TRUST_LV);
+        MoveWindow(lv_t, cx, ty, cw, tlv_h, TRUE);
+        RECT trc_lv;
+        GetClientRect(lv_t, &trc_lv);
+        int tcw = trc_lv.right - trc_lv.left;
+        if ((GetWindowLongPtrW(lv_t, GWL_STYLE) & WS_VSCROLL) != 0 && tcw > vscr_w + kc_scale(app, 120)) {
+            tcw -= vscr_w;
+        }
+        int tc0 = (tcw * 38) / 100;
+        int tc1 = (tcw * 34) / 100;
+        ListView_SetColumnWidth(lv_t, 0, tc0);
+        ListView_SetColumnWidth(lv_t, 1, tc1);
+        ListView_SetColumnWidth(lv_t, 2, tcw - tc0 - tc1);
+
+        int bty = ty + tlv_h + kc_scale(app, 12);
+        MoveWindow(kc_t7(app, IDC_XSCR_TRUST_DEL), cx, bty, kc_scale(app, 144), kc_scale(app, 30), TRUE);
+        MoveWindow(kc_t7(app, IDC_XSCR_TRUST_CLR), cx + kc_scale(app, 154), bty, kc_scale(app, 132), kc_scale(app, 30), TRUE);
     }
-    int pc0 = (pcw * 32) / 100;
-    int pc1 = (pcw * 30) / 100;
-    int pc2 = (pcw * 14) / 100;
-    ListView_SetColumnWidth(lv_p, 0, pc0);
-    ListView_SetColumnWidth(lv_p, 1, pc1);
-    ListView_SetColumnWidth(lv_p, 2, pc2);
-    ListView_SetColumnWidth(lv_p, 3, pcw - pc0 - pc1 - pc2);
-    ly += lv_h + kc_scale(app, 10);
-
-    int ip_lw = kc_scale(app, 76);
-    int btn_c_w = kc_scale(app, 82);
-    int btn_d_w = kc_scale(app, 86);
-    int port_w = kc_scale(app, 50);
-    MoveWindow(kc_t7(app, IDC_XSCR_IP_LBL), lx, ly + kc_scale(app, 4), ip_lw, kc_scale(app, 18), TRUE);
-    int ip_w = lwin - ip_lw - port_w - btn_c_w - btn_d_w - kc_scale(app, 22);
-    int min_ip = kc_scale(app, 70);
-    if (ip_w < min_ip) ip_w = min_ip;
-    MoveWindow(kc_t7(app, IDC_XSCR_IP_ED), lx + ip_lw + kc_scale(app, 4), ly, ip_w, kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_PORT_ED), lx + ip_lw + kc_scale(app, 10) + ip_w, ly, port_w, kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_CONNECT_BTN), lx + lwin - btn_d_w - btn_c_w - kc_scale(app, 6), ly, btn_c_w, kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_DISCONN_BTN), lx + lwin - btn_d_w, ly, btn_d_w, kc_scale(app, 26), TRUE);
-    ly += kc_scale(app, 32);
-
-    MoveWindow(kc_t7(app, IDC_XSCR_KBM_CHK), lx, ly, lwin, kc_scale(app, 22), TRUE);
-    ly += kc_scale(app, 26);
-
-    MoveWindow(kc_t7(app, IDC_XSCR_DIR_LBL), lx, ly + kc_scale(app, 4), kc_scale(app, 86), kc_scale(app, 18), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_EDGE_CB), lx + kc_scale(app, 90), ly, kc_scale(app, 146), kc_scale(app, 180), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_CTRL_CHK), lx + kc_scale(app, 246), ly + kc_scale(app, 2), lwin - kc_scale(app, 246), kc_scale(app, 22), TRUE);
-    ly += kc_scale(app, 30);
-
-    MoveWindow(kc_t7(app, IDC_XSCR_HOTKEY_LBL), lx, ly, lwin, kc_scale(app, 20), TRUE);
-
-    /* Right Card Layout */
-    int rix = rx + m;
-    int rwin = rw - 2 * m;
-    int ry = bot_y + kc_scale(app, 48);
-
-    int chk_w = rwin / 3;
-    MoveWindow(kc_t7(app, IDC_XSCR_CLIP_CHK), rix, ry, chk_w, kc_scale(app, 22), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_ACLIP_CHK), rix + chk_w, ry, chk_w, kc_scale(app, 22), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_FILE_CHK), rix + chk_w * 2, ry, rwin - chk_w * 2, kc_scale(app, 22), TRUE);
-    ry += kc_scale(app, 28);
-
-    int b4 = (rwin - kc_scale(app, 18)) / 4;
-    MoveWindow(kc_t7(app, IDC_XSCR_APPLY_CFG), rix, ry, b4, kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_SEND_CLIP), rix + b4 + kc_scale(app, 6), ry, b4, kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_SEND_FILE), rix + (b4 + kc_scale(app, 6)) * 2, ry, b4, kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_OPEN_RX), rix + (b4 + kc_scale(app, 6)) * 3, ry,
-               rwin - (b4 + kc_scale(app, 6)) * 3, kc_scale(app, 26), TRUE);
-    ry += kc_scale(app, 32);
-
-    MoveWindow(kc_t7(app, IDC_XSCR_DROP_LBL), rix, ry, rwin, kc_scale(app, 34), TRUE);
-    ry += kc_scale(app, 40);
-
-    int tlv_h = (bot_y + bot_h - kc_scale(app, 42)) - ry;
-    if (tlv_h < kc_scale(app, 76)) tlv_h = kc_scale(app, 76);
-    HWND lv_t = kc_t7(app, IDC_XSCR_TRUST_LV);
-    MoveWindow(lv_t, rix, ry, rwin, tlv_h, TRUE);
-    RECT trc_lv;
-    GetClientRect(lv_t, &trc_lv);
-    int tcw = trc_lv.right - trc_lv.left;
-    if ((GetWindowLongPtrW(lv_t, GWL_STYLE) & WS_VSCROLL) != 0 && tcw > vscr_w + kc_scale(app, 120)) {
-        tcw -= vscr_w;
-    }
-    int tc0 = (tcw * 38) / 100;
-    int tc1 = (tcw * 34) / 100;
-    ListView_SetColumnWidth(lv_t, 0, tc0);
-    ListView_SetColumnWidth(lv_t, 1, tc1);
-    ListView_SetColumnWidth(lv_t, 2, tcw - tc0 - tc1);
-
-    int bty = ry + tlv_h + kc_scale(app, 8);
-    MoveWindow(kc_t7(app, IDC_XSCR_TRUST_DEL), rix, bty, kc_scale(app, 134), kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t7(app, IDC_XSCR_TRUST_CLR), rix + kc_scale(app, 142), bty, kc_scale(app, 120), kc_scale(app, 26), TRUE);
+    kc_t7_apply_subtab_vis(app, pairing_active);
 }
 
 void kc_gui_cross_sync(kc_gui_app_t *app) {
@@ -282,6 +364,7 @@ void kc_gui_cross_sync(kc_gui_app_t *app) {
         EnableWindow(kc_t7(app, IDC_XSCR_SEND_CLIP), FALSE);
         EnableWindow(kc_t7(app, IDC_XSCR_SEND_FILE), FALSE);
         InvalidateRect(kc_t7(app, IDC_XSCR_DIAGRAM), NULL, FALSE);
+        kc_t7_apply_subtab_vis(app, false);
         return;
     }
     kc_cross_ui_snapshot_t st;
@@ -391,6 +474,17 @@ void kc_gui_cross_sync(kc_gui_app_t *app) {
     }
 
     InvalidateRect(kc_t7(app, IDC_XSCR_DIAGRAM), NULL, FALSE);
+    bool pair_now = st.incoming_pair || st.outgoing_pair;
+    static bool s_prev_pair_vis = false;
+    if (pair_now != s_prev_pair_vis && app->subtab_cross == 0) {
+        s_prev_pair_vis = pair_now;
+        RECT prc;
+        GetClientRect(app->tab_pages[6], &prc);
+        kc_gui_cross_layout(app, &prc);
+        InvalidateRect(app->tab_pages[6], NULL, TRUE);
+    } else {
+        kc_t7_apply_subtab_vis(app, pair_now);
+    }
     app->suppressing_sync = prev;
 }
 
@@ -412,7 +506,21 @@ static void kc_t7_save_cfg_from_ui(kc_gui_app_t *app) {
 
 bool kc_gui_cross_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl) {
     (void)ctrl;
-    if (app->suppressing_sync || !app->cross) return false;
+    if (app->suppressing_sync) return false;
+    if (id >= IDC_SEG_T7_CONN && id <= IDC_SEG_T7_TRUST && code == BN_CLICKED) {
+        int next = (int)(id - IDC_SEG_T7_CONN);
+        if (app->subtab_cross != next) {
+            app->subtab_cross = next;
+            RECT prc;
+            GetClientRect(app->tab_pages[6], &prc);
+            kc_gui_cross_layout(app, &prc);
+            kc_gui_cross_sync(app);
+            InvalidateRect(app->tab_pages[6], NULL, TRUE);
+            kc_gui_recover_hidden_focus(app);
+        }
+        return true;
+    }
+    if (!app->cross) return false;
     if (code != BN_CLICKED && code != CBN_SELCHANGE) return false;
 
     if (id == IDC_XSCR_CONNECT_BTN && code == BN_CLICKED) {
@@ -450,6 +558,12 @@ bool kc_gui_cross_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctr
     }
     if (id == IDC_XSCR_TOGGLE_REM && code == BN_CLICKED) {
         kc_cross_engine_toggle_remote(app->cross, -1);
+        return true;
+    }
+    if ((id == IDC_XSCR_KBM_CHK && code == BN_CLICKED) ||
+        (id == IDC_XSCR_CTRL_CHK && code == BN_CLICKED) ||
+        (id == IDC_XSCR_EDGE_CB && code == CBN_SELCHANGE)) {
+        kc_t7_save_cfg_from_ui(app);
         return true;
     }
     if (id == IDC_XSCR_APPLY_CFG && code == BN_CLICKED) {
@@ -616,7 +730,7 @@ bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) 
         COLORREF dots[2] = {th->success, conn ? th->success : th->warning};
         for (int i = 0; i < 2; ++i) {
             HBRUSH bg = CreateSolidBrush(th->bg_card_alt);
-            HPEN pen = CreatePen(PS_SOLID, 4, bcols[i]);
+            HPEN pen = CreatePen(PS_SOLID, conn ? 3 : 2, bcols[i]);
             HGDIOBJ ob = SelectObject(aa.dc, bg);
             HGDIOBJ op = SelectObject(aa.dc, pen);
             RoundRect(aa.dc, boxes[i].left * s, boxes[i].top * s,

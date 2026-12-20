@@ -156,20 +156,24 @@ bool kc_gui_tools_create_page(kc_gui_app_t *app) {
     HFONT fb = app->font_bold;
 
     app->page_card_count[7] = 3;
-    wcsncpy(app->page_cards[7][0].title, L"Key & Mouse Sound Lab", 95);
+    wcsncpy(app->page_cards[7][0].title, L"Sound Lab", 95);
     app->page_cards[7][0].title[95] = L'\0';
-    wcsncpy(app->page_cards[7][0].subtitle, L"Acoustic Feedback Profiles", 63);
+    wcsncpy(app->page_cards[7][0].subtitle, L"Acoustic Feedback", 63);
     app->page_cards[7][0].subtitle[63] = L'\0';
 
-    wcsncpy(app->page_cards[7][1].title, L"Device Doctor & Capability Map", 95);
+    wcsncpy(app->page_cards[7][1].title, L"Device Diagnostics", 95);
     app->page_cards[7][1].title[95] = L'\0';
-    wcsncpy(app->page_cards[7][1].subtitle, L"Firmware Flags & Hardware Shortcuts", 63);
+    wcsncpy(app->page_cards[7][1].subtitle, L"Firmware & Shortcuts", 63);
     app->page_cards[7][1].subtitle[63] = L'\0';
 
     wcsncpy(app->page_cards[7][2].title, L"Typing Speed Test", 95);
     app->page_cards[7][2].title[95] = L'\0';
-    wcsncpy(app->page_cards[7][2].subtitle, L"Live WPM & Accuracy Benchmark", 63);
+    wcsncpy(app->page_cards[7][2].subtitle, L"Live WPM & Accuracy", 63);
     app->page_cards[7][2].subtitle[63] = L'\0';
+
+    kc_theme_attach_button(kc_mk8(p7, hi, fui, L"BUTTON", L"Diagnostics", BS_OWNERDRAW | WS_TABSTOP, IDC_SEG_T8_DIAG), app, KC_BTN_SEG);
+    kc_theme_attach_button(kc_mk8(p7, hi, fui, L"BUTTON", L"Typing Test", BS_OWNERDRAW | WS_TABSTOP, IDC_SEG_T8_TYPE), app, KC_BTN_SEG);
+    kc_theme_attach_button(kc_mk8(p7, hi, fui, L"BUTTON", L"Sound Lab", BS_OWNERDRAW | WS_TABSTOP, IDC_SEG_T8_SND), app, KC_BTN_SEG);
 
     /* Card 0: Sound Lab */
     kc_theme_attach_toggle(kc_mk8(p7, hi, fui, L"BUTTON", L"Enable Keypress Acoustic Feedback",
@@ -185,7 +189,7 @@ bool kc_gui_tools_create_page(kc_gui_app_t *app) {
     kc_theme_attach_combo(scb, app);
 
     kc_theme_attach_button(kc_mk8(p7, hi, fb, L"BUTTON", L"Test Sound", BS_OWNERDRAW | WS_TABSTOP, IDC_TLS_SND_TEST),
-                           app, KC_BTN_PRIMARY);
+                           app, KC_BTN_TONAL);
     kc_theme_attach_button(kc_mk8(p7, hi, fui, L"BUTTON", L"Load Custom WAV...", BS_OWNERDRAW | WS_TABSTOP, IDC_TLS_SND_CUSTOM),
                            app, KC_BTN_SECONDARY);
     kc_mk8(p7, hi, app->font_small, L"STATIC",
@@ -201,7 +205,7 @@ bool kc_gui_tools_create_page(kc_gui_app_t *app) {
                            app, KC_BTN_SECONDARY);
     kc_theme_attach_button(kc_mk8(p7, hi, fui, L"BUTTON", L"Dynamic DPI Curve", BS_OWNERDRAW | WS_TABSTOP, IDC_TLS_DOC_DYNDPI),
                            app, KC_BTN_SECONDARY);
-    kc_theme_attach_button(kc_mk8(p7, hi, fui, L"BUTTON", L"Game Presets (Tab 1)", BS_OWNERDRAW | WS_TABSTOP, IDC_TLS_DOC_PRESETS),
+    kc_theme_attach_button(kc_mk8(p7, hi, fui, L"BUTTON", L"Game Presets (DPI)", BS_OWNERDRAW | WS_TABSTOP, IDC_TLS_DOC_PRESETS),
                            app, KC_BTN_SUBTLE);
 
     /* Card 2: Typing Speed Test */
@@ -223,81 +227,139 @@ bool kc_gui_tools_create_page(kc_gui_app_t *app) {
     return true;
 }
 
-void kc_gui_tools_layout(kc_gui_app_t *app, const RECT *page_rc) {
-    int pad = kc_scale(app, 14);
-    int gap = kc_scale(app, 12);
-    int w = (page_rc->right - page_rc->left) - 2 * pad;
-    int h = (page_rc->bottom - page_rc->top) - 2 * pad;
-    int min_w = kc_scale(app, 400);
-    if (w < min_w) w = min_w;
-
-    int top_h = kc_scale(app, 226);
-    int lw = (w - gap) / 2;
-    int rw = w - gap - lw;
-    int rx = pad + lw + gap;
-    int bot_y = pad + top_h + gap;
-    int bot_h = h - top_h - gap;
-    if (bot_h < kc_scale(app, 220)) bot_h = kc_scale(app, 220);
-
-    SetRect(&app->page_cards[7][0].rc, pad, pad, pad + lw, pad + top_h);
-    SetRect(&app->page_cards[7][1].rc, rx, pad, rx + rw, pad + top_h);
-    SetRect(&app->page_cards[7][2].rc, pad, bot_y, pad + w, bot_y + bot_h);
-
-    int m = kc_scale(app, 16);
-    int lx = pad + m;
-    int lw_in = lw - 2 * m;
-    int ly = pad + kc_scale(app, 52);
-
-    MoveWindow(kc_t8(app, IDC_TLS_SND_ENABLE), lx, ly, lw_in, kc_scale(app, 22), TRUE);
-    ly += kc_scale(app, 30);
-    MoveWindow(kc_t8(app, IDC_TLS_SND_SCHEME_LBL), lx, ly + kc_scale(app, 4), kc_scale(app, 104), kc_scale(app, 18), TRUE);
-    MoveWindow(kc_t8(app, IDC_TLS_SND_SCHEME), lx + kc_scale(app, 108), ly, lw_in - kc_scale(app, 108), kc_scale(app, 160), TRUE);
-    ly += kc_scale(app, 34);
-    MoveWindow(kc_t8(app, IDC_TLS_SND_TEST), lx, ly, kc_scale(app, 126), kc_scale(app, 28), TRUE);
-    MoveWindow(kc_t8(app, IDC_TLS_SND_CUSTOM), lx + kc_scale(app, 134), ly, kc_scale(app, 152), kc_scale(app, 28), TRUE);
-    ly += kc_scale(app, 36);
-    MoveWindow(kc_t8(app, IDC_TLS_SND_INFO), lx, ly, lw_in, kc_scale(app, 38), TRUE);
-
-    /* Card 1: Device Doctor */
-    int rix = rx + m;
-    int rw_in = rw - 2 * m;
-    int ry = pad + kc_scale(app, 50);
-    int prev_w = kc_scale(app, 56);
-    int prev_h = kc_scale(app, 90);
+static void kc_t8_apply_subtab_vis(const kc_gui_app_t *app) {
+    if (!app || !app->tab_pages[7]) return;
+    int s0 = (app->subtab_tools == 0) ? SW_SHOW : SW_HIDE;
+    int s1 = (app->subtab_tools == 1) ? SW_SHOW : SW_HIDE;
+    int s2 = (app->subtab_tools == 2) ? SW_SHOW : SW_HIDE;
     bool has_prev = (app->device_img_px && app->device_img_w > 0 && app->device_img_h > 0);
-    ShowWindow(kc_t8(app, IDC_TLS_DOC_PREVIEW), has_prev ? SW_SHOW : SW_HIDE);
-    if (has_prev) {
-        MoveWindow(kc_t8(app, IDC_TLS_DOC_PREVIEW), rix, ry, prev_w, prev_h, TRUE);
-        MoveWindow(kc_t8(app, IDC_TLS_DOC_SUMMARY), rix + prev_w + kc_scale(app, 12), ry + kc_scale(app, 2),
-                   rw_in - prev_w - kc_scale(app, 12), prev_h, TRUE);
-    } else {
-        MoveWindow(kc_t8(app, IDC_TLS_DOC_SUMMARY), rix, ry, rw_in, kc_scale(app, 92), TRUE);
-    }
-    ry += kc_scale(app, 98);
-    int bw2 = (rw_in - kc_scale(app, 10)) / 2;
-    MoveWindow(kc_t8(app, IDC_TLS_DOC_HZ), rix, ry, bw2, kc_scale(app, 28), TRUE);
-    MoveWindow(kc_t8(app, IDC_TLS_DOC_BATT), rix + bw2 + kc_scale(app, 10), ry, bw2, kc_scale(app, 28), TRUE);
-    ry += kc_scale(app, 34);
-    MoveWindow(kc_t8(app, IDC_TLS_DOC_DYNDPI), rix, ry, bw2, kc_scale(app, 28), TRUE);
-    MoveWindow(kc_t8(app, IDC_TLS_DOC_PRESETS), rix + bw2 + kc_scale(app, 10), ry, bw2, kc_scale(app, 28), TRUE);
 
-    /* Card 2: Typing Speed Test */
-    int bx = pad + m;
-    int bw = w - 2 * m;
-    int by = bot_y + kc_scale(app, 50);
-    MoveWindow(kc_t8(app, IDC_TLS_TYP_MODE), bx, by, kc_scale(app, 190), kc_scale(app, 140), TRUE);
-    MoveWindow(kc_t8(app, IDC_TLS_TYP_RESTART), bx + kc_scale(app, 200), by, kc_scale(app, 118), kc_scale(app, 26), TRUE);
-    MoveWindow(kc_t8(app, IDC_TLS_TYP_STATS), bx + kc_scale(app, 330), by + kc_scale(app, 4), bw - kc_scale(app, 330), kc_scale(app, 20), TRUE);
-    by += kc_scale(app, 36);
-    int pr_h = bot_h - kc_scale(app, 144);
-    if (pr_h < kc_scale(app, 64)) pr_h = kc_scale(app, 64);
-    MoveWindow(kc_t8(app, IDC_TLS_TYP_PROMPT), bx, by, bw, pr_h, TRUE);
-    by += pr_h + kc_scale(app, 12);
-    MoveWindow(kc_t8(app, IDC_TLS_TYP_INPUT), bx, by, bw, kc_scale(app, 28), TRUE);
+    kc_theme_set_seg_active(kc_t8((kc_gui_app_t *)app, IDC_SEG_T8_DIAG), app->subtab_tools == 0);
+    kc_theme_set_seg_active(kc_t8((kc_gui_app_t *)app, IDC_SEG_T8_TYPE), app->subtab_tools == 1);
+    kc_theme_set_seg_active(kc_t8((kc_gui_app_t *)app, IDC_SEG_T8_SND), app->subtab_tools == 2);
+
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_DOC_PREVIEW), (app->subtab_tools == 0 && has_prev) ? SW_SHOW : SW_HIDE);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_DOC_SUMMARY), s0);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_DOC_HZ), s0);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_DOC_BATT), s0);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_DOC_DYNDPI), s0);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_DOC_PRESETS), s0);
+
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_TYP_MODE), s1);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_TYP_RESTART), s1);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_TYP_STATS), s1);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_TYP_PROMPT), s1);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_TYP_INPUT), s1);
+
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_SND_ENABLE), s2);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_SND_SCHEME_LBL), s2);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_SND_SCHEME), s2);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_SND_TEST), s2);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_SND_CUSTOM), s2);
+    ShowWindow(kc_t8((kc_gui_app_t *)app, IDC_TLS_SND_INFO), s2);
+}
+
+void kc_gui_tools_layout(kc_gui_app_t *app, const RECT *page_rc) {
+    int pad = kc_scale(app, 18);
+    int w = (page_rc->right - page_rc->left) - 2 * pad;
+    if (w < kc_scale(app, 400)) w = kc_scale(app, 400);
+
+    int seg_y = kc_scale(app, 12);
+    int seg_h = kc_scale(app, 36);
+    int seg_pad = kc_scale(app, 4);
+    int content_y = seg_y + seg_h + kc_scale(app, 14);
+    int h = (page_rc->bottom - page_rc->top) - content_y - kc_scale(app, 14);
+    if (h < kc_scale(app, 280)) h = kc_scale(app, 280);
+
+    int sbw = kc_scale(app, 120);
+    int stw = sbw * 3 + seg_pad * 2 + kc_scale(app, 8);
+    app->page_has_seg_track[7] = true;
+    app->page_seg_in_card[7] = false;
+    app->page_seg_track[7] = (RECT){pad, seg_y, pad + stw, seg_y + seg_h};
+    for (int i = 0; i < 3; ++i) {
+        MoveWindow(kc_t8(app, IDC_SEG_T8_DIAG + i),
+                   pad + seg_pad + i * (sbw + kc_scale(app, 4)),
+                   seg_y + seg_pad, sbw, seg_h - seg_pad * 2, TRUE);
+    }
+
+    int m = kc_scale(app, 20);
+    app->page_card_count[7] = 1;
+
+    if (app->subtab_tools == 0) {
+        int fw = w;
+        if (fw > kc_scale(app, 720)) fw = kc_scale(app, 720);
+        int card_h = kc_scale(app, 268);
+        SetRect(&app->page_cards[7][0].rc, pad, content_y, pad + fw, content_y + card_h);
+        wcsncpy(app->page_cards[7][0].title, L"Device Diagnostics", 95);
+        wcsncpy(app->page_cards[7][0].subtitle, L"Firmware & Shortcuts", 63);
+
+        int rx = pad + m;
+        int rw = fw - 2 * m;
+        int ry = content_y + kc_scale(app, 54);
+        int prev_w = kc_scale(app, 68);
+        int prev_h = kc_scale(app, 108);
+        bool has_prev = (app->device_img_px && app->device_img_w > 0 && app->device_img_h > 0);
+        if (has_prev) {
+            MoveWindow(kc_t8(app, IDC_TLS_DOC_PREVIEW), rx, ry, prev_w, prev_h, TRUE);
+            MoveWindow(kc_t8(app, IDC_TLS_DOC_SUMMARY), rx + prev_w + kc_scale(app, 16), ry + kc_scale(app, 4),
+                       rw - prev_w - kc_scale(app, 16), prev_h, TRUE);
+        } else {
+            MoveWindow(kc_t8(app, IDC_TLS_DOC_SUMMARY), rx, ry, rw, prev_h, TRUE);
+        }
+        ry += kc_scale(app, 122);
+        int bw2 = (rw - kc_scale(app, 12)) / 2;
+        MoveWindow(kc_t8(app, IDC_TLS_DOC_HZ), rx, ry, bw2, kc_scale(app, 32), TRUE);
+        MoveWindow(kc_t8(app, IDC_TLS_DOC_BATT), rx + bw2 + kc_scale(app, 12), ry, bw2, kc_scale(app, 32), TRUE);
+        ry += kc_scale(app, 40);
+        MoveWindow(kc_t8(app, IDC_TLS_DOC_DYNDPI), rx, ry, bw2, kc_scale(app, 32), TRUE);
+        MoveWindow(kc_t8(app, IDC_TLS_DOC_PRESETS), rx + bw2 + kc_scale(app, 12), ry, bw2, kc_scale(app, 32), TRUE);
+    } else if (app->subtab_tools == 1) {
+        int card_h = h;
+        if (card_h > kc_scale(app, 380)) card_h = kc_scale(app, 380);
+        SetRect(&app->page_cards[7][0].rc, pad, content_y, pad + w, content_y + card_h);
+        wcsncpy(app->page_cards[7][0].title, L"Typing Speed Test", 95);
+        wcsncpy(app->page_cards[7][0].subtitle, L"Live WPM & Accuracy", 63);
+
+        int bx = pad + m;
+        int bw = w - 2 * m;
+        int by = content_y + kc_scale(app, 52);
+        MoveWindow(kc_t8(app, IDC_TLS_TYP_MODE), bx, by, kc_scale(app, 184), kc_scale(app, 140), TRUE);
+        MoveWindow(kc_t8(app, IDC_TLS_TYP_RESTART), bx + kc_scale(app, 194), by, kc_scale(app, 114), kc_scale(app, 28), TRUE);
+        MoveWindow(kc_t8(app, IDC_TLS_TYP_STATS), bx + kc_scale(app, 320), by + kc_scale(app, 5), bw - kc_scale(app, 320), kc_scale(app, 20), TRUE);
+        by += kc_scale(app, 40);
+        int pr_h = card_h - kc_scale(app, 152);
+        if (pr_h < kc_scale(app, 100)) pr_h = kc_scale(app, 100);
+        MoveWindow(kc_t8(app, IDC_TLS_TYP_PROMPT), bx, by, bw, pr_h, TRUE);
+        by += pr_h + kc_scale(app, 14);
+        MoveWindow(kc_t8(app, IDC_TLS_TYP_INPUT), bx, by, bw, kc_scale(app, 32), TRUE);
+    } else {
+        int fw = w;
+        if (fw > kc_scale(app, 640)) fw = kc_scale(app, 640);
+        int card_h = kc_scale(app, 240);
+        SetRect(&app->page_cards[7][0].rc, pad, content_y, pad + fw, content_y + card_h);
+        wcsncpy(app->page_cards[7][0].title, L"Sound Lab", 95);
+        wcsncpy(app->page_cards[7][0].subtitle, L"Acoustic Feedback", 63);
+
+        int lx = pad + m;
+        int lw = fw - 2 * m;
+        int ly = content_y + kc_scale(app, 56);
+        MoveWindow(kc_t8(app, IDC_TLS_SND_ENABLE), lx, ly, lw, kc_scale(app, 24), TRUE);
+        ly += kc_scale(app, 36);
+        MoveWindow(kc_t8(app, IDC_TLS_SND_SCHEME_LBL), lx, ly + kc_scale(app, 4), kc_scale(app, 106), kc_scale(app, 18), TRUE);
+        MoveWindow(kc_t8(app, IDC_TLS_SND_SCHEME), lx + kc_scale(app, 110), ly, lw - kc_scale(app, 110), kc_scale(app, 160), TRUE);
+        ly += kc_scale(app, 40);
+        MoveWindow(kc_t8(app, IDC_TLS_SND_TEST), lx, ly, kc_scale(app, 134), kc_scale(app, 32), TRUE);
+        MoveWindow(kc_t8(app, IDC_TLS_SND_CUSTOM), lx + kc_scale(app, 144), ly, kc_scale(app, 162), kc_scale(app, 32), TRUE);
+        ly += kc_scale(app, 44);
+        MoveWindow(kc_t8(app, IDC_TLS_SND_INFO), lx, ly, lw, kc_scale(app, 38), TRUE);
+    }
+    kc_t8_apply_subtab_vis(app);
 }
 
 void kc_gui_tools_sync(kc_gui_app_t *app) {
-    if (!app->tab_pages[7]) return;
+    if (!app || !app->tab_pages[7]) return;
+    bool prev = app->suppressing_sync;
+    app->suppressing_sync = true;
     SendMessageW(kc_t8(app, IDC_TLS_SND_ENABLE), BM_SETCHECK, app->tools_sound_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(kc_t8(app, IDC_TLS_SND_SCHEME), CB_SETCURSEL, (WPARAM)app->tools_sound_scheme, 0);
 
@@ -349,10 +411,26 @@ void kc_gui_tools_sync(kc_gui_app_t *app) {
     doc[511] = L'\0';
     SetWindowTextW(kc_t8(app, IDC_TLS_DOC_SUMMARY), doc);
     kc_t8_recompute_typing(app);
+    kc_t8_apply_subtab_vis(app);
+    app->suppressing_sync = prev;
 }
 
 bool kc_gui_tools_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl) {
     (void)ctrl;
+    if (!app || app->suppressing_sync) return false;
+    if (id >= IDC_SEG_T8_DIAG && id <= IDC_SEG_T8_SND && code == BN_CLICKED) {
+        int next = (int)(id - IDC_SEG_T8_DIAG);
+        if (app->subtab_tools != next) {
+            app->subtab_tools = next;
+            RECT prc;
+            GetClientRect(app->tab_pages[7], &prc);
+            kc_gui_tools_layout(app, &prc);
+            kc_gui_tools_sync(app);
+            InvalidateRect(app->tab_pages[7], NULL, TRUE);
+            kc_gui_recover_hidden_focus(app);
+        }
+        return true;
+    }
     if (id == IDC_TLS_SND_ENABLE && code == BN_CLICKED) {
         app->tools_sound_enabled = SendMessageW(kc_t8(app, IDC_TLS_SND_ENABLE), BM_GETCHECK, 0, 0) == BST_CHECKED;
         return true;
@@ -420,6 +498,13 @@ bool kc_gui_tools_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctr
         return true;
     }
     if (id == IDC_TLS_DOC_PRESETS && code == BN_CLICKED) {
+        if (app->subtab_perf != 0 && app->tab_pages[0]) {
+            app->subtab_perf = 0;
+            RECT prc;
+            GetClientRect(app->tab_pages[0], &prc);
+            kc_gui_perf_layout(app, &prc);
+            kc_gui_perf_sync(app);
+        }
         kc_gui_switch_tab(app, 0);
         return true;
     }
