@@ -36,7 +36,7 @@ The download contains three separate programs:
 
 **ZIP.** Download `keychron-mouse-suite-win64-v….zip` from the [latest release](https://github.com/mammadow/keychron-mouse-suite/releases/latest), extract it to a folder you want to keep, and run `keychron-battery-tray.exe`.
 
-**[Scoop](https://scoop.sh).**
+**Scoop.** With [Scoop](https://scoop.sh) installed, run:
 
 ```powershell
 scoop install https://github.com/mammadow/keychron-mouse-suite/releases/latest/download/keychron-mouse-suite.json
@@ -50,10 +50,10 @@ To update later, right-click the tray icon and choose **Check for updates**. To 
 
 | Status | Models |
 | --- | --- |
-| Tested on real hardware | M7 8K with the Ultra-Link 8K receiver |
-| Recognized, not tested | M1 8K, M3 8K, M4 8K, M6 8K, M5, M6, M6 SE, M7, Nape, M2 4K, M3 4K, M3 Mini 4K, M4 4K, M6 4K |
+| Developed with | M7 8K with the Ultra-Link 8K receiver |
+| Recognized, not tested on hardware | M1 8K, M3 8K, M4 8K, M6 8K, M5, M6, M6 SE, M7, Nape, M2 4K, M3 4K, M3 Mini 4K, M4 4K, M6 4K |
 
-The untested models use the same protocol or a related one. Reading the battery is safe to try. Export your profile before you change settings on them. If your model works, or does not, please [open an issue](https://github.com/mammadow/keychron-mouse-suite/issues/new/choose).
+The untested models use the same protocol or a related one. Try the battery level first, because that only reads from the mouse. Export your profile before you change any settings. If your model works, or does not, please [open an issue](https://github.com/mammadow/keychron-mouse-suite/issues/new/choose).
 
 The battery level also works for mice that report it through standard HID or Bluetooth LE.
 
@@ -88,7 +88,7 @@ These show sample data.
 
 ## Good to know
 
-- Cross-Screen has not been tested with two physical PCs yet. The [verification notes](docs/verification.md) list what was tested and how.
+- Version 2.10.0 was checked on a real M7 8K for reading only. Writing settings was tested with a simulated mouse, and Cross-Screen has not been tested with two PCs yet. The [verification notes](docs/verification.md) have the details. Keep an exported backup of your profile.
 - The suite cannot stop the mouse from charging. Battery protection tells you when to unplug it.
 - Firmware updates are left out on purpose, because a failed one can disable a mouse or receiver.
 - It collects no data. It goes online only when you choose **Check for updates**, and Cross-Screen uses only your local network. See [Files, privacy and uninstall](docs/data.md).
