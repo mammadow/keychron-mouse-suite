@@ -12,6 +12,15 @@ No changes were applied to a physical mouse during these checks.
 
 The MinGW release UI was launched twice with a separate application data folder. The first launch selected the 400 DPI preset and returned to Overview. The second launch displayed 400 in the DPI editor and one pending change. The connected mouse reported 1600 DPI. The test did not exercise Apply. The final build recovered the 400 DPI draft with one pending change.
 
+## Version 2.10.2
+
+These checks cover the battery history changes listed under 2.10.2 in the [changelog](../CHANGELOG.md). No physical mouse was written to.
+
+- `core_tests` covers readings that share one entry, histories written by an older version, the time label steps and the longest possible line. `win_icon_tests` writes, reads and extends a full history of 4096 readings.
+- The history window was opened with made-up histories: seven months, nine days, a few minutes, none, one that ended 40 hours ago, and a malformed file. Each one was shown in all eight time ranges.
+- It was reviewed in the dark and light themes, in a simulated black high contrast theme, and at 150 and 200% scaling. Window and drawing handles stayed flat while switching ranges.
+- The test programs and the history window ran under AddressSanitizer without a report. All interface suites passed with the simulated mouse.
+
 ## Version 2.10.1
 
 These checks cover the changes listed under 2.10.1 in the [changelog](../CHANGELOG.md). No physical mouse was written to and no second PC was used.

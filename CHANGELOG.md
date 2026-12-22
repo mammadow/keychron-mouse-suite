@@ -2,6 +2,21 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.10.2] - 2026-12-23
+
+### Added
+- **Battery history**: choose the last 24 hours, 3, 7, 14, 30 or 90 days, 6 months or all readings. The chart has time labels, and a dashed line marks pauses without readings.
+
+### Changed
+- The battery history keeps 4096 readings instead of 512, usually several months.
+
+### Fixed
+- The battery chart covering only a few days. Every step through the polling rates was stored as a reading of its own, which pushed out the older ones. Such steps now share one reading, and existing histories are tidied up the same way. Readings that were already pushed out cannot be restored.
+
+### Verified
+- MinGW Debug, MinGW Release and MSVC Release built without warnings and passed all four test programs. The same programs also ran under AddressSanitizer without a report.
+- The history window was tested with a simulated mouse and made-up histories from a few minutes to seven months, in every time range and theme, and at 200% scaling. Details are in the [verification notes](docs/verification.md).
+
 ## [2.10.1] - 2026-12-23
 
 If you use Cross-Screen, update both computers and pair them once more.

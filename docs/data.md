@@ -26,7 +26,7 @@ Aim Lab can open the RawAccel download page in your browser when you ask for it.
 | File | Contents |
 | --- | --- |
 | `m7_config.json` | Profile names, macros, Auto-Switch rules and quick launch shortcuts |
-| `battery_history.csv` | The last 512 battery readings |
+| `battery_history.csv` | The last 4096 battery readings, usually several months |
 | `workspace-v4.bin`, `sidebar-v1.bin`, `appearance.ini` | Workspaces, sidebar and theme |
 | `before-P….json` | Automatic backups made before a restore |
 | `aim-runs-v2.bin`, `m7_aim_calib.json`, `rawaccel_m7_settings.json` | Aim Lab history, calibration and the RawAccel curve |

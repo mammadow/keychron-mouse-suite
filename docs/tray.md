@@ -36,7 +36,7 @@ The menu uses the theme and accent color you chose in the configurator.
 | **On-screen banner** | Turns the banner on or off, sets its position and shows a preview |
 | **Device** | Finds the mouse automatically, or always uses the one you pick |
 | **RawAccel** | Appears when the RawAccel driver is installed. Opens Aim Lab. |
-| **Battery history** | Opens the charge graph |
+| **Battery history** | Opens the charge graph for a period from the last 24 hours to everything recorded |
 | **Battery protection** | Sets the charge range, the laptop battery warning and calibration |
 | **Alerts** | Sets the low battery level (off, 10%, 15% or 20%) and the message for a full charge |
 | **Check battery** | Reads the mouse every 5, 15, 30 or 60 minutes |

@@ -22,6 +22,8 @@ The cards at the top of a page switch between its sections. They show the values
 
 The sidebar shows the mouse and its battery, and the five onboard profiles. Click the device card for the battery history, **P1** to **P5** to switch profiles, and **Rename** to name the current one. The names are stored on your PC and the tray shows them too.
 
+The **battery history** shows the charge over the last 24 hours, 3, 7, 14, 30 or 90 days, 6 months or everything recorded, and how long a full charge lasts at each polling rate. A dashed line marks a pause without readings, for example while the PC was off. The tray records the readings, so it must be running.
+
 ### DPI & Polling
 
 ![DPI page with five stages and a slider for the selected stage](images/dpi.png)
