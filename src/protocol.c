@@ -1753,7 +1753,7 @@ static size_t kc_endurance_bucket_for_sample(uint16_t hz, bool fps20k) {
 
 void kc_batt_history_analyze(const kc_batt_sample_t *samples, size_t count, uint8_t current_pct, kc_batt_endurance_t *out) {
     static const char *k_labels[KC_ENDURANCE_BUCKETS] = {
-        "1000 Hz", "2000 Hz", "4000 Hz", "8000 Hz", "8000 Hz + 20K"
+        "Up to 1000 Hz", "2000 Hz", "4000 Hz", "8000 Hz", "With 20K FPS"
     };
     static const uint16_t k_hzs[KC_ENDURANCE_BUCKETS] = {1000U, 2000U, 4000U, 8000U, 8000U};
     static const bool k_f20[KC_ENDURANCE_BUCKETS] = {false, false, false, false, true};

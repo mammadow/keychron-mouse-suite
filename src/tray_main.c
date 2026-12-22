@@ -3,6 +3,7 @@
 #include "icon_render.h"
 #include "m7_hid_win.h"
 #include "osd_win.h"
+#include "popup_win.h"
 #include "protocol.h"
 #include "settings_win.h"
 #include "updater_win.h"
@@ -47,7 +48,6 @@
 #define IDM_REFRESH           1002U
 #define IDM_AUTOSTART         1003U
 #define IDM_QUIT              1004U
-#define IDM_VERSION           1005U
 #define IDM_COPY_DIAG         1006U
 #define IDM_STATUS_EST        1007U
 #define IDM_CHECK_UPDATES     1008U
@@ -72,9 +72,7 @@
 #define IDM_DEV_AUTO          1300U
 #define KC_MENU_DEV_MAX       16U
 
-#define IDM_PROT_INFO1        1401U
 #define IDM_PROT_INFO2        1402U
-#define IDM_PROT_INFO3        1403U
 #define IDM_PROT_LONGEVITY    1410U
 #define IDM_PROT_BALANCED     1411U
 #define IDM_PROT_OFF          1412U
@@ -124,6 +122,8 @@ typedef enum kc_osd_announce_kind {
 typedef struct kc_tray_app {
     HINSTANCE hinst;
     HWND hwnd;
+    kc_gui_theme_t theme;
+    COLORREF accent; /* Copy of theme.accent that worker threads may read. */
     HANDLE mutex;
     HDEVNOTIFY dev_notify;
     HPOWERNOTIFY power_notify;
@@ -427,81 +427,77 @@ static void kc_fill_toast_info(const kc_tray_app_t *app,
         nid->dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
         wcsncpy(nid->szInfoTitle, L"Battery Calibration Recommended", 63);
         _snwprintf(nid->szInfo, 255,
-                   L"%ls: %u.%u cycles / %u days since last 100%% calibration. Enable 'Calibrate to 100%%' in Battery Protector next charge.",
+                   L"%ls: %u.%u cycles / %u days since last 100%% calibration. In the tray menu, choose Battery protection, then Charge to 100%% next time.",
                    name, (unsigned)(cyc_x10 / 10U), (unsigned)(cyc_x10 % 10U), (unsigned)days);
     }
     nid->szInfoTitle[63] = L'\0';
     nid->szInfo[255] = L'\0';
 }
 
-static void kc_format_status_line(const kc_tray_app_t *app, wchar_t out_line[128]) {
-    const wchar_t *name = kc_device_label(app);
-    const wchar_t *link = kc_hid_link_label_w(app->hid_session.active_link);
+static void kc_append_note(wchar_t *out, size_t cap, const wchar_t *note) {
+    size_t used = wcslen(out);
+    if (note[0] != L'\0' && used + 1U < cap) {
+        _snwprintf(out + used, cap - used, L"%ls%ls", used > 0U ? L", " : L"", note);
+        out[cap - 1U] = L'\0';
+    }
+}
 
-    if (app->poll_state.has_reading) {
-        if (app->poll_state.consecutive_failures == 0U) {
-            wchar_t detail[96] = L"";
-            size_t pos = 0U;
-            if (link[0] != L'\0') {
-                int n = _snwprintf(detail + pos, 96U - pos, L"%ls", link);
-                if (n > 0) pos += (size_t)n;
-            }
-            uint8_t min_p = 0U, max_p = 100U;
-            kc_protector_bounds(app->prot_persist.mode, &min_p, &max_p);
-            if (app->poll_state.last_charging && pos < 95U) {
-                int n = 0;
-                if (app->prot_persist.mode != (uint8_t)KC_PROT_OFF && app->prot_persist.calibrating) {
-                    n = _snwprintf(detail + pos, 96U - pos, L"%lscal -> 100%%", pos > 0U ? L", " : L"");
-                } else if (app->prot_persist.mode != (uint8_t)KC_PROT_OFF && app->poll_state.last_pct >= max_p) {
-                    n = _snwprintf(detail + pos, 96U - pos, L"%ls%ls",
-                                   pos > 0U ? L", " : L"",
-                                   app->on_laptop_battery ? L"unplug (laptop batt)" : L"unplug (limit)");
-                } else {
-                    n = _snwprintf(detail + pos, 96U - pos, L"%lscharging", pos > 0U ? L", " : L"");
-                }
-                if (n > 0) pos += (size_t)n;
-            } else if (!app->poll_state.last_charging &&
-                       app->prot_persist.mode != (uint8_t)KC_PROT_OFF &&
-                       min_p > 0U && app->poll_state.last_pct <= min_p &&
-                       !(app->settings.low_alert_pct > 0U &&
-                         app->poll_state.last_pct <= app->settings.low_alert_pct) &&
-                       pos < 95U) {
-                int n = _snwprintf(detail + pos, 96U - pos, L"%lscharge soon", pos > 0U ? L", " : L"");
-                if (n > 0) pos += (size_t)n;
-            }
-            if (app->has_reading_time && pos < 95U) {
-                _snwprintf(detail + pos, 96U - pos, L"%ls%02u:%02u",
-                           pos > 0U ? L", " : L"",
-                           (unsigned)app->last_reading_time.wHour,
-                           (unsigned)app->last_reading_time.wMinute);
-            }
-            detail[95] = L'\0';
-            if (detail[0] != L'\0') {
-                _snwprintf(out_line, 128, L"%ls: %u%% (%ls)",
-                           name, (unsigned)app->poll_state.last_pct, detail);
-            } else {
-                _snwprintf(out_line, 128, L"%ls: %u%%",
-                           name, (unsigned)app->poll_state.last_pct);
-            }
-        } else if (app->last_status == KC_HID_TIMEOUT) {
-            if (app->has_reading_time) {
-                _snwprintf(out_line, 128, L"%ls: %u%% (asleep, last %02u:%02u)",
-                           name, (unsigned)app->poll_state.last_pct,
-                           (unsigned)app->last_reading_time.wHour,
-                           (unsigned)app->last_reading_time.wMinute);
-            } else {
-                _snwprintf(out_line, 128, L"%ls: %u%% (asleep)",
-                           name, (unsigned)app->poll_state.last_pct);
-            }
-        } else {
-            _snwprintf(out_line, 128, L"%ls: %u%% (%ls)",
-                       name, (unsigned)app->poll_state.last_pct,
-                       kc_hid_status_text_w(app->last_status));
+/* Connection, charge state and reading time: "2.4 GHz, charging, 14:05". */
+static void kc_status_detail(const kc_tray_app_t *app, wchar_t out[96]) {
+    wchar_t at[24] = L"";
+    out[0] = L'\0';
+    if (app->has_reading_time) {
+        _snwprintf(at, 24, L"%02u:%02u", (unsigned)app->last_reading_time.wHour,
+                   (unsigned)app->last_reading_time.wMinute);
+        at[23] = L'\0';
+    }
+    if (!app->poll_state.has_reading) {
+        wcscpy(out, L"checking...");
+        if (app->poll_state.consecutive_failures > 0U) {
+            wcsncpy(out, kc_hid_status_text_w(app->last_status), 95);
+            out[95] = L'\0';
         }
-    } else if (app->poll_state.consecutive_failures > 0U) {
-        _snwprintf(out_line, 128, L"%ls: %ls", name, kc_hid_status_text_w(app->last_status));
+        return;
+    }
+    if (app->poll_state.consecutive_failures > 0U) {
+        if (app->last_status == KC_HID_TIMEOUT) {
+            _snwprintf(out, 96, at[0] != L'\0' ? L"asleep, last %ls" : L"asleep", at);
+        } else {
+            wcsncpy(out, kc_hid_status_text_w(app->last_status), 95);
+        }
+        out[95] = L'\0';
+        return;
+    }
+
+    const kc_protector_persist_t *prot = &app->prot_persist;
+    bool guarded = prot->mode != (uint8_t)KC_PROT_OFF;
+    uint8_t min_p = 0U, max_p = 100U, pct = app->poll_state.last_pct;
+    kc_protector_bounds(prot->mode, &min_p, &max_p);
+    kc_append_note(out, 96, kc_hid_link_label_w(app->hid_session.active_link));
+    if (app->poll_state.last_charging) {
+        if (guarded && prot->calibrating) {
+            kc_append_note(out, 96, L"calibrating to 100%");
+        } else if (guarded && pct >= max_p) {
+            kc_append_note(out, 96, app->on_laptop_battery ? L"unplug (laptop battery)" : L"unplug (limit reached)");
+        } else {
+            kc_append_note(out, 96, L"charging");
+        }
+    } else if (guarded && min_p > 0U && pct <= min_p &&
+               !(app->settings.low_alert_pct > 0U && pct <= app->settings.low_alert_pct)) {
+        kc_append_note(out, 96, L"charge soon");
+    }
+    kc_append_note(out, 96, at);
+}
+
+static void kc_format_status_line(const kc_tray_app_t *app, wchar_t out_line[128]) {
+    wchar_t detail[96];
+    kc_status_detail(app, detail);
+    if (!app->poll_state.has_reading) {
+        _snwprintf(out_line, 128, L"%ls: %ls", kc_device_label(app), detail);
+    } else if (detail[0] != L'\0') {
+        _snwprintf(out_line, 128, L"%ls: %u%% (%ls)", kc_device_label(app), (unsigned)app->poll_state.last_pct, detail);
     } else {
-        _snwprintf(out_line, 128, L"%ls: checking...", name);
+        _snwprintf(out_line, 128, L"%ls: %u%%", kc_device_label(app), (unsigned)app->poll_state.last_pct);
     }
     out_line[127] = L'\0';
 }
@@ -784,14 +780,27 @@ static DWORD WINAPI kc_update_install_proc(LPVOID param) {
     return 0;
 }
 
+/* Use the look chosen in the configurator. Skipped while a menu or message still uses the brushes. */
+static void kc_tray_refresh_theme(kc_tray_app_t *app) {
+    if (app->modal_depth > 0) {
+        return;
+    }
+    kc_appearance_t look;
+    kc_appearance_load_win(&look);
+    kc_theme_init(&app->theme, look.theme == 0U ? kc_theme_system_is_dark() : look.theme == 2U);
+    kc_theme_apply_accent(&app->theme, look.accent);
+    app->accent = app->theme.accent;
+}
+
 static void kc_show_update_msgbox(kc_tray_app_t *app,
                                   HWND hwnd,
                                   const wchar_t *text,
                                   const wchar_t *title,
                                   UINT flags) {
+    kc_tray_refresh_theme(app);
     app->modal_depth++;
     SetForegroundWindow(hwnd);
-    MessageBoxW(hwnd, text, title, flags | MB_SETFOREGROUND);
+    kc_pop_message(hwnd, text, title, flags);
     if (app->modal_depth > 0) {
         app->modal_depth--;
     }
@@ -811,7 +820,7 @@ static void kc_start_update_check(kc_tray_app_t *app) {
         app->update_ui_state = KC_UPD_IDLE;
         kc_show_update_msgbox(app, app->hwnd,
                               L"Could not start update background worker.",
-                              L"Update Check Failed",
+                              L"Could not check for updates",
                               MB_OK | MB_ICONWARNING);
         return;
     }
@@ -824,7 +833,7 @@ static void kc_launch_mouse_gui(kc_tray_app_t *app, const wchar_t *extra_args) {
     if (len == 0U || len >= MAX_PATH) {
         kc_show_update_msgbox(app, app->hwnd,
                               L"Could not locate tray executable directory.",
-                              L"Configure Mouse", MB_OK | MB_ICONERROR);
+                              L"Configurator not started", MB_OK | MB_ICONERROR);
         return;
     }
     wchar_t *slash = wcsrchr(exe_dir, L'\\');
@@ -845,7 +854,7 @@ static void kc_launch_mouse_gui(kc_tray_app_t *app, const wchar_t *extra_args) {
         kc_show_update_msgbox(
             app, app->hwnd,
             L"Could not find keychron-mouse-gui.exe next to keychron-battery-tray.exe.",
-            L"Configure Mouse", MB_OK | MB_ICONWARNING);
+            L"Configurator not found", MB_OK | MB_ICONWARNING);
         return;
     }
 
@@ -870,7 +879,7 @@ static void kc_launch_mouse_gui(kc_tray_app_t *app, const wchar_t *extra_args) {
         kc_show_update_msgbox(
             app, app->hwnd,
             L"Failed to start keychron-mouse-gui.exe.",
-            L"Configure Mouse", MB_OK | MB_ICONERROR);
+            L"Configurator not started", MB_OK | MB_ICONERROR);
         return;
     }
     CloseHandle(pi.hThread);
@@ -1303,7 +1312,7 @@ static void kc_tray_post_osd_profile(kc_tray_app_t *app,
         _snwprintf(sub, 128, L"Battery %u%%", (unsigned)pct);
     }
     sub[127] = L'\0';
-    kc_tray_post_osd(app, title, sub, RGB(255, 106, 43), force);
+    kc_tray_post_osd(app, title, sub, app->accent, force);
 }
 
 static void kc_tray_queue_profile_switch(kc_tray_app_t *app, int target_prof, bool is_manual, bool notify_gui) {
@@ -1590,6 +1599,12 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
             kc_tray_post_osd_poll(app, osd_hz, osd_dpi, osd_prof, false);
         } else if (do_osd_kind == KC_OSD_PROFILE) {
             kc_tray_post_osd_profile(app, osd_prof, osd_pname, osd_dpi, osd_hz, pct, true, NULL, false);
+        }
+        if (!prof_manual && prof_req >= 0 && prof_req < (int)KC_M7_MAX_PROFILES) {
+            HWND gui = FindWindowW(KC_GUI_WND_CLASS, NULL);
+            bool valid = epoch_match && st == KC_HID_OK && local_session.telemetry.valid;
+            if (gui) PostMessageW(gui, WM_APP + 49, (WPARAM)prof_req,
+                                  valid ? (LPARAM)local_session.telemetry.profile_current + 1 : 0);
         }
         if (notify_gui_after && st == KC_HID_OK) {
             HWND gui = FindWindowW(KC_GUI_WND_CLASS, NULL);
@@ -1941,7 +1956,7 @@ static void kc_ipc_handle_line(kc_tray_app_t *app, const char *req_line, char *r
             for (uint8_t i = 0U; i < nleds; ++i) {
                 leds[i] = kc_rgb24_to_colorref(cmd.led_rgb[i]);
             }
-            COLORREF acc = (nleds > 0U) ? leds[0] : RGB(255, 106, 43);
+            COLORREF acc = (nleds > 0U) ? leds[0] : app->accent;
             kc_tray_post_osd_leds(app, t_w, s_w, acc, leds, nleds, true);
             snprintf(resp, resp_cap, "{\"ok\":true}\n");
             break;
@@ -2131,7 +2146,8 @@ static void kc_populate_device_submenu(kc_tray_app_t *app,
     cached_name[127] = L'\0';
     LeaveCriticalSection(&app->state_lock);
 
-    AppendMenuW(dev_sub, MF_STRING, IDM_DEV_AUTO, L"Auto-detect");
+    /* Labels are collected first: the checked row is only known once every device has been seen. */
+    wchar_t labels[KC_MENU_DEV_MAX][200];
 
     kc_hid_device_info_t list[32];
     size_t found = kc_hid_list_devices(vid, list, sizeof(list) / sizeof(list[0]));
@@ -2174,20 +2190,18 @@ static void kc_populate_device_submenu(kc_tray_app_t *app,
 
         wchar_t raw_label[160];
         if (list[i].interface_number >= 0) {
-            _snwprintf(raw_label, 160, L"%ls (0x%04X, MI_%02d)",
+            _snwprintf(raw_label, 160, L"%.80ls\t%04X \x00B7 MI_%02d",
                        base_name, (unsigned)list[i].pid, list[i].interface_number);
         } else {
-            _snwprintf(raw_label, 160, L"%ls (0x%04X)", base_name, (unsigned)list[i].pid);
+            _snwprintf(raw_label, 160, L"%.80ls\t%04X", base_name, (unsigned)list[i].pid);
         }
         raw_label[159] = L'\0';
-        wchar_t label[200];
-        kc_escape_menu_amp(raw_label, label, sizeof(label) / sizeof(label[0]));
+        kc_escape_menu_amp(raw_label, labels[*out_count], sizeof(labels[0]) / sizeof(labels[0][0]));
 
         UINT item_id = IDM_DEV_AUTO + 1U + (UINT)(*out_count);
         out_devs[*out_count].pid = list[i].pid;
         out_devs[*out_count].interface_number = list[i].interface_number;
         (*out_count)++;
-        AppendMenuW(dev_sub, MF_STRING, item_id, label);
 
         if ((cur_pid == 0U || list[i].pid == cur_pid) &&
             (cur_iface < 0 || list[i].interface_number == cur_iface) &&
@@ -2199,32 +2213,36 @@ static void kc_populate_device_submenu(kc_tray_app_t *app,
     }
 
     if (!matched_cur && (cur_pid != 0U || cur_iface >= 0) && *out_count < KC_MENU_DEV_MAX) {
-        wchar_t offline_label[160];
+        wchar_t *offline_label = labels[*out_count];
         if (cur_pid != 0U && cur_iface >= 0) {
-            _snwprintf(offline_label, 160, L"Saved device (0x%04X, MI_%02d) [offline]",
+            _snwprintf(offline_label, 160, L"Saved device %04X, MI_%02d\tOffline",
                        (unsigned)cur_pid, cur_iface);
         } else if (cur_pid != 0U) {
-            _snwprintf(offline_label, 160, L"Saved device (0x%04X) [offline]", (unsigned)cur_pid);
+            _snwprintf(offline_label, 160, L"Saved device %04X\tOffline", (unsigned)cur_pid);
         } else {
-            _snwprintf(offline_label, 160, L"Saved interface MI_%02d [offline]", cur_iface);
+            _snwprintf(offline_label, 160, L"Saved interface MI_%02d\tOffline", cur_iface);
         }
         offline_label[159] = L'\0';
         UINT item_id = IDM_DEV_AUTO + 1U + (UINT)(*out_count);
         out_devs[*out_count].pid = cur_pid;
         out_devs[*out_count].interface_number = cur_iface;
         (*out_count)++;
-        AppendMenuW(dev_sub, MF_STRING, item_id, offline_label);
         checked_id = item_id;
     }
 
-    CheckMenuRadioItem(dev_sub, IDM_DEV_AUTO, IDM_DEV_AUTO + (UINT)(*out_count), checked_id, MF_BYCOMMAND);
-
+    unsigned state = KC_MENU_RADIO | (cli_override ? KC_MENU_GRAYED : 0U);
+    kc_menu_item(dev_sub, IDM_DEV_AUTO, L"Detect automatically", KC_GLYPH_NONE,
+                 state | (checked_id == IDM_DEV_AUTO ? KC_MENU_CHECKED : 0U));
+    if (*out_count > 0U) {
+        kc_menu_section(dev_sub, L"ALWAYS USE");
+    }
+    for (size_t i = 0U; i < *out_count; ++i) {
+        UINT id = IDM_DEV_AUTO + 1U + (UINT)i;
+        kc_menu_item(dev_sub, id, labels[i], KC_GLYPH_NONE, state | (checked_id == id ? KC_MENU_CHECKED : 0U));
+    }
     if (cli_override) {
-        for (UINT id = IDM_DEV_AUTO; id <= IDM_DEV_AUTO + (UINT)(*out_count); ++id) {
-            EnableMenuItem(dev_sub, id, MF_BYCOMMAND | MF_GRAYED);
-        }
-        AppendMenuW(dev_sub, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(dev_sub, MF_STRING | MF_GRAYED, 0, L"Overridden by CLI arguments");
+        kc_menu_line(dev_sub);
+        kc_menu_section(dev_sub, L"Set by command-line options");
     }
 }
 
@@ -2385,367 +2403,295 @@ static void kc_copy_diagnostics(kc_tray_app_t *app) {
     CloseClipboard();
 }
 
-static UINT kc_protector_mode_menu_id(uint8_t mode) {
-    if (mode == (uint8_t)KC_PROT_OFF) {
-        return IDM_PROT_OFF;
-    }
-    if (mode == (uint8_t)KC_PROT_BALANCED) {
-        return IDM_PROT_BALANCED;
-    }
-    return IDM_PROT_LONGEVITY;
-}
-
-static void kc_populate_protector_submenu(const kc_tray_app_t *app,
-                                            HMENU prot_sub,
-                                            const kc_protector_persist_t *prot,
-                                            uint64_t now_unix,
-                                            wchar_t out_parent_label[64]) {
+static void kc_add_protector_menu(HMENU menu, const kc_tray_app_t *app, const kc_protector_persist_t *prot,
+                                  bool at_limit, uint64_t now_unix) {
     uint8_t min_p = 0U, max_p = 100U;
     kc_protector_bounds(prot->mode, &min_p, &max_p);
     uint32_t days = 0U, cyc_x10 = 0U;
     bool cal_due = kc_protector_is_cal_due(prot, now_unix, &days, &cyc_x10);
-    bool at_limit = (prot->mode != (uint8_t)KC_PROT_OFF && !prot->calibrating &&
-                     app->poll_state.has_reading && app->poll_state.consecutive_failures == 0U &&
-                     app->poll_state.last_charging && app->poll_state.last_pct >= max_p);
+    bool off = prot->mode == (uint8_t)KC_PROT_OFF;
 
-    if (prot->calibrating) {
-        wcsncpy(out_parent_label, L"Battery Protector (Calibrating -> 100%)", 63);
+    wchar_t title[64], info[96];
+    if (off) {
+        wcscpy(title, L"Battery pro&tection\tOff");
+    } else if (prot->calibrating) {
+        wcscpy(title, L"Battery pro&tection\tCalibrating");
     } else if (at_limit) {
-        _snwprintf(out_parent_label, 64, L"Battery Protector (%u%% cap - unplug!)", (unsigned)max_p);
+        wcscpy(title, L"Battery pro&tection\tUnplug now");
     } else if (cal_due) {
-        wcsncpy(out_parent_label, L"Battery Protector (Calibration due)", 63);
-    } else if (prot->mode == (uint8_t)KC_PROT_OFF) {
-        wcsncpy(out_parent_label, L"Battery Protector (Off)", 63);
+        wcscpy(title, L"Battery pro&tection\tCalibration due");
     } else {
-        _snwprintf(out_parent_label, 64, L"Battery Protector (%u%%-%u%%)", (unsigned)min_p, (unsigned)max_p);
+        _snwprintf(title, 64, L"Battery pro&tection\t%u\x2013%u%%", (unsigned)min_p, (unsigned)max_p);
     }
-    out_parent_label[63] = L'\0';
-
-    wchar_t info1[96];
-    if (prot->mode == (uint8_t)KC_PROT_OFF) {
-        wcsncpy(info1, L"Status: Protection off", 95);
-    } else if (prot->calibrating) {
-        wcsncpy(info1, L"Status: Calibrating (charging up to 100%)", 95);
-    } else {
-        _snwprintf(info1, 96, L"Active: Yellow <=%u%%, unplug >=%u%%",
-                   (unsigned)min_p, (unsigned)max_p);
+    title[63] = L'\0';
+    HMENU sub = kc_menu_sub(menu, title, KC_GLYPH_PROTECT);
+    if (!sub) {
+        return;
     }
-    info1[95] = L'\0';
-    AppendMenuW(prot_sub, MF_STRING | MF_GRAYED, IDM_PROT_INFO1, info1);
 
-    wchar_t info2[96];
-    _snwprintf(info2, 96, L"Cycles: %u.%u / %u (%u / %u days since cal.)",
-               (unsigned)(cyc_x10 / 10U), (unsigned)(cyc_x10 % 10U),
-               (unsigned)(KC_CAL_CYCLE_TARGET_PCT / 100U),
-               (unsigned)days, (unsigned)KC_CAL_INTERVAL_DAYS);
-    info2[95] = L'\0';
-    AppendMenuW(prot_sub, MF_STRING | MF_GRAYED, IDM_PROT_INFO2, info2);
-
+    kc_menu_section(sub, L"KEEP THE CHARGE BETWEEN");
+    static const struct {
+        UINT id;
+        uint8_t mode;
+        const wchar_t *text;
+    } modes[] = {{IDM_PROT_LONGEVITY, (uint8_t)KC_PROT_LONGEVITY, L"Longest battery life\t25\x2013" L"80%"},
+                 {IDM_PROT_BALANCED, (uint8_t)KC_PROT_BALANCED, L"Balanced\t20\x2013" L"90%"},
+                 {IDM_PROT_OFF, (uint8_t)KC_PROT_OFF, L"Off"}};
+    for (size_t i = 0U; i < sizeof(modes) / sizeof(modes[0]); ++i) {
+        kc_menu_item(sub, modes[i].id, modes[i].text, KC_GLYPH_NONE,
+                     KC_MENU_RADIO | (prot->mode == modes[i].mode ? KC_MENU_CHECKED : 0U));
+    }
+    kc_menu_line(sub);
+    wchar_t guard[80] = L"Warn when the laptop battery is low";
     if (app->has_sys_battery) {
-        wchar_t info3[96];
-        _snwprintf(info3, 96, L"Laptop power: %ls (%u%%)",
-                   app->on_laptop_battery ? L"On battery" : L"AC plugged in",
-                   (unsigned)app->laptop_pct);
-        info3[95] = L'\0';
-        AppendMenuW(prot_sub, MF_STRING | MF_GRAYED, IDM_PROT_INFO3, info3);
+        _snwprintf(guard, 80, L"Warn when the laptop battery is low\t%u%%", (unsigned)app->laptop_pct);
+        guard[79] = L'\0';
     }
+    kc_menu_item(sub, IDM_PROT_LAPTOP_GUARD, guard, KC_GLYPH_NONE,
+                 (prot->laptop_guard ? KC_MENU_CHECKED : 0U) | (off ? KC_MENU_GRAYED : 0U));
 
-    AppendMenuW(prot_sub, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(prot_sub, MF_STRING, IDM_PROT_LONGEVITY, L"Longevity (25% - 80%) [Recommended]");
-    AppendMenuW(prot_sub, MF_STRING, IDM_PROT_BALANCED, L"Balanced (20% - 90%)");
-    AppendMenuW(prot_sub, MF_STRING, IDM_PROT_OFF, L"Off");
-    CheckMenuRadioItem(prot_sub, IDM_PROT_LONGEVITY, IDM_PROT_OFF,
-                       kc_protector_mode_menu_id(prot->mode), MF_BYCOMMAND);
+    kc_menu_section(sub, L"CALIBRATION");
+    _snwprintf(info, 96, L"%u.%u of %u cycles, %u of %u days", (unsigned)(cyc_x10 / 10U), (unsigned)(cyc_x10 % 10U),
+               (unsigned)(KC_CAL_CYCLE_TARGET_PCT / 100U), (unsigned)days, (unsigned)KC_CAL_INTERVAL_DAYS);
+    info[95] = L'\0';
+    kc_menu_item(sub, IDM_PROT_INFO2, info, KC_GLYPH_NONE, KC_MENU_INFO);
+    kc_menu_item(sub, IDM_PROT_CAL_TOGGLE,
+                 prot->calibrating ? L"Charging to 100%\tClick to cancel" : L"Charge to 100% next time",
+                 KC_GLYPH_NONE, (prot->calibrating ? KC_MENU_CHECKED : 0U) | (off ? KC_MENU_GRAYED : 0U));
+    _snwprintf(info, 96, L"Remind me in %u days", (unsigned)KC_CAL_SNOOZE_DAYS);
+    info[95] = L'\0';
+    kc_menu_item(sub, IDM_PROT_CAL_SNOOZE, info, KC_GLYPH_NONE,
+                 cal_due && !prot->calibrating ? 0U : KC_MENU_GRAYED);
+    kc_menu_item(sub, IDM_PROT_CAL_RESET, L"Mark as calibrated", KC_GLYPH_NONE, 0U);
+}
 
-    AppendMenuW(prot_sub, MF_SEPARATOR, 0, NULL);
-    UINT lguard_flags = MF_STRING | (prot->laptop_guard ? MF_CHECKED : MF_UNCHECKED);
-    if (prot->mode == (uint8_t)KC_PROT_OFF) {
-        lguard_flags |= MF_GRAYED;
+static void kc_profile_label(const char *name_u8, uint8_t slot, wchar_t *out, size_t cap) {
+    wchar_t name[KC_M7_PROFILE_NAME_CAP] = L"";
+    if (MultiByteToWideChar(CP_UTF8, 0, name_u8, -1, name, KC_M7_PROFILE_NAME_CAP) <= 0 || name[0] == L'\0') {
+        _snwprintf(name, KC_M7_PROFILE_NAME_CAP, L"Profile %u", (unsigned)slot + 1U);
     }
-    AppendMenuW(prot_sub, lguard_flags, IDM_PROT_LAPTOP_GUARD,
-                L"Laptop battery guard (warn on low laptop batt)");
+    name[KC_M7_PROFILE_NAME_CAP - 1U] = L'\0';
+    kc_escape_menu_amp(name, out, cap);
+}
 
-    AppendMenuW(prot_sub, MF_SEPARATOR, 0, NULL);
-    const wchar_t *cal_label = prot->calibrating
-        ? L"Cancel 100% calibration"
-        : (cal_due ? L"Calibrate battery to 100% (recommended)"
-                   : L"Calibrate battery to 100% next charge");
-    UINT cal_flags = MF_STRING;
-    if (prot->mode == (uint8_t)KC_PROT_OFF) {
-        cal_flags |= MF_GRAYED;
-    } else if (prot->calibrating) {
-        cal_flags |= MF_CHECKED;
+/* Describe the RawAccel driver. Returns false when it is not installed. */
+static bool kc_rawaccel_label(wchar_t out[96]) {
+    kc_ra_live_info_t live;
+    kc_ra_probe_driver_live(&live);
+    if (!live.driver_installed) {
+        return false;
     }
-    AppendMenuW(prot_sub, cal_flags, IDM_PROT_CAL_TOGGLE, cal_label);
-    wchar_t snooze_label[64];
-    _snwprintf(snooze_label, 64, L"Snooze calibration reminder (%u days)",
-               (unsigned)KC_CAL_SNOOZE_DAYS);
-    snooze_label[63] = L'\0';
-    AppendMenuW(prot_sub,
-                MF_STRING | ((cal_due && !prot->calibrating) ? 0U : MF_GRAYED),
-                IDM_PROT_CAL_SNOOZE,
-                snooze_label);
-    AppendMenuW(prot_sub, MF_STRING, IDM_PROT_CAL_RESET,
-                L"Reset cycle counter (mark calibrated)");
-    AppendMenuW(prot_sub, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(prot_sub, MF_STRING, IDM_PROT_HISTORY,
-                L"Battery history & endurance...");
+    switch (live.state) {
+        case KC_RA_DRV_ACTIVE:
+            if (live.accel_x_mode != KC_RA_ACCEL_NOACCEL) {
+                _snwprintf(out, 96, L"RawAccel\t%hs", kc_ra_accel_mode_name(live.accel_x_mode));
+            } else {
+                _snwprintf(out, 96, L"RawAccel\t%+.2f\u00B0", live.cfg.rotation_deg);
+            }
+            break;
+        case KC_RA_DRV_EMPTY:         wcscpy(out, L"RawAccel\tNot applied"); break;
+        case KC_RA_DRV_IDENTITY_1TO1: wcscpy(out, L"RawAccel\t1:1"); break;
+        case KC_RA_DRV_BYPASSED_M7:   wcscpy(out, L"RawAccel\tSkips this mouse"); break;
+        default:                      wcscpy(out, L"RawAccel\tInstalled"); break;
+    }
+    out[95] = L'\0';
+    return true;
 }
 
 static void kc_show_context_menu(kc_tray_app_t *app) {
     HMENU menu = CreatePopupMenu();
-    HMENU prof_sub = CreatePopupMenu();
-    HMENU osd_sub = CreatePopupMenu();
-    HMENU dev_sub = CreatePopupMenu();
-    HMENU prot_sub = CreatePopupMenu();
-    HMENU poll_sub = CreatePopupMenu();
-    HMENU alert_sub = CreatePopupMenu();
-    if (!menu || !prof_sub || !osd_sub || !dev_sub || !prot_sub || !poll_sub || !alert_sub) {
-        if (prof_sub) DestroyMenu(prof_sub);
-        if (osd_sub) DestroyMenu(osd_sub);
-        if (dev_sub) DestroyMenu(dev_sub);
-        if (prot_sub) DestroyMenu(prot_sub);
-        if (poll_sub) DestroyMenu(poll_sub);
-        if (alert_sub) DestroyMenu(alert_sub);
-        if (menu) DestroyMenu(menu);
+    if (!menu) {
         return;
     }
+    kc_tray_refresh_theme(app);
 
-    kc_menu_dev_entry_t devs[KC_MENU_DEV_MAX];
-    size_t dev_count = 0U;
-    kc_populate_device_submenu(app, dev_sub, devs, &dev_count);
-
-    wchar_t status_line[128];
-    wchar_t telem_line[128] = L"";
-    wchar_t est_line[96] = L"";
-    wchar_t prot_title[64] = L"Battery Protector";
-    wchar_t prof_menu_title[64] = L"Profile";
-    uint32_t poll_minutes = 30U;
-    uint8_t low_pct = 15U;
-    bool notify_full = true;
-    bool osd_en = true;
-    uint8_t osd_pos = 0U;
-    bool has_est = false;
-    bool has_telem = false;
-    kc_mouse_telemetry_t telem_snap;
-    memset(&telem_snap, 0, sizeof(telem_snap));
-    bool is_ble = false;
+    wchar_t detail[96], device[200], est_line[96] = L"", text[200];
     char pnames[KC_M7_MAX_PROFILES][KC_M7_PROFILE_NAME_CAP];
-    bool assist_en = false;
-    uint8_t assist_rcnt = 0U;
-    uint64_t now_unix = kc_unix_now_sec();
+    uint32_t rate_x10 = 0U, hours_x10 = 0U;
 
     EnterCriticalSection(&app->state_lock);
     kc_refresh_host_power(app);
-    poll_minutes = app->settings.poll_minutes;
-    low_pct = app->settings.low_alert_pct;
-    notify_full = app->settings.notify_full;
-    osd_en = app->settings.osd_enabled;
-    osd_pos = app->settings.osd_position;
-    telem_snap = app->hid_session.telemetry;
-    has_telem = telem_snap.valid && app->poll_state.has_reading &&
-                app->poll_state.consecutive_failures == 0U;
-    is_ble = (app->hid_session.active_link == KC_LINK_BLE);
+    uint32_t poll_minutes = app->settings.poll_minutes;
+    uint8_t low_pct = app->settings.low_alert_pct;
+    bool notify_full = app->settings.notify_full;
+    bool osd_en = app->settings.osd_enabled;
+    uint8_t osd_pos = app->settings.osd_position;
+    kc_mouse_telemetry_t telem = app->hid_session.telemetry;
+    bool fresh = app->poll_state.has_reading && app->poll_state.consecutive_failures == 0U;
+    bool has_telem = telem.valid && fresh;
+    bool is_ble = app->hid_session.active_link == KC_LINK_BLE;
     memcpy(pnames, app->profile_names, sizeof(pnames));
-    assist_en = app->assist.enabled;
-    assist_rcnt = app->assist.rule_count;
-    kc_format_status_line(app, status_line);
-    kc_populate_protector_submenu(app, prot_sub, &app->prot_persist, now_unix, prot_title);
-    uint32_t rate_x10 = 0U, hours_x10 = 0U;
+    bool assist_en = app->assist.enabled;
+    unsigned rule_count = (unsigned)app->assist.rule_count;
+    kc_protector_persist_t prot = app->prot_persist;
+    uint8_t min_p = 0U, max_p = 100U;
+    kc_protector_bounds(prot.mode, &min_p, &max_p);
+    bool at_limit = prot.mode != (uint8_t)KC_PROT_OFF && !prot.calibrating && fresh &&
+                    app->poll_state.last_charging && app->poll_state.last_pct >= max_p;
+    kc_status_detail(app, detail);
+    detail[0] = (wchar_t)(uintptr_t)CharUpperW((LPWSTR)(uintptr_t)detail[0]);
+    wchar_t name[128];
+    wcsncpy(name, kc_device_label(app), 127);
+    name[127] = L'\0';
+    bool charging = app->poll_state.last_charging && fresh;
+    if (app->poll_state.has_reading) {
+        size_t used = wcslen(name);
+        _snwprintf(name + used, 128U - used, L"\t%u%%", (unsigned)app->poll_state.last_pct);
+        name[127] = L'\0';
+    }
     if (kc_estimate_drain(&app->poll_state, &rate_x10, &hours_x10)) {
-        has_est = true;
         if (hours_x10 >= 100U) {
-            _snwprintf(est_line, 96, L"Est. ~%uh left (%u.%u%%/h active)",
-                       (unsigned)((hours_x10 + 5U) / 10U),
+            _snwprintf(est_line, 96, L"About %u h left\t%u.%u%%/h", (unsigned)((hours_x10 + 5U) / 10U),
                        (unsigned)(rate_x10 / 10U), (unsigned)(rate_x10 % 10U));
         } else {
-            _snwprintf(est_line, 96, L"Est. ~%u.%uh left (%u.%u%%/h active)",
-                       (unsigned)(hours_x10 / 10U), (unsigned)(hours_x10 % 10U),
-                       (unsigned)(rate_x10 / 10U), (unsigned)(rate_x10 % 10U));
+            _snwprintf(est_line, 96, L"About %u.%u h left\t%u.%u%%/h", (unsigned)(hours_x10 / 10U),
+                       (unsigned)(hours_x10 % 10U), (unsigned)(rate_x10 / 10U), (unsigned)(rate_x10 % 10U));
         }
         est_line[95] = L'\0';
     }
     LeaveCriticalSection(&app->state_lock);
 
+    /* Status */
+    kc_menu_section(menu, detail);
+    kc_escape_menu_amp(name, device, sizeof(device) / sizeof(device[0]));
+    kc_menu_item(menu, IDM_STATUS, device, charging ? KC_GLYPH_BOLT : KC_GLYPH_BATTERY, KC_MENU_INFO);
+    uint8_t slots = has_telem && telem.profile_count >= 1U && telem.profile_count <= KC_M7_MAX_PROFILES
+        ? telem.profile_count : KC_M7_MAX_PROFILES;
+    uint8_t slot = has_telem && telem.profile_current < slots ? telem.profile_current : 0U;
     if (has_telem) {
-        wchar_t pn_w[KC_M7_PROFILE_NAME_CAP] = L"";
-        uint8_t cur_p = (telem_snap.profile_current < KC_M7_MAX_PROFILES)
-            ? telem_snap.profile_current : 0U;
-        if (MultiByteToWideChar(CP_UTF8, 0, pnames[cur_p], -1, pn_w, KC_M7_PROFILE_NAME_CAP) <= 0 ||
-            pn_w[0] == L'\0') {
-            _snwprintf(pn_w, KC_M7_PROFILE_NAME_CAP, L"Profile %u", (unsigned)cur_p + 1U);
-        }
-        pn_w[KC_M7_PROFILE_NAME_CAP - 1U] = L'\0';
-        wchar_t raw_telem[120];
-        if (telem_snap.polling_hz > 0U) {
-            _snwprintf(raw_telem, 120, L"P%u (%ls)  \x00B7  %u DPI  \x00B7  %u Hz",
-                       (unsigned)cur_p + 1U, pn_w,
-                       (unsigned)telem_snap.dpi_value,
-                       (unsigned)telem_snap.polling_hz);
+        if (telem.polling_hz > 0U) {
+            _snwprintf(text, 200, L"%u DPI\t%u Hz%ls", (unsigned)telem.dpi_value, (unsigned)telem.polling_hz,
+                       telem.fps20k ? L" \x00B7 20K" : L"");
         } else {
-            _snwprintf(raw_telem, 120, L"P%u (%ls)  \x00B7  %u DPI",
-                       (unsigned)cur_p + 1U, pn_w,
-                       (unsigned)telem_snap.dpi_value);
+            _snwprintf(text, 200, L"%u DPI%ls", (unsigned)telem.dpi_value, telem.fps20k ? L"\t20K" : L"");
         }
-        raw_telem[119] = L'\0';
-        if (telem_snap.fps20k) {
-            size_t rtlen = wcslen(raw_telem);
-            if (rtlen + 10U < 120U) {
-                wcsncat(raw_telem, L"  \x00B7  20K", 119U - rtlen);
-            }
-        }
-        kc_escape_menu_amp(raw_telem, telem_line, 128U);
-        _snwprintf(prof_menu_title, 64,
-                   assist_en ? L"Profile (P%u \x00B7 Auto)" : L"Profile (P%u)",
-                   (unsigned)cur_p + 1U);
-    } else if (assist_en) {
-        wcsncpy(prof_menu_title, L"Profile (Auto)", 63);
+        text[199] = L'\0';
+        kc_menu_item(menu, IDM_STATUS_TELEM, text, KC_GLYPH_SPEED, KC_MENU_INFO);
     }
-    prof_menu_title[63] = L'\0';
+    if (est_line[0] != L'\0') {
+        kc_menu_item(menu, IDM_STATUS_EST, est_line, KC_GLYPH_CLOCK, KC_MENU_INFO);
+    }
+    kc_menu_line(menu);
+    kc_menu_item(menu, IDM_CONFIGURE_MOUSE, L"&Open configurator", KC_GLYPH_SETTINGS, 0U);
+    kc_menu_item(menu, IDM_REFRESH, L"&Refresh now", KC_GLYPH_REFRESH, 0U);
 
-    uint8_t prof_cnt = (telem_snap.valid && telem_snap.profile_count >= 1U &&
-                        telem_snap.profile_count <= KC_M7_MAX_PROFILES)
-        ? telem_snap.profile_count : KC_M7_MAX_PROFILES;
-    for (uint8_t i = 0U; i < prof_cnt; ++i) {
-        wchar_t pn_w[KC_M7_PROFILE_NAME_CAP] = L"";
-        if (MultiByteToWideChar(CP_UTF8, 0, pnames[i], -1, pn_w, KC_M7_PROFILE_NAME_CAP) <= 0 ||
-            pn_w[0] == L'\0') {
-            _snwprintf(pn_w, KC_M7_PROFILE_NAME_CAP, L"Profile %u", (unsigned)i + 1U);
-        }
-        pn_w[KC_M7_PROFILE_NAME_CAP - 1U] = L'\0';
-        wchar_t raw_item[80];
-        _snwprintf(raw_item, 80, L"P%u \x2014 %ls", (unsigned)i + 1U, pn_w);
-        raw_item[79] = L'\0';
-        wchar_t esc_item[96];
-        kc_escape_menu_amp(raw_item, esc_item, 96U);
-        AppendMenuW(prof_sub, MF_STRING | (is_ble ? MF_GRAYED : 0U), IDM_PROF_0 + i, esc_item);
-    }
-    if (has_telem && !is_ble) {
-        uint8_t cur_p = (telem_snap.profile_current < prof_cnt) ? telem_snap.profile_current : 0U;
-        CheckMenuRadioItem(prof_sub, IDM_PROF_0, IDM_PROF_0 + (UINT)prof_cnt - 1U,
-                           IDM_PROF_0 + (UINT)cur_p, MF_BYCOMMAND);
-    }
-    AppendMenuW(prof_sub, MF_SEPARATOR, 0, NULL);
-    wchar_t assist_lbl[64];
-    _snwprintf(assist_lbl, 64, L"Auto-switch by app (%u rules)", (unsigned)assist_rcnt);
-    assist_lbl[63] = L'\0';
-    AppendMenuW(prof_sub, MF_STRING | (assist_en ? MF_CHECKED : MF_UNCHECKED),
-                IDM_ASSIST_TOGGLE, assist_lbl);
-    AppendMenuW(prof_sub, MF_STRING, IDM_ASSIST_MANAGE, L"Manage auto-switch rules...");
-    AppendMenuW(prof_sub, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(osd_sub, MF_STRING | (osd_en ? MF_CHECKED : MF_UNCHECKED),
-                IDM_OSD_TOGGLE, L"Show OSD on switches");
-    AppendMenuW(osd_sub, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(osd_sub, MF_STRING, IDM_OSD_POS_BC, L"Bottom Center");
-    AppendMenuW(osd_sub, MF_STRING, IDM_OSD_POS_TC, L"Top Center");
-    AppendMenuW(osd_sub, MF_STRING, IDM_OSD_POS_TR, L"Top Right");
-    AppendMenuW(osd_sub, MF_STRING, IDM_OSD_POS_BR, L"Bottom Right");
-    CheckMenuRadioItem(osd_sub, IDM_OSD_POS_BC, IDM_OSD_POS_BR,
-                       IDM_OSD_POS_BC + (UINT)(osd_pos <= 3U ? osd_pos : 0U), MF_BYCOMMAND);
-    AppendMenuW(osd_sub, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(osd_sub, MF_STRING, IDM_OSD_PREVIEW, L"Preview OSD");
-    AppendMenuW(prof_sub, MF_POPUP, (UINT_PTR)osd_sub, L"OSD Banner");
-
-    AppendMenuW(poll_sub, MF_STRING, IDM_POLL_5, L"Every 5 minutes");
-    AppendMenuW(poll_sub, MF_STRING, IDM_POLL_15, L"Every 15 minutes");
-    AppendMenuW(poll_sub, MF_STRING, IDM_POLL_30, L"Every 30 minutes");
-    AppendMenuW(poll_sub, MF_STRING, IDM_POLL_60, L"Every 60 minutes");
-    CheckMenuRadioItem(poll_sub, IDM_POLL_5, IDM_POLL_60, kc_poll_menu_id(poll_minutes), MF_BYCOMMAND);
-
-    AppendMenuW(alert_sub, MF_STRING, IDM_ALERT_OFF, L"Low: Off");
-    AppendMenuW(alert_sub, MF_STRING, IDM_ALERT_10, L"Low: Below 10%");
-    AppendMenuW(alert_sub, MF_STRING, IDM_ALERT_15, L"Low: Below 15%");
-    AppendMenuW(alert_sub, MF_STRING, IDM_ALERT_20, L"Low: Below 20%");
-    CheckMenuRadioItem(alert_sub, IDM_ALERT_OFF, IDM_ALERT_20, kc_alert_menu_id(low_pct), MF_BYCOMMAND);
-    AppendMenuW(alert_sub, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(alert_sub,
-                MF_STRING | (notify_full ? MF_CHECKED : MF_UNCHECKED),
-                IDM_ALERT_FULL,
-                L"Notify when full (100%)");
-
-    wchar_t esc_status_line[160];
-    kc_escape_menu_amp(status_line, esc_status_line, sizeof(esc_status_line) / sizeof(esc_status_line[0]));
-    AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_STATUS, esc_status_line);
-    if (has_telem && telem_line[0] != L'\0') {
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_STATUS_TELEM, telem_line);
-    }
-    if (has_est) {
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_STATUS_EST, est_line);
-    }
-    kc_ra_live_info_t ra_live;
-    kc_ra_probe_driver_live(&ra_live);
-    if (ra_live.driver_installed) {
-        wchar_t ra_raw[128];
-        switch (ra_live.state) {
-            case KC_RA_DRV_ACTIVE: {
-                const wchar_t *sc_w = ra_live.m7_only_scope ? L"M7 only"
-                                    : (ra_live.default_disabled ? L"Custom" : L"Global");
-                if (ra_live.accel_x_mode != KC_RA_ACCEL_NOACCEL) {
-                    _snwprintf(ra_raw, 128, L"RawAccel: Active (%hs \x00B7 %ls)",
-                               kc_ra_accel_mode_name(ra_live.accel_x_mode), sc_w);
-                } else {
-                    _snwprintf(ra_raw, 128, L"RawAccel: Active (%+.2f\u00B0 \x00B7 %ls)",
-                               ra_live.cfg.rotation_deg, sc_w);
-                }
-                break;
-            }
-            case KC_RA_DRV_EMPTY:
-                wcsncpy(ra_raw, L"RawAccel: Not applied (driver empty)", 127);
-                break;
-            case KC_RA_DRV_IDENTITY_1TO1:
-                wcsncpy(ra_raw, L"RawAccel: 1:1 raw (identity)", 127);
-                break;
-            case KC_RA_DRV_BYPASSED_M7:
-                wcsncpy(ra_raw, L"RawAccel: Bypassed for M7 (1:1 raw)", 127);
-                break;
-            default:
-                wcsncpy(ra_raw, L"RawAccel: Installed (live check unsupported)", 127);
-                break;
-        }
-        ra_raw[127] = L'\0';
-        wchar_t ra_esc[160];
-        kc_escape_menu_amp(ra_raw, ra_esc, 160U);
-        AppendMenuW(menu, MF_STRING, IDM_RAWACCEL_STATUS, ra_esc);
-    }
-    AppendMenuW(menu, MF_STRING, IDM_REFRESH, L"Refresh now");
-    AppendMenuW(menu, MF_STRING, IDM_CONFIGURE_MOUSE, L"Configure Mouse...");
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR)prof_sub, prof_menu_title);
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR)prot_sub, prot_title);
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR)dev_sub, L"Device");
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR)poll_sub, L"Poll interval");
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR)alert_sub, L"Alerts");
-    AppendMenuW(menu,
-                MF_STRING | (kc_autostart_is_enabled() ? MF_CHECKED : MF_UNCHECKED),
-                IDM_AUTOSTART,
-                L"Run at Windows startup");
-    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(menu, MF_STRING, IDM_COPY_DIAG, L"Copy diagnostics");
-    if (app->update_ui_state == KC_UPD_CHECKING) {
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_CHECK_UPDATES, L"Checking for updates...");
-    } else if (app->update_ui_state == KC_UPD_INSTALLING) {
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_CHECK_UPDATES, L"Downloading update...");
+    /* Mouse */
+    kc_menu_section(menu, L"MOUSE");
+    wchar_t label[2U * KC_M7_PROFILE_NAME_CAP];
+    if (has_telem) {
+        kc_profile_label(pnames[slot], slot, label, sizeof(label) / sizeof(label[0]));
+        _snwprintf(text, 200, L"&Profile\t%.24ls%ls", label, assist_en ? L" \x00B7 Auto" : L"");
     } else {
-        AppendMenuW(menu, MF_STRING, IDM_CHECK_UPDATES, L"Check for updates...");
+        _snwprintf(text, 200, L"&Profile%ls", assist_en ? L"\tAuto" : L"");
     }
-    AppendMenuW(menu, MF_STRING | MF_GRAYED, IDM_VERSION, L"Keychron Mouse Suite v" KC_WIDE(KC_APP_VERSION));
-    AppendMenuW(menu, MF_STRING, IDM_QUIT, L"Quit");
+    text[199] = L'\0';
+    HMENU prof_sub = kc_menu_sub(menu, text, KC_GLYPH_MOUSE);
+    if (prof_sub) {
+        for (uint8_t i = 0U; i < slots; ++i) {
+            kc_profile_label(pnames[i], i, label, sizeof(label) / sizeof(label[0]));
+            _snwprintf(text, 200, L"%ls\tP%u", label, (unsigned)i + 1U);
+            text[199] = L'\0';
+            kc_menu_item(prof_sub, IDM_PROF_0 + i, text, KC_GLYPH_NONE,
+                         KC_MENU_RADIO | (has_telem && !is_ble && i == slot ? KC_MENU_CHECKED : 0U) |
+                             (is_ble ? KC_MENU_GRAYED : 0U));
+        }
+        if (is_ble) {
+            kc_menu_section(prof_sub, L"Not available over Bluetooth");
+        }
+        kc_menu_line(prof_sub);
+        _snwprintf(text, 200, rule_count == 1U ? L"Switch by app\t%u rule" : L"Switch by app\t%u rules", rule_count);
+        text[199] = L'\0';
+        kc_menu_item(prof_sub, IDM_ASSIST_TOGGLE, text, KC_GLYPH_NONE, assist_en ? KC_MENU_CHECKED : 0U);
+        kc_menu_item(prof_sub, IDM_ASSIST_MANAGE, L"Edit rules...", KC_GLYPH_EDIT, 0U);
+    }
+    static const wchar_t *const positions[] = {L"Bottom center", L"Top center", L"Top right", L"Bottom right"};
+    _snwprintf(text, 200, L"On-screen &banner\t%ls", osd_en ? positions[osd_pos <= 3U ? osd_pos : 0U] : L"Off");
+    text[199] = L'\0';
+    HMENU osd_sub = kc_menu_sub(menu, text, KC_GLYPH_VIEW);
+    if (osd_sub) {
+        kc_menu_item(osd_sub, IDM_OSD_TOGGLE, L"Show when settings change", KC_GLYPH_NONE, osd_en ? KC_MENU_CHECKED : 0U);
+        kc_menu_section(osd_sub, L"POSITION");
+        for (UINT i = 0U; i < 4U; ++i) {
+            kc_menu_item(osd_sub, IDM_OSD_POS_BC + i, positions[i], KC_GLYPH_NONE,
+                         KC_MENU_RADIO | ((osd_pos <= 3U ? osd_pos : 0U) == i ? KC_MENU_CHECKED : 0U));
+        }
+        kc_menu_line(osd_sub);
+        kc_menu_item(osd_sub, IDM_OSD_PREVIEW, L"Preview", KC_GLYPH_VIEW, 0U);
+    }
+    kc_menu_dev_entry_t devs[KC_MENU_DEV_MAX];
+    size_t dev_count = 0U;
+    HMENU dev_sub = kc_menu_sub(menu, L"&Device", KC_GLYPH_DEVICES);
+    if (dev_sub) {
+        kc_populate_device_submenu(app, dev_sub, devs, &dev_count);
+    }
+    if (kc_rawaccel_label(text)) {
+        kc_menu_item(menu, IDM_RAWACCEL_STATUS, text, KC_GLYPH_CURVE, 0U);
+    }
+
+    /* Battery */
+    kc_menu_section(menu, L"BATTERY");
+    kc_menu_item(menu, IDM_PROT_HISTORY, L"Battery &history...", KC_GLYPH_HISTORY, 0U);
+    kc_add_protector_menu(menu, app, &prot, at_limit, kc_unix_now_sec());
+    if (low_pct > 0U) {
+        _snwprintf(text, 200, L"&Alerts\tBelow %u%%", (unsigned)low_pct);
+    } else {
+        _snwprintf(text, 200, L"&Alerts\t%ls", notify_full ? L"When full" : L"Off");
+    }
+    text[199] = L'\0';
+    HMENU alert_sub = kc_menu_sub(menu, text, KC_GLYPH_BELL);
+    if (alert_sub) {
+        kc_menu_section(alert_sub, L"LOW BATTERY");
+        static const struct {
+            UINT id;
+            const wchar_t *text;
+        } levels[] = {{IDM_ALERT_OFF, L"Off"},
+                      {IDM_ALERT_10, L"Below 10%"},
+                      {IDM_ALERT_15, L"Below 15%"},
+                      {IDM_ALERT_20, L"Below 20%"}};
+        for (size_t i = 0U; i < sizeof(levels) / sizeof(levels[0]); ++i) {
+            kc_menu_item(alert_sub, levels[i].id, levels[i].text, KC_GLYPH_NONE,
+                         KC_MENU_RADIO | (kc_alert_menu_id(low_pct) == levels[i].id ? KC_MENU_CHECKED : 0U));
+        }
+        kc_menu_line(alert_sub);
+        kc_menu_item(alert_sub, IDM_ALERT_FULL, L"Tell me when fully charged", KC_GLYPH_NONE,
+                     notify_full ? KC_MENU_CHECKED : 0U);
+    }
+    _snwprintf(text, 200, L"&Check battery\tEvery %u min", (unsigned)poll_minutes);
+    text[199] = L'\0';
+    HMENU poll_sub = kc_menu_sub(menu, text, KC_GLYPH_CLOCK);
+    if (poll_sub) {
+        static const UINT mins[] = {5U, 15U, 30U, 60U};
+        for (UINT i = 0U; i < 4U; ++i) {
+            _snwprintf(text, 200, L"Every %u minutes", mins[i]);
+            text[199] = L'\0';
+            kc_menu_item(poll_sub, IDM_POLL_5 + i, text, KC_GLYPH_NONE,
+                         KC_MENU_RADIO | (kc_poll_menu_id(poll_minutes) == IDM_POLL_5 + i ? KC_MENU_CHECKED : 0U));
+        }
+    }
+
+    /* App */
+    kc_menu_section(menu, L"KEYCHRON MOUSE SUITE " KC_WIDE(KC_APP_VERSION));
+    kc_menu_item(menu, IDM_AUTOSTART, L"Start with &Windows", KC_GLYPH_POWER, kc_autostart_is_enabled() ? KC_MENU_CHECKED : 0U);
+    if (app->update_ui_state == KC_UPD_IDLE) {
+        kc_menu_item(menu, IDM_CHECK_UPDATES, L"Check for &updates", KC_GLYPH_DOWNLOAD, 0U);
+    } else {
+        kc_menu_item(menu, IDM_CHECK_UPDATES,
+                     app->update_ui_state == KC_UPD_CHECKING ? L"Checking for updates..." : L"Downloading update...",
+                     KC_GLYPH_DOWNLOAD, KC_MENU_GRAYED);
+    }
+    kc_menu_item(menu, IDM_COPY_DIAG, L"Copy dia&gnostics", KC_GLYPH_COPY, 0U);
+    kc_menu_line(menu);
+    kc_menu_item(menu, IDM_QUIT, L"&Quit", KC_GLYPH_EXIT, 0U);
 
     POINT pt;
     GetCursorPos(&pt);
     SetForegroundWindow(app->hwnd);
     app->modal_depth++;
-    UINT cmd = (UINT)TrackPopupMenuEx(
-        menu,
-        TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
-        pt.x,
-        pt.y,
-        app->hwnd,
-        NULL);
+    UINT cmd = kc_menu_run(app->hwnd, menu, TPM_RIGHTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, NULL);
     if (app->modal_depth > 0) {
         app->modal_depth--;
     }
     PostMessageW(app->hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
 
     if (cmd >= IDM_DEV_AUTO && cmd <= IDM_DEV_AUTO + (UINT)dev_count) {
         if (!app->cli_target_override) {
@@ -2906,8 +2852,8 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
                                   app->cli_target_override ? app->target_pid : 0U,
                                   app->cli_target_override ? app->target_interface : -1)) {
                 kc_show_update_msgbox(app, app->hwnd,
-                                      L"Could not update Windows startup setting in Registry.",
-                                      L"Windows Startup", MB_OK | MB_ICONWARNING);
+                                      L"Windows did not accept the startup setting. Your organization or a security tool may block it.",
+                                      L"Startup setting not changed", MB_OK | MB_ICONWARNING);
             }
             break;
         case IDM_POLL_5:
@@ -3049,6 +2995,10 @@ static void kc_handle_raw_input(kc_tray_app_t *app, HRAWINPUT hraw) {
 
 static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     kc_tray_app_t *app = &g_app;
+    LRESULT drawn = 0;
+    if (kc_menu_message(msg, wparam, lparam, &drawn)) {
+        return drawn;
+    }
 
     if (msg != 0U && msg == app->wm_taskbar_created) {
         app->tray_added = false;
@@ -3082,7 +3032,18 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             kc_request_refresh(app, false);
             return 0;
 
+        case WM_APP + 46: {
+            /* Expose only whether a foreground rule owns the active profile. */
+            EnterCriticalSection(&app->state_lock);
+            kc_m7_assist_config_t rules = app->assist;
+            rules.restore_default = false;
+            uint8_t slot = 0;
+            bool matched = rules.enabled && kc_m7_assist_match_exe(&rules, app->last_fg_exe, &slot);
+            LeaveCriticalSection(&app->state_lock);
+            return matched ? (LRESULT)slot + 1 : 100;
+        }
         case WM_APP_RELOAD_CONFIG:
+            kc_tray_refresh_theme(app);
             kc_tray_reload_m7_config(app);
             kc_request_refresh(app, false);
             return 0;
@@ -3117,7 +3078,7 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             kc_tray_post_osd(app,
                              target_en ? L"Keychron Assist Enabled" : L"Keychron Assist Paused",
                              target_en ? L"App auto-switching active" : L"Manual profile control",
-                             RGB(255, 106, 43), false);
+                             app->accent, false);
             return 0;
         }
 
@@ -3135,15 +3096,15 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             free(heap_res);
 
             if (!res.ok) {
-                kc_show_update_msgbox(app, hwnd, res.error, L"Update Check Failed",
+                kc_show_update_msgbox(app, hwnd, res.error, L"Could not check for updates",
                                       MB_OK | MB_ICONWARNING);
                 return 0;
             }
             if (!res.update_available) {
                 kc_show_update_msgbox(
                     app, hwnd,
-                    L"Keychron Mouse Suite v" KC_WIDE(KC_APP_VERSION) L" is up to date.",
-                    L"Check for Updates",
+                    L"Version " KC_WIDE(KC_APP_VERSION) L" is the latest version.",
+                    L"You are up to date",
                     MB_OK | MB_ICONINFORMATION);
                 return 0;
             }
@@ -3152,25 +3113,25 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             MultiByteToWideChar(CP_UTF8, 0, res.release.version_str, -1, ver_w, 32);
             wchar_t prompt[320];
             _snwprintf(prompt, 320,
-                       L"Keychron Mouse Suite v%ls is available (you have v%ls).\n\n"
-                       L"Download, verify SHA-256, and update automatically?",
+                       L"Version %ls is ready to download. You have %ls.\n\n"
+                       L"The download is checked against its published SHA-256 hash before it is installed.",
                        ver_w, KC_WIDE(KC_APP_VERSION));
             prompt[319] = L'\0';
 
+            kc_tray_refresh_theme(app);
             app->modal_depth++;
             SetForegroundWindow(hwnd);
-            int ans = MessageBoxW(hwnd, prompt, L"Keychron Mouse Suite Update",
-                                  MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND);
+            bool install = kc_pop_confirm(hwnd, KC_TONE_INFO, L"Update available", prompt, L"Install update", L"Not now");
             if (app->modal_depth > 0) {
                 app->modal_depth--;
             }
-            if (ans == IDYES && IsWindow(hwnd) &&
+            if (install && IsWindow(hwnd) &&
                 WaitForSingleObject(app->stop_event, 0) != WAIT_OBJECT_0) {
                 kc_release_info_t *rel_arg =
                     (kc_release_info_t *)calloc(1, sizeof(kc_release_info_t));
                 if (!rel_arg) {
                     kc_show_update_msgbox(app, hwnd, L"Out of memory.",
-                                          L"Update Failed", MB_OK | MB_ICONERROR);
+                                          L"Update not installed", MB_OK | MB_ICONERROR);
                     return 0;
                 }
                 *rel_arg = res.release;
@@ -3180,7 +3141,7 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     free(rel_arg);
                     app->update_ui_state = KC_UPD_IDLE;
                     kc_show_update_msgbox(app, hwnd, L"Could not start download worker.",
-                                          L"Update Failed", MB_OK | MB_ICONERROR);
+                                          L"Update not installed", MB_OK | MB_ICONERROR);
                     return 0;
                 }
                 app->update_thread = th;
@@ -3204,7 +3165,7 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             free(heap_res);
 
             if (!res.ok) {
-                kc_show_update_msgbox(app, hwnd, res.error, L"Update Failed",
+                kc_show_update_msgbox(app, hwnd, res.error, L"Update not installed",
                                       MB_OK | MB_ICONERROR);
                 return 0;
             }
@@ -3220,7 +3181,7 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 kc_updater_cleanup_dir(res.work_dir);
                 kc_show_update_msgbox(app, hwnd,
                                       L"Could not launch update installer helper.",
-                                      L"Update Failed", MB_OK | MB_ICONERROR);
+                                      L"Update not installed", MB_OK | MB_ICONERROR);
                 return 0;
             }
             DestroyWindow(hwnd);
@@ -3329,22 +3290,6 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 LeaveCriticalSection(&app->state_lock);
             } else if (wparam == TIMER_ASSIST_SWITCH) {
                 KillTimer(hwnd, TIMER_ASSIST_SWITCH);
-            {
-                MSG qmsg;
-                while (PeekMessageW(&qmsg, hwnd, WM_APP_UPDATE_CHECK_DONE, WM_APP_OSD_NOTIFY, PM_REMOVE)) {
-                    if (qmsg.message == WM_APP_UPDATE_CHECK_DONE && qmsg.lParam) {
-                        free((void *)qmsg.lParam);
-                    } else if (qmsg.message == WM_APP_UPDATE_INSTALL_DONE && qmsg.lParam) {
-                        kc_update_install_result_t *res = (kc_update_install_result_t *)qmsg.lParam;
-                        if (res->ok) {
-                            kc_updater_cleanup_dir(res->work_dir);
-                        }
-                        free(res);
-                    } else if (qmsg.message == WM_APP_OSD_NOTIFY && qmsg.lParam) {
-                        free((void *)qmsg.lParam);
-                    }
-                }
-            }
                 if (!app->assist.enabled || app->pending_fg_exe[0] == L'\0') {
                     return 0;
                 }
@@ -3377,9 +3322,21 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
                 uint8_t target_prof = 0U;
                 if (kc_m7_assist_match_exe(&cfg_copy, fg_norm, &target_prof)) {
+                    HWND observer=FindWindowW(KC_GUI_WND_CLASS,NULL);
+                    if (observer) {
+                        unsigned matched=0;
+                        for (unsigned i=0;i<cfg_copy.rule_count && i<KC_M7_MAX_APP_RULES;i++) {
+                            char exe[KC_M7_APP_EXE_CAP];
+                            kc_m7_assist_normalize_exe(cfg_copy.rules[i].exe_name,exe,sizeof(exe));
+                            if (cfg_copy.rules[i].enabled && !_stricmp(fg_norm,exe)) {matched=i+1; break;}
+                        }
+                        PostMessageW(observer,WM_APP+48,(WPARAM)matched,(LPARAM)target_prof);
+                    }
                     bool already_active = (prev_target == (int)target_prof) ||
                                           (telem_valid && cur_prof == target_prof &&
                                            prev_target < 0);
+                    if (observer && already_active && telem_valid && cur_prof == target_prof)
+                        PostMessageW(observer, WM_APP + 49, target_prof, (LPARAM)cur_prof + 1);
                     if (!already_active) {
                         EnterCriticalSection(&app->state_lock);
                         app->assist_last_target = (int)target_prof;
@@ -3584,6 +3541,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     }
 
     g_app.wm_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+    kc_pop_init(hinst, &g_app.theme);
+    kc_tray_refresh_theme(&g_app);
 
     WNDCLASSEXW wc;
     memset(&wc, 0, sizeof(wc));

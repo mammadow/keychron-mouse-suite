@@ -22,6 +22,8 @@ typedef struct kc_m7_hid {
     int target_interface;
     HANDLE io_event;
     HANDLE cancel_event;
+    const wchar_t *required_serial;
+    DWORD transaction_thread; /* GUI worker already holds the shared vendor mutex. */
 } kc_m7_hid_t;
 
 typedef struct kc_m7_full_state {
@@ -31,6 +33,7 @@ typedef struct kc_m7_full_state {
     uint16_t paired_vid;
     uint16_t paired_pid;
     bool paired_connected;
+    wchar_t usb_serial[128];
     char mouse_fw[24];
     char dongle_fw[24];
     kc_m7_device_info_t dev_info;
@@ -39,6 +42,7 @@ typedef struct kc_m7_full_state {
     kc_m7_dyn_dpi_t dyn_dpi;
     kc_m7_scroll_guard_t scroll_guard;
     bool wireless_enhance;
+    bool has_curve, has_scroll, has_enhance;
     bool has_indication;
     bool batt_indication;
     wchar_t last_error[192];

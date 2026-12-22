@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_mouse_suite VERSION 2.9.0 LANGUAGES C)
+project(keychron_mouse_suite VERSION 2.9.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -59,9 +59,9 @@ if(MSVC)
     )
 else()
     set(KC_WARN_FLAGS
-        -Wall -Wextra -Wpedantic -Wshadow -Wundef -Wstrict-prototypes
+        -Wall -Wextra -Wpedantic -Wshadow -Wundef $<$<COMPILE_LANGUAGE:C>:-Wstrict-prototypes>
         -Wformat -Wformat-security -Wnull-dereference -Winit-self
-        -Wold-style-definition -Wvla -Werror
+        $<$<COMPILE_LANGUAGE:C>:-Wold-style-definition> -Wvla -Werror
     )
     set(KC_OPT_FLAGS
         $<$<CONFIG:Release>:-Os>
@@ -83,6 +83,8 @@ else()
 endif()
 
 add_library(keychron_pure STATIC
+    src/gui_drafts.c
+    src/gui_trial.c
     src/protocol.c
     src/m7_protocol.c
     src/glyph_blit.c
@@ -107,6 +109,15 @@ target_include_directories(keychron_win PUBLIC src)
 target_compile_options(keychron_win PRIVATE ${KC_WARN_FLAGS} ${KC_OPT_FLAGS})
 target_link_libraries(keychron_win PUBLIC keychron_pure hid cfgmgr32 gdi32 user32 advapi32)
 
+# Palette, dialogs, menus and message boxes shared by the configurator and the tray.
+add_library(keychron_ui STATIC
+    src/theme_core.c
+    src/popup_win.c
+)
+target_include_directories(keychron_ui PUBLIC src)
+target_compile_options(keychron_ui PRIVATE ${KC_WARN_FLAGS} ${KC_OPT_FLAGS})
+target_link_libraries(keychron_ui PUBLIC gdi32 user32 advapi32)
+
 add_executable(keychron-battery-tray WIN32
     src/tray_main.c
     src/osd_win.c
@@ -118,7 +129,7 @@ if(MSVC)
 else()
     target_link_options(keychron-battery-tray PRIVATE -municode -mwindows ${KC_LINK_OPT_FLAGS})
 endif()
-target_link_libraries(keychron-battery-tray PRIVATE keychron_win shell32 user32 gdi32 advapi32 hid)
+target_link_libraries(keychron-battery-tray PRIVATE keychron_win keychron_ui shell32 user32 gdi32 advapi32 hid)
 
 add_executable(keychron-battery
     src/cli_main.c
@@ -134,6 +145,10 @@ target_link_libraries(keychron-battery PRIVATE keychron_win hid)
 
 add_executable(keychron-mouse-gui WIN32
     src/gui_main.c
+    src/gui_sidebar.c
+    src/gui_studio.c
+    src/gui_dialogs.c
+    src/gui_render_win.cpp
     src/gui_theme.c
     src/gui_tab_perf.c
     src/gui_tab_keys.c
@@ -155,7 +170,7 @@ if(MSVC)
 else()
     target_link_options(keychron-mouse-gui PRIVATE -municode -mwindows ${KC_LINK_OPT_FLAGS})
 endif()
-target_link_libraries(keychron-mouse-gui PRIVATE keychron_win comctl32 comdlg32 shell32 user32 gdi32 advapi32 hid ws2_32 winmm ole32)
+target_link_libraries(keychron-mouse-gui PRIVATE keychron_win keychron_ui d2d1 dwrite dxguid comctl32 comdlg32 shell32 user32 gdi32 advapi32 hid ws2_32 winmm ole32)
 
 install(TARGETS keychron-battery-tray keychron-battery keychron-mouse-gui RUNTIME DESTINATION bin)
 
@@ -177,6 +192,6 @@ target_compile_definitions(keychron_win_tests PRIVATE
     KC_TEST_CLI_EXE="$<TARGET_FILE:keychron-battery>"
     KC_TEST_GUI_EXE="$<TARGET_FILE:keychron-mouse-gui>"
 )
-target_link_libraries(keychron_win_tests PRIVATE keychron_win comdlg32)
+target_link_libraries(keychron_win_tests PRIVATE keychron_win keychron_ui comdlg32)
 add_dependencies(keychron_win_tests keychron-battery keychron-mouse-gui)
 add_test(NAME win_icon_tests COMMAND keychron_win_tests)

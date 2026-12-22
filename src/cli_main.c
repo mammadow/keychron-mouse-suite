@@ -188,12 +188,12 @@ static void kc_cli_print_reading(const kc_hid_session_t *session,
         wprintf(L"%u\n", (unsigned)pct);
         fflush(stdout);
     } else {
-        const wchar_t *link_w = kc_hid_link_label_w(session->active_link);
+        const char *link = kc_hid_link_label_a(session->active_link);
         wchar_t suffix[48] = L"";
-        if (link_w[0] != L'\0' && charging) {
-            _snwprintf(suffix, 48, L" (%ls, charging)", link_w);
-        } else if (link_w[0] != L'\0') {
-            _snwprintf(suffix, 48, L" (%ls)", link_w);
+        if (link[0] != '\0' && charging) {
+            _snwprintf(suffix, 48, L" (%hs, charging)", link);
+        } else if (link[0] != '\0') {
+            _snwprintf(suffix, 48, L" (%hs)", link);
         } else if (charging) {
             _snwprintf(suffix, 48, L" (charging)");
         }

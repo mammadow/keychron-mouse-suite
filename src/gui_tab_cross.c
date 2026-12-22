@@ -42,12 +42,12 @@ bool kc_gui_cross_create_page(kc_gui_app_t *app) {
 
     wcsncpy(app->page_cards[6][1].title, L"Nearby LAN Hosts", 95);
     app->page_cards[6][1].title[95] = L'\0';
-    wcsncpy(app->page_cards[6][1].subtitle, L"Seamless Cursor & Keyboard", 63);
+    wcsncpy(app->page_cards[6][1].subtitle, L"Cursor and keyboard", 63);
     app->page_cards[6][1].subtitle[63] = L'\0';
 
     wcsncpy(app->page_cards[6][2].title, L"Clipboard & Files", 95);
     app->page_cards[6][2].title[95] = L'\0';
-    wcsncpy(app->page_cards[6][2].subtitle, L"Zero-Cloud LAN Transfer", 63);
+    wcsncpy(app->page_cards[6][2].subtitle, L"Local network Transfer", 63);
     app->page_cards[6][2].subtitle[63] = L'\0';
 
     kc_theme_attach_button(kc_mk7(p6, hi, fui, L"BUTTON", L"Connect & Crossing", BS_OWNERDRAW | WS_TABSTOP, IDC_SEG_T7_CONN), app, KC_BTN_SEG);
@@ -96,7 +96,7 @@ bool kc_gui_cross_create_page(kc_gui_app_t *app) {
     kc_theme_attach_toggle(kc_mk7(p6, hi, fui, L"BUTTON", L"Enable Mouse && Keyboard Crossing",
                                   BS_AUTOCHECKBOX | WS_TABSTOP, IDC_XSCR_KBM_CHK), app);
     kc_mk7(p6, hi, fui, L"STATIC", L"Edge:", SS_LEFT, IDC_XSCR_DIR_LBL);
-    HWND edge_cb = kc_mk7(p6, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_XSCR_EDGE_CB);
+    HWND edge_cb = kc_mk7(p6, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, IDC_XSCR_EDGE_CB);
     SendMessageW(edge_cb, CB_ADDSTRING, 0, (LPARAM)L"Off (Hotkey Only)");
     SendMessageW(edge_cb, CB_ADDSTRING, 0, (LPARAM)L"Left Edge");
     SendMessageW(edge_cb, CB_ADDSTRING, 0, (LPARAM)L"Right Edge");
@@ -194,23 +194,11 @@ void kc_gui_cross_layout(kc_gui_app_t *app, const RECT *page_rc) {
     int w = (page_rc->right - page_rc->left) - 2 * pad;
     if (w < kc_scale(app, 400)) w = kc_scale(app, 400);
 
-    int seg_y = kc_scale(app, 12);
-    int seg_h = kc_scale(app, 36);
-    int seg_pad = kc_scale(app, 4);
-    int content_y = seg_y + seg_h + kc_scale(app, 14);
+    int content_y = kc_sections_layout(app, 6, page_rc->right - page_rc->left);
     int h = (page_rc->bottom - page_rc->top) - content_y - kc_scale(app, 14);
     if (h < kc_scale(app, 360)) h = kc_scale(app, 360);
 
-    int sbw = kc_scale(app, 162);
-    int stw = sbw * 3 + seg_pad * 2 + kc_scale(app, 8);
-    app->page_has_seg_track[6] = true;
-    app->page_seg_in_card[6] = false;
-    app->page_seg_track[6] = (RECT){pad, seg_y, pad + stw, seg_y + seg_h};
-    for (int i = 0; i < 3; ++i) {
-        MoveWindow(kc_t7(app, IDC_SEG_T7_CONN + i),
-                   pad + seg_pad + i * (sbw + kc_scale(app, 4)),
-                   seg_y + seg_pad, sbw, seg_h - seg_pad * 2, TRUE);
-    }
+
 
     bool pairing_active = false;
     if (app->cross) {
@@ -234,10 +222,10 @@ void kc_gui_cross_layout(kc_gui_app_t *app, const RECT *page_rc) {
         app->page_card_count[6] = 2;
         SetRect(&app->page_cards[6][0].rc, pad, content_y, pad + w, content_y + top_h);
         wcsncpy(app->page_cards[6][0].title, L"Cross-Screen Link", 95);
-        wcsncpy(app->page_cards[6][0].subtitle, L"LAN Peer-to-Peer", 63);
+        wcsncpy(app->page_cards[6][0].subtitle, L"Local network", 63);
         SetRect(&app->page_cards[6][1].rc, pad, bot_y, pad + w, bot_y + bot_h);
-        wcsncpy(app->page_cards[6][1].title, L"Nearby LAN Hosts & Crossing", 95);
-        wcsncpy(app->page_cards[6][1].subtitle, L"Seamless Cursor & Keyboard", 63);
+        wcsncpy(app->page_cards[6][1].title, L"Nearby computers", 95);
+        wcsncpy(app->page_cards[6][1].subtitle, L"Cursor and keyboard", 63);
 
         int cy = content_y + kc_scale(app, 48);
         MoveWindow(kc_t7(app, IDC_XSCR_DIAGRAM), cx, cy, cw, kc_scale(app, 78), TRUE);
@@ -299,12 +287,11 @@ void kc_gui_cross_layout(kc_gui_app_t *app, const RECT *page_rc) {
         MoveWindow(kc_t7(app, IDC_XSCR_HOTKEY_LBL), cx, ly, cw, kc_scale(app, 20), TRUE);
     } else if (app->subtab_cross == 1) {
         int fw = w;
-        if (fw > kc_scale(app, 700)) fw = kc_scale(app, 700);
         int card_h = kc_scale(app, 250);
         app->page_card_count[6] = 1;
         SetRect(&app->page_cards[6][0].rc, pad, content_y, pad + fw, content_y + card_h);
         wcsncpy(app->page_cards[6][0].title, L"Clipboard & File Transfer", 95);
-        wcsncpy(app->page_cards[6][0].subtitle, L"Zero-Cloud LAN", 63);
+        wcsncpy(app->page_cards[6][0].subtitle, L"Local network", 63);
 
         int bx = pad + m;
         int bw = fw - 2 * m;
@@ -448,9 +435,12 @@ void kc_gui_cross_sync(kc_gui_app_t *app) {
     wchar_t xstat[160], rdir[260], drop_w[440];
     kc_t7_utf8_to_wide(st.last_xfer_status[0] ? st.last_xfer_status : "Drop any file here when connected to send.", xstat, 160U);
     kc_t7_utf8_to_wide(st.cfg.receive_dir, rdir, 260U);
-    _snwprintf(drop_w, 440, L"Sent: %llu  |  Recv: %llu  |  Clips: %llu  |  Dir: %ls\n%ls",
-               (unsigned long long)st.files_sent, (unsigned long long)st.files_recv,
-               (unsigned long long)st.clip_sync_count, rdir, xstat);
+    uint64_t counts[] = {st.files_sent, st.files_recv, st.clip_sync_count};
+    if (memcmp(app->transfer_counts, counts, sizeof(counts))) {
+        memcpy(app->transfer_counts, counts, sizeof(counts));
+        if (app->subtab_cross == 1) InvalidateRect(app->tab_pages[6], NULL, FALSE);
+    }
+    _snwprintf(drop_w, 440, L"Receive folder    %ls\n%ls", rdir, xstat);
     drop_w[439] = L'\0';
     SetWindowTextW(kc_t7(app, IDC_XSCR_DROP_LBL), drop_w);
 
@@ -696,7 +686,7 @@ bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) 
     wchar_t lh[64], lip[48], lsub[128];
     kc_t7_utf8_to_wide(st.local_host, lh, 64U);
     kc_t7_utf8_to_wide(st.local_ip, lip, 48U);
-    _snwprintf(lsub, 128, L"LOCAL THIS PC\n%ls:%u", lip, (unsigned)st.local_tcp_port);
+    _snwprintf(lsub, 128, L"This PC\n%ls:%u", lip, (unsigned)st.local_tcp_port);
     lsub[127] = L'\0';
 
     bool conn = (st.state >= KC_CROSS_CONNECTED);
@@ -708,7 +698,7 @@ bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) 
     const char *dir_txt = kc_cross_dir_label((kc_cross_dir_t)st.cfg.direction);
     wchar_t dir_w[32], mid_lbl[64];
     kc_t7_utf8_to_wide(dir_txt, dir_w, 32U);
-    _snwprintf(mid_lbl, 64, L"Edge: %ls", dir_w);
+    _snwprintf(mid_lbl, 64, L"%ls", dir_w);
     mid_lbl[63] = L'\0';
 
     HGDIOBJ of_calc = SelectObject(mem, app->font_small);
@@ -730,7 +720,8 @@ bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) 
         COLORREF dots[2] = {th->success, conn ? th->success : th->warning};
         for (int i = 0; i < 2; ++i) {
             HBRUSH bg = CreateSolidBrush(th->bg_card_alt);
-            HPEN pen = CreatePen(PS_SOLID, conn ? 3 : 2, bcols[i]);
+            int side=st.cfg.direction==KC_CROSS_DIR_LEFT?1-i:i;
+            HPEN pen = CreatePen(PS_SOLID, conn ? 3 : 2, bcols[side]);
             HGDIOBJ ob = SelectObject(aa.dc, bg);
             HGDIOBJ op = SelectObject(aa.dc, pen);
             RoundRect(aa.dc, boxes[i].left * s, boxes[i].top * s,
@@ -744,8 +735,8 @@ bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) 
             int dx = (boxes[i].left + kc_scale(app, 14)) * s;
             int dy = (boxes[i].top + kc_scale(app, 19)) * s;
             int dr = kc_scale(app, 3) * s;
-            HBRUSH dbr = CreateSolidBrush(dots[i]);
-            HPEN dpen = CreatePen(PS_SOLID, 1, dots[i]);
+            HBRUSH dbr = CreateSolidBrush(dots[side]);
+            HPEN dpen = CreatePen(PS_SOLID, 1, dots[side]);
             ob = SelectObject(aa.dc, dbr);
             op = SelectObject(aa.dc, dpen);
             Ellipse(aa.dc, dx - dr, dy - dr, dx + dr, dy + dr);
@@ -773,7 +764,17 @@ bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) 
             Polyline(aa.dc, arr, 3);
             SelectObject(aa.dc, op);
             DeleteObject(apen);
-        } else {
+        } else if (st.cfg.direction == KC_CROSS_DIR_TOP || st.cfg.direction == KC_CROSS_DIR_BOTTOM) {
+            int x=mid_cx*s;
+            int sign=st.cfg.direction==KC_CROSS_DIR_TOP?-1:1;
+            int arrow_y=ys+kc_scale(app,14)*s;
+            HPEN arrow=CreatePen(PS_SOLID,3,line_col);
+            op=SelectObject(aa.dc,arrow);
+            POINT pts[3]={{x-10,arrow_y},{x,arrow_y+sign*10},{x+10,arrow_y}};
+            Polyline(aa.dc,pts,3);
+            SelectObject(aa.dc,op);
+            DeleteObject(arrow);
+        } else if (st.cfg.direction == KC_CROSS_DIR_RIGHT) {
             HPEN apen = CreatePen(PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, 4, line_col);
             op = SelectObject(aa.dc, apen);
             POINT arr[3] = {{rx1 - 12, ys - 10}, {rx1, ys}, {rx1 - 12, ys + 10}};
@@ -796,19 +797,22 @@ bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) 
         kc_theme_aa2x_end(&aa, mem, 0, 0);
     }
 
-    kc_t7_draw_screen_text(mem, app, th, &r_left, lh, lsub, app->font_bold, app->font_small);
+    bool peer_left=st.cfg.direction==KC_CROSS_DIR_LEFT;
+    kc_t7_draw_screen_text(mem, app, th, peer_left?&r_right:&r_left, lh, lsub, app->font_bold, app->font_small);
 
-    wchar_t rh[64] = L"Waiting for Peer", rsub[128] = L"Select a discovered host below\nor enter LAN IP";
+    wchar_t rh[64] = L"Waiting for a computer", rsub[128] = L"Choose a computer below\nor enter its IP address";
     if (conn || st.state == KC_CROSS_PAIR_PENDING) {
         kc_t7_utf8_to_wide(st.connected_peer_name[0] ? st.connected_peer_name : st.pairing_peer_name, rh, 64U);
         wchar_t rip[48];
         kc_t7_utf8_to_wide(st.connected_peer_ip[0] ? st.connected_peer_ip : st.pairing_peer_ip, rip, 48U);
-        _snwprintf(rsub, 128, L"%ls\n%ls (%ux%u)",
+        if (!st.connected_peer_w || !st.connected_peer_h)
+            _snwprintf(rsub,128,L"%ls\n%ls",conn?L"REMOTE PEER":L"PAIRING",rip);
+        else _snwprintf(rsub, 128, L"%ls\n%ls (%ux%u)",
                    st.active_remote ? L"ACTIVE TARGET" : L"REMOTE PEER",
                    rip, (unsigned)st.connected_peer_w, (unsigned)st.connected_peer_h);
     }
     rsub[127] = L'\0';
-    kc_t7_draw_screen_text(mem, app, th, &r_right, rh, rsub, app->font_bold, app->font_small);
+    kc_t7_draw_screen_text(mem, app, th, peer_left?&r_left:&r_right, rh, rsub, app->font_bold, app->font_small);
 
     SetBkMode(mem, TRANSPARENT);
     SetTextColor(mem, conn ? th->text_primary : th->text_secondary);

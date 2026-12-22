@@ -1,17 +1,27 @@
-#include "gui_state.h"
+#include "gui_dialogs.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define KC_HZ_WND_CLASS   L"KeychronHzTesterWnd"
 #define KC_HZ_TIMER_ID    55U
 #define KC_HZ_RAW_CAP     8U
 
-#define IDC_HZ_FILTER_BTN 801
-#define IDC_HZ_RESET_BTN  802
-#define IDC_HZ_CLOSE_BTN  803
+enum { IDC_HZ_FILTER_BTN = 801, IDC_HZ_RESET_BTN = 802 };
+
+/* Layout in 96-DPI units. */
+enum {
+    HZ_W = 720,
+    HZ_IN = HZ_W - 2 * KC_POP_PAD,
+    HZ_TILE_H = 78,
+    HZ_CHART_Y = KC_POP_HEADER + HZ_TILE_H + 12,
+    HZ_CHART_H = 204,
+    HZ_CLICK_Y = HZ_CHART_Y + HZ_CHART_H + 12,
+    HZ_CLICK_H = 124,
+    HZ_BTN_Y = HZ_CLICK_Y + HZ_CLICK_H + 12,
+    HZ_H = HZ_BTN_Y + 32 + 16
+};
 
 typedef struct kc_hz_raw_cache_entry {
     HANDLE hdev;
@@ -20,19 +30,13 @@ typedef struct kc_hz_raw_cache_entry {
 
 typedef struct kc_hz_dlg_state {
     kc_gui_app_t *app;
-    HWND hwnd;
-    HWND btn_filter;
-    HWND btn_reset;
-    HWND btn_close;
-
     LARGE_INTEGER qpf;
     LARGE_INTEGER qpc_origin;
     kc_hz_meter_t meter;
 
     bool raw_registered;
-    bool raw_failed;
     bool keychron_only;
-    bool done;
+    kc_gui_card_t card[2];
 
     kc_hz_raw_cache_entry_t raw_cache[KC_HZ_RAW_CAP];
     size_t raw_cache_count;
@@ -80,531 +84,235 @@ static bool kc_hz_is_keychron_dev(kc_hz_dlg_state_t *st, HANDLE hdev) {
     return match;
 }
 
-static void kc_hz_draw_metric_tile(const kc_gui_app_t *app,
-                                   HDC hdc,
-                                   const RECT *rc,
-                                   const wchar_t *label,
-                                   const wchar_t *val,
-                                   const wchar_t *sub,
-                                   COLORREF val_col) {
+static void kc_hz_draw_tiles(const kc_gui_app_t *app, HDC dc, const kc_hz_dlg_state_t *st) {
     const kc_gui_theme_t *th = &app->theme;
-    HBRUSH br = CreateSolidBrush(th->bg_card);
-    HPEN pen = CreatePen(PS_SOLID, 1, th->border_card);
-    HGDIOBJ ob = SelectObject(hdc, br);
-    HGDIOBJ op = SelectObject(hdc, pen);
-    RoundRect(hdc, rc->left, rc->top, rc->right, rc->bottom, kc_scale(app, 8), kc_scale(app, 8));
-    SelectObject(hdc, ob);
-    SelectObject(hdc, op);
-    DeleteObject(br);
-    DeleteObject(pen);
-
-    int px = rc->left + kc_scale(app, 12);
-    int rx = rc->right - kc_scale(app, 10);
-    SetBkMode(hdc, TRANSPARENT);
-
-    HFONT of = (HFONT)SelectObject(hdc, app->font_small);
-    SetTextColor(hdc, th->text_muted);
-    RECT lrc = {px, rc->top + kc_scale(app, 8), rx, rc->top + kc_scale(app, 24)};
-    DrawTextW(hdc, label, -1, &lrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-    SelectObject(hdc, app->font_title);
-    SetTextColor(hdc, val_col);
-    RECT vrc = {px, rc->top + kc_scale(app, 24), rx, rc->top + kc_scale(app, 52)};
-    DrawTextW(hdc, val, -1, &vrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-    SelectObject(hdc, app->font_small);
-    SetTextColor(hdc, th->text_secondary);
-    RECT src = {px, rc->top + kc_scale(app, 52), rx, rc->bottom - kc_scale(app, 6)};
-    DrawTextW(hdc, sub, -1, &src, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    SelectObject(hdc, of);
+    const kc_hz_meter_t *m = &st->meter;
+    static const wchar_t *const labels[4] = {L"Live rate", L"Peak", L"Average while moving", L"Jitter"};
+    wchar_t value[4][32], detail[4][48];
+    COLORREF color[4] = {th->accent, th->text_primary, th->text_primary, th->text_muted};
+    swprintf(value[0], 32, L"%.0f Hz", m->current_hz);
+    swprintf(detail[0], 48, L"%llu reports", (unsigned long long)m->total_moves);
+    swprintf(value[1], 32, L"%.0f Hz", m->peak_hz);
+    wcscpy(detail[1], L"Highest since reset");
+    swprintf(value[2], 32, L"%.0f Hz", m->avg_active_hz);
+    wcscpy(value[3], L"\u2013");
+    wcscpy(detail[2], L"No movement yet");
+    wcscpy(detail[3], L"Move without stopping");
+    if (m->dt_count) swprintf(detail[2], 48, L"%.2f ms between reports", m->dt_mean_ms);
+    if (m->dt_count >= 2ULL) {
+        double jitter = kc_hz_meter_jitter_ms(m), limit = m->dt_mean_ms * 0.35;
+        swprintf(value[3], 32, L"\u00B1%.2f ms", jitter);
+        swprintf(detail[3], 48, L"%.2f to %.2f ms", m->min_dt_ms, m->max_dt_ms);
+        /* Slow rates have long intervals, so judge jitter against the interval as well. */
+        color[3] = jitter > (limit > 0.35 ? limit : 0.35) ? th->warning : th->success;
+    }
+    int w = (HZ_IN - 36) / 4;
+    for (int i = 0; i < 4; i++)
+        kc_dialog_metric(app, dc, KC_POP_PAD + i * (w + 12), KC_POP_HEADER, w, HZ_TILE_H, labels[i], value[i],
+                         detail[i], color[i]);
 }
 
-static void kc_hz_paint(kc_hz_dlg_state_t *st, HDC hdc, int w, int h) {
-    if (!st || !st->app || w <= 16 || h <= 16) {
-        return;
-    }
-    const kc_gui_app_t *app = st->app;
+static void kc_hz_draw_chart(const kc_gui_app_t *app, HDC dc, const kc_hz_dlg_state_t *st) {
     const kc_gui_theme_t *th = &app->theme;
-
-    HDC mem = CreateCompatibleDC(hdc);
-    HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
-    if (!mem || !bmp) {
-        if (bmp) DeleteObject(bmp);
-        if (mem) DeleteDC(mem);
+    const kc_hz_meter_t *m = &st->meter;
+    const RECT card = st->card[0].rc;
+    RECT plot = {card.left + kc_scale(app, 58), card.top + kc_scale(app, 48), card.right - kc_scale(app, 20),
+                 card.bottom - kc_scale(app, 20)};
+    if (!st->raw_registered) {
+        plot.left = card.left + kc_scale(app, 24);
+        SelectObject(dc, kc_pop_font(app->dpi, KC_FONT_UI));
+        SetTextColor(dc, th->warning);
+        DrawTextW(dc, L"Windows did not give this app raw mouse input, so nothing can be measured. Close other "
+                      L"mouse tools and open this window again.",
+                  -1, &plot, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
         return;
     }
-    HGDIOBJ obmp = SelectObject(mem, bmp);
+    int pw = plot.right - plot.left, ph = plot.bottom - plot.top;
+    double top = 1000.0;
+    while (top < 8000.0 && m->peak_hz > top * 1.1) top *= 2.0;
 
-    RECT full = {0, 0, w, h};
-    FillRect(mem, &full, th->br_canvas);
-
-    int m = kc_scale(app, 14);
-    int gap = kc_scale(app, 10);
-    int inner_w = w - 2 * m;
-
-    /* Top 4 Metric Tiles */
-    int tile_h = kc_scale(app, 74);
-    int tile_w = (inner_w - 3 * gap) / 4;
-    double jit_ms = kc_hz_meter_jitter_ms(&st->meter);
-
-    wchar_t v_live[32], s_live[48];
-    wchar_t v_peak[32], s_peak[48];
-    wchar_t v_avg[32], s_avg[48];
-    wchar_t v_jit[32], s_jit[48];
-
-    _snwprintf(v_live, 32, L"%.0f Hz", st->meter.current_hz);
-    _snwprintf(s_live, 48, L"Moves: %llu", (unsigned long long)st->meter.total_moves);
-    _snwprintf(v_peak, 32, L"%.0f Hz", st->meter.peak_hz);
-    wcsncpy(s_peak, st->keychron_only ? L"Filter: Keychron only" : L"Filter: All mice", 47);
-    _snwprintf(v_avg, 32, L"%.0f Hz", st->meter.avg_active_hz);
-    _snwprintf(s_avg, 48, L"Mean dt: %.2f ms", st->meter.dt_count ? st->meter.dt_mean_ms : 0.0);
-    if (st->meter.dt_count >= 2ULL) {
-        _snwprintf(v_jit, 32, L"\x00B1%.2f ms", jit_ms);
-        _snwprintf(s_jit, 48, L"Min %.2f / Max %.2f", st->meter.min_dt_ms, st->meter.max_dt_ms);
-    } else {
-        wcsncpy(v_jit, L"-- ms", 31);
-        wcsncpy(s_jit, L"Move mouse continuously", 47);
+    HPEN grid = CreatePen(PS_SOLID, 1, th->border_card);
+    HGDIOBJ old_pen = SelectObject(dc, grid), old_font = SelectObject(dc, kc_pop_font(app->dpi, KC_FONT_SMALL));
+    SetTextColor(dc, th->text_muted);
+    for (int g = 0; g <= 4; ++g) {
+        int y = plot.bottom - ph * g / 4;
+        MoveToEx(dc, plot.left, y, NULL);
+        LineTo(dc, plot.right, y);
+        wchar_t label[16];
+        swprintf(label, 16, L"%.0f", top * g / 4.0);
+        RECT r = {card.left, y - kc_scale(app, 8), plot.left - kc_scale(app, 8), y + kc_scale(app, 8)};
+        DrawTextW(dc, label, -1, &r, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
-    v_live[31] = L'\0'; s_live[47] = L'\0';
-    v_peak[31] = L'\0'; s_peak[47] = L'\0';
-    v_avg[31] = L'\0';  s_avg[47] = L'\0';
-    v_jit[31] = L'\0';  s_jit[47] = L'\0';
+    SelectObject(dc, old_pen);
+    DeleteObject(grid);
 
-    RECT tr0 = {m, m, m + tile_w, m + tile_h};
-    RECT tr1 = {tr0.right + gap, m, tr0.right + gap + tile_w, m + tile_h};
-    RECT tr2 = {tr1.right + gap, m, tr1.right + gap + tile_w, m + tile_h};
-    RECT tr3 = {tr2.right + gap, m, m + inner_w, m + tile_h};
-
-    kc_hz_draw_metric_tile(app, mem, &tr0, L"LIVE POLLING RATE", v_live, s_live, th->accent);
-    kc_hz_draw_metric_tile(app, mem, &tr1, L"PEAK MEASURED", v_peak, s_peak, th->text_primary);
-    kc_hz_draw_metric_tile(app, mem, &tr2, L"AVG ACTIVE HZ", v_avg, s_avg, th->info);
-    kc_hz_draw_metric_tile(app, mem, &tr3, L"INTERVAL JITTER", v_jit, s_jit,
-                           (jit_ms > 0.35) ? th->warning : th->success);
-
-    /* Middle Live Polling Sparkline Card */
-    int chart_y = m + tile_h + gap;
-    int foot_h = kc_scale(app, 36);
-    int bnc_h = kc_scale(app, 118);
-    int chart_h = h - chart_y - gap - bnc_h - gap - foot_h - m;
-    if (chart_h < kc_scale(app, 140)) chart_h = kc_scale(app, 140);
-
-    kc_gui_card_t c_chart;
-    memset(&c_chart, 0, sizeof(c_chart));
-    c_chart.rc = (RECT){m, chart_y, m + inner_w, chart_y + chart_h};
-    wcsncpy(c_chart.title, L"Real-Time Polling Rate Timeline (WM_INPUT + QPC)", 95);
-    wcsncpy(c_chart.subtitle, L"Move briskly in circles", 63);
-    kc_theme_draw_card(mem, app, &c_chart);
-
-    int px0 = c_chart.rc.left + kc_scale(app, 54);
-    int py0 = c_chart.rc.top + kc_scale(app, 52);
-    int px1 = c_chart.rc.right - kc_scale(app, 18);
-    int py1 = c_chart.rc.bottom - kc_scale(app, 16);
-    int pw = px1 - px0;
-    int ph = py1 - py0;
-    if (pw > 40 && ph > 40) {
-        double max_hz = 1000.0;
-        if (st->meter.peak_hz > 4200.0) max_hz = 8500.0;
-        else if (st->meter.peak_hz > 2200.0) max_hz = 4500.0;
-        else if (st->meter.peak_hz > 1100.0) max_hz = 2500.0;
-        else if (st->meter.peak_hz > 550.0) max_hz = 1200.0;
-
-        RECT plot_bg = {px0, py0, px1, py1};
-        HBRUSH pbr = CreateSolidBrush(th->bg_input);
-        FillRect(mem, &plot_bg, pbr);
-        DeleteObject(pbr);
-
-        static const int k_guides[5] = {125, 1000, 2000, 4000, 8000};
-        SetBkMode(mem, TRANSPARENT);
-        HFONT of = (HFONT)SelectObject(mem, app->font_small);
-        SetTextColor(mem, th->text_muted);
-        HPEN gpen = CreatePen(PS_DOT, 1, th->border_card);
-        HGDIOBJ op = SelectObject(mem, gpen);
-        for (int g = 0; g < 5; ++g) {
-            if ((double)k_guides[g] > max_hz) continue;
-            int gy = py1 - (int)((double)ph * ((double)k_guides[g] / max_hz));
-            MoveToEx(mem, px0, gy, NULL);
-            LineTo(mem, px1, gy);
-            wchar_t glbl[16];
-            _snwprintf(glbl, 16, L"%d", k_guides[g]);
-            RECT grc = {c_chart.rc.left + kc_scale(app, 6), gy - kc_scale(app, 8),
-                        px0 - kc_scale(app, 6), gy + kc_scale(app, 8)};
-            DrawTextW(mem, glbl, -1, &grc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (m->total_moves == 0ULL) {
+        RECT hint = {plot.left, plot.top + ph / 4, plot.right, plot.top + ph / 2}; /* Between two grid lines. */
+        DrawTextW(dc, L"Move the mouse in quick circles to start measuring.", -1, &hint,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    } else if (m->hist_count >= 2U) {
+        size_t n = m->hist_count, start = (m->hist_head + KC_HZ_HIST_LEN - n) % KC_HZ_HIST_LEN;
+        POINT line[KC_HZ_HIST_LEN + 2U];
+        for (size_t i = 0U; i < n; ++i) {
+            double v = m->hist_hz[(start + i) % KC_HZ_HIST_LEN];
+            v = v < 0.0 ? 0.0 : v > top ? top : v;
+            line[i].x = plot.left + (int)((double)pw * (double)i / (double)(KC_HZ_HIST_LEN - 1U));
+            line[i].y = plot.bottom - (int)((double)ph * v / top);
         }
-        SelectObject(mem, op);
-        DeleteObject(gpen);
-        SelectObject(mem, of);
-
-        HPEN bpen = CreatePen(PS_SOLID, 1, th->border_ctrl);
-        HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
-        op = SelectObject(mem, bpen);
-        Rectangle(mem, px0, py0, px1, py1);
-        SelectObject(mem, op);
-        SelectObject(mem, ob);
-        DeleteObject(bpen);
-
-        if (st->meter.hist_count >= 2U) {
-            size_t n = st->meter.hist_count;
-            size_t start = (st->meter.hist_head + KC_HZ_HIST_LEN - n) % KC_HZ_HIST_LEN;
-            POINT pts[KC_HZ_HIST_LEN];
-            for (size_t i = 0U; i < n; ++i) {
-                size_t idx = (start + i) % KC_HZ_HIST_LEN;
-                double v = st->meter.hist_hz[idx];
-                if (v < 0.0) v = 0.0;
-                if (v > max_hz) v = max_hz;
-                int x = px0 + (int)((double)(pw - 2) * (double)i / (double)(KC_HZ_HIST_LEN - 1U)) + 1;
-                int y = py1 - 1 - (int)((double)(ph - 2) * (v / max_hz));
-                pts[i].x = x;
-                pts[i].y = y;
-            }
-            int lpw = kc_scale(app, 2);
-            if (lpw < 2) lpw = 2;
-            HPEN lpen = CreatePen(PS_SOLID, lpw, th->accent);
-            op = SelectObject(mem, lpen);
-            Polyline(mem, pts, (int)n);
-            SelectObject(mem, op);
-            DeleteObject(lpen);
-        }
+        line[n].x = line[n - 1U].x;
+        line[n + 1U].x = line[0].x;
+        line[n].y = line[n + 1U].y = plot.bottom;
+        HBRUSH fill = CreateSolidBrush(kc_theme_blend(th->accent, th->bg_card, 14));
+        HPEN stroke = CreatePen(PS_SOLID, kc_scale(app, 2), th->accent);
+        HGDIOBJ old_brush = SelectObject(dc, fill);
+        old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        Polygon(dc, line, (int)n + 2);
+        SelectObject(dc, stroke);
+        Polyline(dc, line, (int)n);
+        SelectObject(dc, old_pen);
+        SelectObject(dc, old_brush);
+        DeleteObject(stroke);
+        DeleteObject(fill);
     }
+    SelectObject(dc, old_font);
+}
 
-    /* Bottom Switch Bounce / Double-Click Check Card */
-    int bnc_y = chart_y + chart_h + gap;
-    kc_gui_card_t c_bnc;
-    memset(&c_bnc, 0, sizeof(c_bnc));
-    c_bnc.rc = (RECT){m, bnc_y, m + inner_w, bnc_y + bnc_h};
-    wcsncpy(c_bnc.title, L"Switch Bounce & Double-Click Health Check", 95);
-    wcsncpy(c_bnc.subtitle, L"Flags accidental < 30 ms switch chatter", 63);
-    kc_theme_draw_card(mem, app, &c_bnc);
-
-    static const wchar_t *k_bnames[KC_HZ_BTN_COUNT] = {
-        L"Left (LMB)", L"Right (RMB)", L"Middle (MMB)", L"Back (MB4)", L"Forward (MB5)"
-    };
-    int bx0 = c_bnc.rc.left + kc_scale(app, 14);
-    int by0 = c_bnc.rc.top + kc_scale(app, 48);
-    int bcol_gap = kc_scale(app, 8);
-    int bcol_w = ((inner_w - kc_scale(app, 28)) - 4 * bcol_gap) / 5;
-    int bcol_h = c_bnc.rc.bottom - kc_scale(app, 10) - by0;
+static void kc_hz_draw_clicks(const kc_gui_app_t *app, HDC dc, const kc_hz_dlg_state_t *st) {
+    const kc_gui_theme_t *th = &app->theme;
+    static const wchar_t *const names[KC_HZ_BTN_COUNT] = {L"Left", L"Right", L"Middle", L"Back", L"Forward"};
+    int gap = 8, left = KC_POP_PAD + 16, w = (HZ_IN - 32 - 4 * gap) / (int)KC_HZ_BTN_COUNT, y = HZ_CLICK_Y + 42;
+    int h = HZ_CLICK_H - 42 - 14;
     for (int i = 0; i < (int)KC_HZ_BTN_COUNT; ++i) {
-        RECT cell = {bx0 + i * (bcol_w + bcol_gap), by0, bx0 + i * (bcol_w + bcol_gap) + bcol_w, by0 + bcol_h};
-        bool has_bnc = st->meter.bounce_count[i] > 0U;
-        HBRUSH cbr = CreateSolidBrush(th->bg_card_alt);
-        HPEN cpen = CreatePen(PS_SOLID, 1, has_bnc ? th->danger_border : th->border_ctrl);
-        HGDIOBJ ob = SelectObject(mem, cbr);
-        HGDIOBJ op = SelectObject(mem, cpen);
-        RoundRect(mem, cell.left, cell.top, cell.right, cell.bottom, kc_scale(app, 6), kc_scale(app, 6));
-        SelectObject(mem, ob);
-        SelectObject(mem, op);
-        DeleteObject(cbr);
-        DeleteObject(cpen);
-
-        SetBkMode(mem, TRANSPARENT);
-        HFONT of = (HFONT)SelectObject(mem, app->font_small);
-        SetTextColor(mem, th->text_primary);
-        RECT t1 = {cell.left + 4, cell.top + kc_scale(app, 4), cell.right - 4, cell.top + kc_scale(app, 20)};
-        DrawTextW(mem, k_bnames[i], -1, &t1, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-        wchar_t t2txt[32];
-        if (st->meter.min_click_dt_ms[i] > 0.0) {
-            _snwprintf(t2txt, 32, L"%u clks \x00B7 %.0f ms",
-                       (unsigned)st->meter.click_count[i], st->meter.min_click_dt_ms[i]);
-        } else {
-            _snwprintf(t2txt, 32, L"%u clks", (unsigned)st->meter.click_count[i]);
-        }
-        t2txt[31] = L'\0';
-        SetTextColor(mem, th->text_secondary);
-        RECT t2 = {cell.left + 4, cell.top + kc_scale(app, 20), cell.right - 4, cell.top + kc_scale(app, 36)};
-        DrawTextW(mem, t2txt, -1, &t2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-        wchar_t t3txt[24];
-        if (has_bnc) {
-            _snwprintf(t3txt, 24, L"%u BOUNCE!", (unsigned)st->meter.bounce_count[i]);
-            SetTextColor(mem, th->danger_text);
-        } else if (st->meter.click_count[i] > 0U) {
-            wcsncpy(t3txt, L"Clean", 23);
-            SetTextColor(mem, th->success);
-        } else {
-            wcsncpy(t3txt, L"Ready", 23);
-            SetTextColor(mem, th->text_muted);
-        }
-        t3txt[23] = L'\0';
-        RECT t3 = {cell.left + 4, cell.top + kc_scale(app, 34), cell.right - 4, cell.bottom - kc_scale(app, 2)};
-        DrawTextW(mem, t3txt, -1, &t3, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(mem, of);
+        unsigned clicks = (unsigned)st->meter.click_count[i], bounces = (unsigned)st->meter.bounce_count[i];
+        int x = left + i * (w + gap);
+        RECT cell = {kc_scale(app, x), kc_scale(app, y), kc_scale(app, x + w), kc_scale(app, y + h)};
+        COLORREF fill = bounces ? th->danger_bg : th->bg_card_alt;
+        kc_pop_fill_round(dc, &cell, kc_scale(app, 8), th->bg_card, fill,
+                          bounces ? th->danger_border : th->high_contrast ? th->border_card : fill);
+        wchar_t count[32], state[32];
+        swprintf(count, 32, clicks == 1U ? L"%u click" : L"%u clicks", clicks);
+        if (bounces)
+            swprintf(state, 32, bounces == 1U ? L"%u bounce" : L"%u bounces", bounces);
+        else if (st->meter.min_click_dt_ms[i] > 0.0)
+            swprintf(state, 32, L"Clean, %.0f ms apart", st->meter.min_click_dt_ms[i]);
+        else
+            wcscpy(state, clicks ? L"Clean" : L"Not tested");
+        kc_dialog_text(app, dc, x + 10, y + 5, w - 16, 19, names[i], KC_FONT_BOLD, th->text_primary, DT_LEFT);
+        kc_dialog_text(app, dc, x + 10, y + 24, w - 16, 18, count, KC_FONT_SMALL, th->text_secondary, DT_LEFT);
+        kc_dialog_text(app, dc, x + 10, y + 43, w - 16, 18, state, KC_FONT_SMALL,
+                       bounces  ? th->danger_text
+                       : clicks ? th->success
+                                : th->text_muted,
+                       DT_LEFT);
     }
-
-    BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    SelectObject(mem, obmp);
-    DeleteObject(bmp);
-    DeleteDC(mem);
 }
 
-static void kc_hz_layout(kc_hz_dlg_state_t *st, int w, int h) {
-    if (!st || !st->app) return;
-    const kc_gui_app_t *app = st->app;
-    int m = kc_scale(app, 14);
-    int bh = kc_scale(app, 30);
-    int y = h - m - bh;
-    MoveWindow(st->btn_filter, m, y, kc_scale(app, 196), bh, TRUE);
-    int rw = kc_scale(app, 118);
-    int cw = kc_scale(app, 98);
-    MoveWindow(st->btn_close, w - m - cw, y, cw, bh, TRUE);
-    MoveWindow(st->btn_reset, w - m - cw - kc_scale(app, 8) - rw, y, rw, bh, TRUE);
+static void kc_hz_draw(kc_gui_app_t *app, HDC dc, void *state) {
+    const kc_hz_dlg_state_t *st = (const kc_hz_dlg_state_t *)state;
+    SetBkMode(dc, TRANSPARENT);
+    kc_hz_draw_tiles(app, dc, st);
+    kc_hz_draw_chart(app, dc, st);
+    kc_hz_draw_clicks(app, dc, st);
 }
 
-static LRESULT CALLBACK kc_hz_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
-    kc_hz_dlg_state_t *st = (kc_hz_dlg_state_t *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+static bool kc_hz_register_raw(HWND hwnd, bool on) {
+    RAWINPUTDEVICE rid = {0x01U, 0x02U, on ? RIDEV_INPUTSINK : RIDEV_REMOVE, on ? hwnd : NULL};
+    return RegisterRawInputDevices(&rid, 1U, (UINT)sizeof(rid)) != FALSE;
+}
+
+static void kc_hz_on_input(kc_hz_dlg_state_t *st, HRAWINPUT input) {
+    union {
+        RAWINPUT ri;
+        BYTE bytes[256];
+    } rb;
+    UINT sz = (UINT)sizeof(rb);
+    UINT got = GetRawInputData(input, RID_INPUT, rb.bytes, &sz, (UINT)sizeof(RAWINPUTHEADER));
+    if (got == (UINT)-1 || got < sizeof(RAWINPUTHEADER) || rb.ri.header.dwType != RIM_TYPEMOUSE) return;
+    if (st->keychron_only && !kc_hz_is_keychron_dev(st, rb.ri.header.hDevice)) return;
+    const RAWMOUSE *rm = &rb.ri.data.mouse;
+    if ((rm->usFlags & MOUSE_MOVE_ABSOLUTE) != 0U) return;
+    static const USHORT down[KC_HZ_BTN_COUNT] = {RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN,
+                                                 RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_BUTTON_4_DOWN,
+                                                 RI_MOUSE_BUTTON_5_DOWN};
+    double now_ms = kc_hz_now_ms(st);
+    if (rm->lLastX != 0 || rm->lLastY != 0) kc_hz_meter_record_move(&st->meter, now_ms);
+    for (unsigned i = 0U; i < KC_HZ_BTN_COUNT; ++i)
+        if ((rm->usButtonFlags & down[i]) != 0U) kc_hz_meter_record_click(&st->meter, (uint8_t)i, now_ms);
+}
+
+static INT_PTR CALLBACK kc_hz_proc(HWND dlg, UINT msg, WPARAM wparam, LPARAM lparam) {
+    kc_hz_dlg_state_t *st = (kc_hz_dlg_state_t *)GetWindowLongPtrW(dlg, DWLP_USER);
+    INT_PTR ret = 0;
+    if (msg == WM_INITDIALOG) {
+        st = (kc_hz_dlg_state_t *)lparam;
+        SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)st);
+        kc_gui_app_t *app = st->app;
+        st->card[0] = kc_dialog_card(app, KC_POP_PAD, HZ_CHART_Y, HZ_IN, HZ_CHART_H, L"Polling rate", L"Reports per second");
+        st->card[1] = kc_dialog_card(app, KC_POP_PAD, HZ_CLICK_Y, HZ_IN, HZ_CLICK_H, L"Click test",
+                                     L"Two clicks within 30 ms count as a bounce");
+        kc_dialog_add(app, dlg, L"BUTTON", L"Keychron mice only", WS_TABSTOP | BS_AUTOCHECKBOX, KC_POP_PAD + 4,
+                      HZ_BTN_Y + 4, 190, 24, IDC_HZ_FILTER_BTN, false);
+        kc_dialog_button(app, dlg, L"Reset", HZ_W - KC_POP_PAD - 108 - 8 - 96, HZ_BTN_Y, 96, 32, IDC_HZ_RESET_BTN,
+                         KC_BTN_SECONDARY);
+        HWND close = kc_dialog_button(app, dlg, L"Close", HZ_W - KC_POP_PAD - 108, HZ_BTN_Y, 108, 32, IDCANCEL,
+                                      KC_BTN_PRIMARY);
+        kc_dialog_place(app, dlg, HZ_W, HZ_H);
+        st->raw_registered = kc_hz_register_raw(dlg, true);
+        SetTimer(dlg, KC_HZ_TIMER_ID, 50U, NULL);
+        SetFocus(close);
+        return FALSE;
+    }
+    if (!st) return FALSE;
+    if (kc_dialog_base(st->app, dlg, msg, wparam, lparam, &ret)) return ret;
     switch (msg) {
-        case WM_CREATE: {
-            const CREATESTRUCTW *cs = (const CREATESTRUCTW *)lparam;
-            st = cs ? (kc_hz_dlg_state_t *)cs->lpCreateParams : NULL;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
-            if (st) {
-                st->hwnd = hwnd;
-                RAWINPUTDEVICE rid;
-                rid.usUsagePage = 0x01U;
-                rid.usUsage = 0x02U;
-                rid.dwFlags = RIDEV_INPUTSINK;
-                rid.hwndTarget = hwnd;
-                if (RegisterRawInputDevices(&rid, 1U, (UINT)sizeof(rid))) {
-                    st->raw_registered = true;
-                } else {
-                    st->raw_failed = true;
-                }
-                SetTimer(hwnd, KC_HZ_TIMER_ID, 50U, NULL);
-            }
-            return 0;
+        case WM_PAINT:
+            kc_dialog_paint_with(st->app, dlg, KC_GLYPH_SPEED, L"Measures the reports Windows receives, up to 8,000 Hz",
+                                 st->card, 2, kc_hz_draw, st);
+            return TRUE;
+        case WM_TIMER: {
+            if (wparam != KC_HZ_TIMER_ID) return FALSE;
+            kc_hz_meter_tick(&st->meter, kc_hz_now_ms(st));
+            RECT body = {0, kc_scale(st->app, KC_POP_HEADER), kc_scale(st->app, HZ_W), kc_scale(st->app, HZ_BTN_Y - 6)};
+            InvalidateRect(dlg, &body, FALSE);
+            return TRUE;
         }
-        case WM_SIZE:
-            kc_hz_layout(st, LOWORD(lparam), HIWORD(lparam));
-            InvalidateRect(hwnd, NULL, FALSE);
-            return 0;
-        case WM_ERASEBKGND:
-            return 1;
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hwnd, &ps);
-            RECT crc;
-            GetClientRect(hwnd, &crc);
-            kc_hz_paint(st, hdc, crc.right - crc.left, crc.bottom - crc.top);
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-        case WM_DRAWITEM:
-            if (st && st->app && kc_theme_draw_button(st->app, (const DRAWITEMSTRUCT *)lparam)) {
+        case WM_INPUT:
+            kc_hz_on_input(st, (HRAWINPUT)lparam);
+            return FALSE; /* DefWindowProc still has to clean up the packet. */
+        case WM_DESTROY:
+            KillTimer(dlg, KC_HZ_TIMER_ID);
+            if (st->raw_registered) (void)kc_hz_register_raw(dlg, false);
+            st->raw_registered = false;
+            return FALSE;
+        case WM_CLOSE:
+            EndDialog(dlg, 0);
+            return TRUE;
+        case WM_COMMAND:
+            if (HIWORD(wparam) != BN_CLICKED) return FALSE;
+            if (LOWORD(wparam) == IDCANCEL) {
+                EndDialog(dlg, 0);
                 return TRUE;
             }
-            break;
-        case WM_TIMER:
-            if (st && wparam == KC_HZ_TIMER_ID) {
-                kc_hz_meter_tick(&st->meter, kc_hz_now_ms(st));
-                InvalidateRect(hwnd, NULL, FALSE);
-                return 0;
-            }
-            break;
-        case WM_INPUT:
-            if (st) {
-                UINT sz = 0U;
-                GetRawInputData((HRAWINPUT)lparam, RID_INPUT, NULL, &sz, (UINT)sizeof(RAWINPUTHEADER));
-                if (sz > 0U && sz <= 256U) {
-                    union {
-                        RAWINPUT ri;
-                        BYTE bytes[256];
-                    } rb;
-                    if (GetRawInputData((HRAWINPUT)lparam, RID_INPUT, rb.bytes, &sz,
-                                        (UINT)sizeof(RAWINPUTHEADER)) == sz &&
-                        rb.ri.header.dwType == RIM_TYPEMOUSE) {
-                        if (st->keychron_only && !kc_hz_is_keychron_dev(st, rb.ri.header.hDevice)) {
-                            return DefWindowProcW(hwnd, msg, wparam, lparam);
-                        }
-                        const RAWMOUSE *rm = &rb.ri.data.mouse;
-                        if ((rm->usFlags & MOUSE_MOVE_ABSOLUTE) == 0U) {
-                            double now_ms = kc_hz_now_ms(st);
-                            if (rm->lLastX != 0 || rm->lLastY != 0) {
-                                kc_hz_meter_record_move(&st->meter, now_ms);
-                            }
-                            if ((rm->usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN) != 0U) {
-                                kc_hz_meter_record_click(&st->meter, 0U, now_ms);
-                            }
-                            if ((rm->usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN) != 0U) {
-                                kc_hz_meter_record_click(&st->meter, 1U, now_ms);
-                            }
-                            if ((rm->usButtonFlags & RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0U) {
-                                kc_hz_meter_record_click(&st->meter, 2U, now_ms);
-                            }
-                            if ((rm->usButtonFlags & RI_MOUSE_BUTTON_4_DOWN) != 0U) {
-                                kc_hz_meter_record_click(&st->meter, 3U, now_ms);
-                            }
-                            if ((rm->usButtonFlags & RI_MOUSE_BUTTON_5_DOWN) != 0U) {
-                                kc_hz_meter_record_click(&st->meter, 4U, now_ms);
-                            }
-                        }
-                    }
-                }
-            }
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
-        case WM_COMMAND:
-            if (st && HIWORD(wparam) == BN_CLICKED) {
-                WORD id = LOWORD(wparam);
-                if (id == IDC_HZ_FILTER_BTN) {
-                    st->keychron_only = !st->keychron_only;
-                    SetWindowTextW(st->btn_filter,
-                                   st->keychron_only ? L"Input: Keychron Only" : L"Input: All Mice");
-                    kc_hz_meter_init(&st->meter, kc_hz_now_ms(st));
-                    InvalidateRect(hwnd, NULL, FALSE);
-                    return 0;
-                }
-                if (id == IDC_HZ_RESET_BTN) {
-                    kc_hz_meter_init(&st->meter, kc_hz_now_ms(st));
-                    InvalidateRect(hwnd, NULL, FALSE);
-                    return 0;
-                }
-                if (id == IDC_HZ_CLOSE_BTN || id == IDCANCEL) {
-                    st->done = true;
-                    DestroyWindow(hwnd);
-                    return 0;
-                }
-            }
-            break;
-        case WM_CLOSE:
-            if (st) st->done = true;
-            DestroyWindow(hwnd);
-            return 0;
-        case WM_DESTROY:
-            if (st) {
-                KillTimer(hwnd, KC_HZ_TIMER_ID);
-                if (st->raw_registered) {
-                    RAWINPUTDEVICE rid;
-                    rid.usUsagePage = 0x01U;
-                    rid.usUsage = 0x02U;
-                    rid.dwFlags = RIDEV_REMOVE;
-                    rid.hwndTarget = NULL;
-                    RegisterRawInputDevices(&rid, 1U, (UINT)sizeof(rid));
-                    st->raw_registered = false;
-                }
-                st->done = true;
-                st->hwnd = NULL;
-            }
-            return 0;
+            if (LOWORD(wparam) == IDC_HZ_FILTER_BTN)
+                st->keychron_only = IsDlgButtonChecked(dlg, IDC_HZ_FILTER_BTN) == BST_CHECKED;
+            else if (LOWORD(wparam) != IDC_HZ_RESET_BTN)
+                return FALSE;
+            kc_hz_meter_init(&st->meter, kc_hz_now_ms(st));
+            InvalidateRect(dlg, NULL, FALSE);
+            return TRUE;
         default:
-            break;
+            return FALSE;
     }
-    return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
 void kc_gui_open_hz_tester(kc_gui_app_t *app) {
-    if (!app || !app->hwnd || app->modal_depth > 0) {
-        return;
-    }
-    WNDCLASSEXW wc;
-    memset(&wc, 0, sizeof(wc));
-    if (!GetClassInfoExW(app->hinst, KC_HZ_WND_CLASS, &wc)) {
-        wc.cbSize = sizeof(wc);
-        wc.lpfnWndProc = kc_hz_wnd_proc;
-        wc.hInstance = app->hinst;
-        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-        wc.lpszClassName = KC_HZ_WND_CLASS;
-        if (!RegisterClassExW(&wc)) {
-            return;
-        }
-    }
-
-    kc_hz_dlg_state_t *st = (kc_hz_dlg_state_t *)calloc(1U, sizeof(kc_hz_dlg_state_t));
-    if (!st) {
-        return;
-    }
+    if (!app || !app->hwnd || app->modal_depth > 0) return;
+    kc_hz_dlg_state_t *st = (kc_hz_dlg_state_t *)calloc(1U, sizeof(*st));
+    if (!st) return;
     st->app = app;
     QueryPerformanceFrequency(&st->qpf);
     QueryPerformanceCounter(&st->qpc_origin);
     kc_hz_meter_init(&st->meter, 0.0);
-
-    UINT d = (app->dpi > 0U) ? app->dpi : 96U;
-    RECT wrc = {0, 0, kc_scale(app, 700), kc_scale(app, 500)};
-    if (!AdjustWindowRectExForDpi(&wrc, WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
-                                  FALSE, WS_EX_DLGMODALFRAME, d)) {
-        AdjustWindowRectEx(&wrc, WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
-                           FALSE, WS_EX_DLGMODALFRAME);
-    }
-    int dlg_w = wrc.right - wrc.left;
-    int dlg_h = wrc.bottom - wrc.top;
-    RECT prc = {0, 0, 0, 0};
-    GetWindowRect(app->hwnd, &prc);
-    int x = prc.left + ((prc.right - prc.left) - dlg_w) / 2;
-    int y = prc.top + ((prc.bottom - prc.top) - dlg_h) / 2;
-    HMONITOR hmon = MonitorFromWindow(app->hwnd, MONITOR_DEFAULTTONEAREST);
-    if (hmon) {
-        MONITORINFO mi;
-        memset(&mi, 0, sizeof(mi));
-        mi.cbSize = sizeof(mi);
-        if (GetMonitorInfoW(hmon, &mi)) {
-            if (x + dlg_w > mi.rcWork.right) x = mi.rcWork.right - dlg_w;
-            if (y + dlg_h > mi.rcWork.bottom) y = mi.rcWork.bottom - dlg_h;
-            if (x < mi.rcWork.left) x = mi.rcWork.left;
-            if (y < mi.rcWork.top) y = mi.rcWork.top;
-        }
-    }
-
-    HWND dlg = CreateWindowExW(
-        WS_EX_DLGMODALFRAME, KC_HZ_WND_CLASS,
-        L"Live 8,000 Hz Polling Rate & Switch Bounce Tester",
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
-        x, y, dlg_w, dlg_h, app->hwnd, NULL, app->hinst, st);
-    if (!dlg) {
-        free(st);
-        return;
-    }
-    kc_theme_apply_window_chrome(dlg, &app->theme);
-
-    st->btn_filter = CreateWindowExW(0, L"BUTTON", L"Input: All Mice",
-                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                     0, 0, 180, 30, dlg, (HMENU)(UINT_PTR)IDC_HZ_FILTER_BTN, app->hinst, NULL);
-    st->btn_reset = CreateWindowExW(0, L"BUTTON", L"Reset Stats",
-                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                    0, 0, 118, 30, dlg, (HMENU)(UINT_PTR)IDC_HZ_RESET_BTN, app->hinst, NULL);
-    st->btn_close = CreateWindowExW(0, L"BUTTON", L"Close",
-                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                    0, 0, 98, 30, dlg, (HMENU)(UINT_PTR)IDC_HZ_CLOSE_BTN, app->hinst, NULL);
-    SendMessageW(st->btn_filter, WM_SETFONT, (WPARAM)app->font_ui, TRUE);
-    SendMessageW(st->btn_reset, WM_SETFONT, (WPARAM)app->font_ui, TRUE);
-    SendMessageW(st->btn_close, WM_SETFONT, (WPARAM)app->font_bold, TRUE);
-    kc_theme_attach_button(st->btn_filter, app, KC_BTN_SECONDARY);
-    kc_theme_attach_button(st->btn_reset, app, KC_BTN_SECONDARY);
-    kc_theme_attach_button(st->btn_close, app, KC_BTN_PRIMARY);
-
-    RECT crc;
-    GetClientRect(dlg, &crc);
-    kc_hz_layout(st, crc.right - crc.left, crc.bottom - crc.top);
-
-    app->modal_depth++;
-    EnableWindow(app->hwnd, FALSE);
-    ShowWindow(dlg, SW_SHOW);
-    SetForegroundWindow(dlg);
-    SetFocus(st->btn_close);
-
-    MSG msg;
-    while (!st->done && st->hwnd && IsWindow(st->hwnd)) {
-        BOOL gm = GetMessageW(&msg, NULL, 0, 0);
-        if (gm == 0) {
-            PostQuitMessage((int)msg.wParam);
-            break;
-        }
-        if (gm < 0) {
-            break;
-        }
-        if (!IsDialogMessageW(dlg, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-
-    EnableWindow(app->hwnd, TRUE);
-    SetForegroundWindow(app->hwnd);
-    if (IsWindow(dlg)) {
-        DestroyWindow(dlg);
-    }
-    app->modal_depth--;
-    if (st->raw_failed) {
-        MessageBoxW(app->hwnd,
-                    L"Could not register Raw Input (WM_INPUT) for polling rate measurement.",
-                    L"Raw Input Error", MB_OK | MB_ICONWARNING);
-    }
+    kc_dialog_run(app, L"Polling and click test", kc_hz_proc, st);
     free(st);
 }

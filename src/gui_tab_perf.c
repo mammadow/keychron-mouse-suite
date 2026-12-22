@@ -1,4 +1,5 @@
 #include "gui_state.h"
+#include "gui_studio.h"
 
 #include <shellapi.h>
 #include <stdio.h>
@@ -238,7 +239,7 @@ bool kc_gui_perf_create_pages(kc_gui_app_t *app) {
     kc_theme_attach_button(kc_mk_ctrl(p0, hi, fui, L"BUTTON", L"DPI Settings", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_SEG_T1_DPI), app, KC_BTN_SEG);
     kc_theme_attach_button(kc_mk_ctrl(p0, hi, fui, L"BUTTON", L"Polling Rate", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_SEG_T1_POLL), app, KC_BTN_SEG);
     kc_mk_ctrl(p0, hi, fui, L"STATIC", L"Stages:", 0, 0, 901);
-    HWND cb_dc = kc_mk_ctrl(p0, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_DPI_COUNT);
+    HWND cb_dc = kc_mk_ctrl(p0, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_DPI_COUNT);
     kc_theme_attach_combo(cb_dc, app);
     for (int i = 1; i <= (int)KC_M7_MAX_DPI_STAGES; ++i) {
         wchar_t s[8];
@@ -288,7 +289,7 @@ bool kc_gui_perf_create_pages(kc_gui_app_t *app) {
 
     /* Polling Rate Controls */
     kc_mk_ctrl(p0, hi, fui, L"STATIC", L"Stages:", 0, 0, 911);
-    HWND cb_pc = kc_mk_ctrl(p0, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_POLL_COUNT);
+    HWND cb_pc = kc_mk_ctrl(p0, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_POLL_COUNT);
     kc_theme_attach_combo(cb_pc, app);
     for (int i = 1; i <= (int)KC_M7_MAX_POLL_STAGES; ++i) {
         wchar_t s[8];
@@ -305,7 +306,7 @@ bool kc_gui_perf_create_pages(kc_gui_app_t *app) {
         kc_theme_attach_hover(pp);
     }
     kc_mk_ctrl(p0, hi, fui, L"STATIC", L"Stage Frequency:", 0, 0, 912);
-    HWND cb_hz = kc_mk_ctrl(p0, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_POLL_HZ_CB);
+    HWND cb_hz = kc_mk_ctrl(p0, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_POLL_HZ_CB);
     kc_theme_attach_combo(cb_hz, app);
     kc_t1_refresh_hz_combo(app);
 
@@ -376,17 +377,17 @@ bool kc_gui_perf_create_pages(kc_gui_app_t *app) {
                            app, KC_BTN_SECONDARY);
 
     /* Scroll Enhance, Scroll Guard & RF/Battery Extras */
-    kc_mk_ctrl(p1, hi, fui, L"STATIC", L"Scroll Enhancements:", SS_NOPREFIX, 0, IDC_SCR_GUARD_LBL);
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Scroll Boost", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_ENH_CHK), app);
-    HWND cb_spd = kc_mk_ctrl(p1, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_SCR_SPD_CB);
+    kc_mk_ctrl(p1, hi, fui, L"STATIC", L"Scroll enhancements", SS_NOPREFIX, 0, IDC_SCR_GUARD_LBL);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Scroll boost", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_ENH_CHK), app);
+    HWND cb_spd = kc_mk_ctrl(p1, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_SCR_SPD_CB);
     kc_theme_attach_combo(cb_spd, app);
     static const wchar_t *k_spd_lbls[9] = {L"1.0x", L"1.5x", L"2.0x", L"2.5x", L"3.0x", L"3.5x", L"4.0x", L"4.5x", L"5.0x"};
     for (int i = 0; i < 9; ++i) {
         SendMessageW(cb_spd, CB_ADDSTRING, 0, (LPARAM)k_spd_lbls[i]);
     }
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Shift+Wheel H.", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_SHIFT_H), app);
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"SW Scroll Guard", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_SW_GUARD), app);
-    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"HW Scroll Guard", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_HW_GUARD), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Shift + wheel for horizontal scrolling", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_SHIFT_H), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Software scroll guard", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_SW_GUARD), app);
+    kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Hardware scroll guard", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_HW_GUARD), app);
     kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"RF Boost", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_WL_ENH), app);
     kc_theme_attach_toggle(kc_mk_ctrl(p1, hi, fui, L"BUTTON", L"Battery LED", BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_SCR_BATT_LED), app);
     kc_theme_attach_button(kc_mk_ctrl(p1, hi, fb, L"BUTTON", L"Apply Scroll Settings", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_SCR_APPLY),
@@ -429,21 +430,9 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     int min_iw = kc_scale(app, 320);
     if (inner_w < min_iw) inner_w = min_iw;
 
-    int seg_y = kc_scale(app, 12);
-    int seg_h = kc_scale(app, 36);
-    int seg_pad = kc_scale(app, 4);
-    int content_y = seg_y + seg_h + kc_scale(app, 14);
+    int content_y = kc_sections_layout(app, 0, w);
     int content_h = h - content_y - kc_scale(app, 14);
     if (content_h < kc_scale(app, 360)) content_h = kc_scale(app, 360);
-
-    /* ---- Tab 1: Segmented Pill Sub-Tabs ---- */
-    int t1_bw = kc_scale(app, 128);
-    int t1_tw = t1_bw * 2 + seg_pad * 2 + kc_scale(app, 4);
-    app->page_has_seg_track[0] = true;
-    app->page_seg_in_card[0] = false;
-    app->page_seg_track[0] = (RECT){m, seg_y, m + t1_tw, seg_y + seg_h};
-    MoveWindow(kc_t1(app, IDC_SEG_T1_DPI), m + seg_pad, seg_y + seg_pad, t1_bw, seg_h - seg_pad * 2, TRUE);
-    MoveWindow(kc_t1(app, IDC_SEG_T1_POLL), m + seg_pad + t1_bw + kc_scale(app, 4), seg_y + seg_pad, t1_bw, seg_h - seg_pad * 2, TRUE);
 
     app->page_card_count[0] = 2;
 
@@ -455,7 +444,7 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
         int rx0 = m + lw + cgap;
         int rw = inner_w - lw - cgap;
         int card_h = content_h;
-        if (card_h > kc_scale(app, 490)) card_h = kc_scale(app, 490);
+        if (card_h > kc_scale(app, 650)) card_h = kc_scale(app, 650);
 
         app->page_cards[0][0].rc = (RECT){m, content_y, m + lw, content_y + card_h};
         wcsncpy(app->page_cards[0][0].title, L"DPI Stages", 95);
@@ -474,7 +463,7 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
         int pgap = kc_scale(app, 8);
         int avail_p = (content_y + card_h - kc_scale(app, 16)) - ly - 4 * pgap;
         int pill_h = avail_p / 5;
-        if (pill_h > kc_scale(app, 64)) pill_h = kc_scale(app, 64);
+        if (pill_h > kc_scale(app, 96)) pill_h = kc_scale(app, 96);
         if (pill_h < kc_scale(app, 44)) pill_h = kc_scale(app, 44);
         for (int i = 0; i < (int)KC_M7_MAX_DPI_STAGES; ++i) {
             MoveWindow(kc_t1(app, IDC_DPI_STAGE_0 + i), lx, ly + i * (pill_h + pgap), lcw, pill_h, TRUE);
@@ -549,7 +538,7 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
         int rx0 = m + lw + cgap;
         int rw = inner_w - lw - cgap;
         int card_h = content_h;
-        if (card_h > kc_scale(app, 490)) card_h = kc_scale(app, 490);
+        if (card_h > kc_scale(app, 650)) card_h = kc_scale(app, 650);
 
         app->page_cards[0][0].rc = (RECT){m, content_y, m + lw, content_y + card_h};
         wcsncpy(app->page_cards[0][0].title, L"Polling Rate", 95);
@@ -622,31 +611,15 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
     kc_t1_update_card_subtitles(app);
     kc_t1_apply_subtab_vis(app);
 
-    /* ---- Tab 2: 4 Segmented Pill Sub-Tabs ---- */
-    int t2_bw = kc_scale(app, 148);
-    int t2_gap = kc_scale(app, 4);
-    int t2_tw = t2_bw * 4 + t2_gap * 3 + seg_pad * 2;
-    if (t2_tw > inner_w) {
-        t2_bw = (inner_w - t2_gap * 3 - seg_pad * 2) / 4;
-        t2_tw = t2_bw * 4 + t2_gap * 3 + seg_pad * 2;
-    }
-    app->page_has_seg_track[1] = true;
-    app->page_seg_in_card[1] = false;
-    app->page_seg_track[1] = (RECT){m, seg_y, m + t2_tw, seg_y + seg_h};
-    for (int i = 0; i < 4; ++i) {
-        MoveWindow(kc_t2(app, IDC_SEG_T2_SENS + i), m + seg_pad + i * (t2_bw + t2_gap),
-                   seg_y + seg_pad, t2_bw, seg_h - seg_pad * 2, TRUE);
-    }
-
+    kc_sections_layout(app, 1, w);
     int focus_w = inner_w;
-    if (focus_w > kc_scale(app, 680)) focus_w = kc_scale(app, 680);
 
     if (app->subtab_sensor == 0) {
         /* Sensor & Scroll: 2 calm side-by-side cards */
         int col_w = (inner_w - cgap) / 2;
         int rx0 = m + col_w + cgap;
         int card_h = content_h;
-        if (card_h > kc_scale(app, 400)) card_h = kc_scale(app, 400);
+        if (card_h > kc_scale(app, 650)) card_h = kc_scale(app, 650);
 
         app->page_card_count[1] = 2;
         app->page_cards[1][0].rc = (RECT){m, content_y, m + col_w, content_y + card_h};
@@ -660,9 +633,14 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
                 63);
         app->page_cards[1][0].subtitle[63] = L'\0';
 
-        app->page_cards[1][1].rc = (RECT){rx0, content_y, rx0 + col_w, content_y + card_h};
-        wcsncpy(app->page_cards[1][1].title, L"Scroll & Safety", 95);
-        wcsncpy(app->page_cards[1][1].subtitle, L"Local & Hardware", 63);
+        int split = content_y + kc_scale(app, 132);
+        app->page_card_count[1] = 3;
+        app->page_cards[1][1].rc = (RECT){rx0, content_y, rx0 + col_w, split};
+        app->page_cards[1][2].rc = (RECT){rx0, split + cgap, rx0 + col_w, content_y + card_h};
+        wcscpy(app->page_cards[1][2].title, L"Scroll behavior");
+        wcscpy(app->page_cards[1][2].subtitle, L"Wheel controls");
+        wcsncpy(app->page_cards[1][1].title, L"Click protection", 95);
+        wcsncpy(app->page_cards[1][1].subtitle, L"Button mapping", 63);
 
         int lx = m + kc_scale(app, 18);
         int lcw = col_w - kc_scale(app, 36);
@@ -674,9 +652,9 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
         MoveWindow(kc_t2(app, IDC_LOD_10), lx + rw3, ly, rw3, kc_scale(app, 24), TRUE);
         MoveWindow(kc_t2(app, IDC_LOD_20), lx + 2 * rw3, ly, lcw - 2 * rw3, kc_scale(app, 24), TRUE);
         ly += kc_scale(app, 34);
-        MoveWindow(kc_t2(app, IDC_CHK_MOTION), lx, ly, lcw, kc_scale(app, 24), TRUE); ly += kc_scale(app, 28);
-        MoveWindow(kc_t2(app, IDC_CHK_ANGLE), lx, ly, lcw, kc_scale(app, 24), TRUE); ly += kc_scale(app, 28);
-        MoveWindow(kc_t2(app, IDC_CHK_RIPPLE), lx, ly, lcw, kc_scale(app, 24), TRUE); ly += kc_scale(app, 28);
+        MoveWindow(kc_t2(app, IDC_CHK_MOTION), lx, ly, lcw, kc_scale(app, 24), TRUE); ly += kc_scale(app, 36);
+        MoveWindow(kc_t2(app, IDC_CHK_ANGLE), lx, ly, lcw, kc_scale(app, 24), TRUE); ly += kc_scale(app, 36);
+        MoveWindow(kc_t2(app, IDC_CHK_RIPPLE), lx, ly, lcw, kc_scale(app, 24), TRUE); ly += kc_scale(app, 36);
         MoveWindow(kc_t2(app, IDC_CHK_SCROLLREV), lx, ly, lcw, kc_scale(app, 24), TRUE); ly += kc_scale(app, 34);
         {
             int ang_lw = kc_scale(app, 166);
@@ -703,7 +681,7 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
         MoveWindow(kc_t2(app, IDC_CHK_LEFTLOCK), rx, ry, rcw, kc_scale(app, 24), TRUE);
         ry += kc_scale(app, 24);
         MoveWindow(kc_t2(app, IDC_PERF_LOCK_HINT), rx + kc_scale(app, 24), ry, rcw - kc_scale(app, 24), kc_scale(app, 32), TRUE);
-        ry += kc_scale(app, 36);
+        ry = split + cgap + kc_scale(app, 48);
 
         MoveWindow(kc_t2(app, IDC_SCR_GUARD_LBL), rx, ry, rcw, kc_scale(app, 18), TRUE);
         ry += kc_scale(app, 26);
@@ -809,6 +787,7 @@ void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *rc) {
 }
 
 static void kc_t1_sync_selected_dpi_controls(kc_gui_app_t *app) {
+    InvalidateRect(app->tab_pages[0], &app->page_cards[0][1].rc, FALSE);
     uint8_t st = app->selected_dpi_stage;
     if (st >= KC_M7_MAX_DPI_STAGES) st = 0U;
     uint16_t max_d = app->dpi_draft.max_dpi >= 400U ? app->dpi_draft.max_dpi : 30000U;
@@ -973,9 +952,9 @@ void kc_gui_perf_sync(kc_gui_app_t *app) {
         SetWindowTextW(kc_t2(app, IDC_ANGLE_EDIT), abuf);
     }
 
-    SendMessageW(kc_t2(app, IDC_DEB_SLIDER), TBM_SETPOS, TRUE, (LPARAM)app->dev.snap.base.debounce_ms);
+    SendMessageW(kc_t2(app, IDC_DEB_SLIDER), TBM_SETPOS, TRUE, (LPARAM)app->debounce_draft);
     wchar_t dbuf[16];
-    _snwprintf(dbuf, 16, L"%u", (unsigned)app->dev.snap.base.debounce_ms);
+    _snwprintf(dbuf, 16, L"%u", (unsigned)app->debounce_draft);
     SetWindowTextW(kc_t2(app, IDC_DEB_EDIT), dbuf);
     EnableWindow(kc_t2(app, IDC_DEB_SLIDER), on);
     EnableWindow(kc_t2(app, IDC_DEB_EDIT), on);
@@ -1005,7 +984,7 @@ void kc_gui_perf_sync(kc_gui_app_t *app) {
                  (on && app->dev.has_indication && app->dev.batt_indication) ? BST_CHECKED : BST_UNCHECKED, 0);
     EnableWindow(kc_t2(app, IDC_SCR_BATT_LED), on && app->dev.has_indication);
 
-    uint8_t slp = app->dev.snap.base.sleep_minutes;
+    uint8_t slp = app->sleep_draft;
     if (slp < 1U || slp > 240U) slp = 10U;
     SendMessageW(kc_t2(app, IDC_SLEEP_SLIDER), TBM_SETPOS, TRUE, (LPARAM)slp);
     _snwprintf(dbuf, 16, L"%u", (unsigned)slp);
@@ -1205,7 +1184,12 @@ bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     if (dis->CtlID >= IDC_DPI_STAGE_0 && dis->CtlID < IDC_DPI_STAGE_0 + KC_M7_MAX_DPI_STAGES) {
         int i = (int)(dis->CtlID - IDC_DPI_STAGE_0);
         uint8_t wm = app->dev.snap.base.active_work_mode < 3U ? app->dev.snap.base.active_work_mode : 0U;
-        bool active_hw = (app->dpi_draft.active_stage[wm] == (uint8_t)i);
+        bool active_hw = app->dev.online && app->dev.snap.base.dpi.active_stage[wm] == (uint8_t)i;
+        bool edited = app->dev.online && (i >= app->dev.snap.base.dpi.stage_count ||
+            app->dpi_draft.values[i] != app->dev.snap.base.dpi.values[i] ||
+            app->dpi_draft.xy_independent[i] != app->dev.snap.base.dpi.xy_independent[i] ||
+            (app->dpi_draft.xy_independent[i] && app->dpi_draft.values_y[i] != app->dev.snap.base.dpi.values_y[i]) ||
+            ((app->dpi_draft.active_stage[wm] == (uint8_t)i) && !active_hw));
         bool sel = (app->selected_dpi_stage == (uint8_t)i);
         bool en = (dis->itemState & ODS_DISABLED) == 0U;
         bool focused = (dis->itemState & ODS_FOCUS) != 0U;
@@ -1302,11 +1286,11 @@ bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         }
         HFONT of = (HFONT)SelectObject(mem, app->font_section);
         SetTextColor(mem, en ? th->text_primary : th->text_muted);
-        if (active_hw) {
+        if (en && (active_hw || edited)) {
             RECT tr_badge = {tr - kc_scale(app, 52), 0, tr, h};
             SelectObject(mem, app->font_small);
             SetTextColor(mem, th->accent);
-            DrawTextW(mem, L"Active", -1, &tr_badge, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            DrawTextW(mem, edited ? L"Draft" : L"Active", -1, &tr_badge, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(mem, app->font_section);
             SetTextColor(mem, en ? th->text_primary : th->text_muted);
             RECT tr_val = {tx, 0, tr_badge.left - kc_scale(app, 6), h};
@@ -1333,13 +1317,17 @@ bool kc_gui_perf_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     if (dis->CtlID >= IDC_POLL_STAGE_0 && dis->CtlID < IDC_POLL_STAGE_0 + KC_M7_MAX_POLL_STAGES) {
         int i = (int)(dis->CtlID - IDC_POLL_STAGE_0);
         uint8_t wm = app->dev.snap.base.active_work_mode < 3U ? app->dev.snap.base.active_work_mode : 0U;
+        const kc_m7_polling_config_t *live = &app->dev.snap.base.polling;
         uint8_t cur_hw = app->dev.features.report_rate_separate_support
-            ? (app->poll_wireless_tab ? app->poll_draft.wireless_active : app->poll_draft.wired_active)
-            : app->poll_draft.active_stage[wm];
+            ? (app->poll_wireless_tab ? live->wireless_active : live->wired_active)
+            : live->active_stage[wm];
+        uint8_t live_code = app->dev.features.report_rate_separate_support
+            ? (app->poll_wireless_tab ? live->wireless_codes[i] : live->wired_codes[i])
+            : live->stage_codes[i];
         uint8_t code = app->dev.features.report_rate_separate_support
             ? (app->poll_wireless_tab ? app->poll_draft.wireless_codes[i] : app->poll_draft.wired_codes[i])
             : app->poll_draft.stage_codes[i];
-        bool active_hw = (cur_hw == (uint8_t)i);
+        bool active_hw = app->dev.online && cur_hw == (uint8_t)i && code == live_code;
         bool sel = (app->selected_poll_stage == (uint8_t)i);
         bool en = (dis->itemState & ODS_DISABLED) == 0U;
         bool focused = (dis->itemState & ODS_FOCUS) != 0U;
@@ -1493,6 +1481,7 @@ bool kc_gui_perf_handle_scroll(kc_gui_app_t *app, HWND bar) {
             app->suppressing_sync = true;
             if (id == IDC_DPI_SLIDER) {
                 app->dpi_draft.values[st] = val;
+                InvalidateRect(app->tab_pages[0], &app->page_cards[0][1].rc, FALSE);
                 SetWindowTextW(kc_t1(app, IDC_DPI_EDIT), buf);
                 if (!app->dpi_draft.xy_independent[st]) {
                     app->dpi_draft.values_y[st] = val;
@@ -1515,6 +1504,8 @@ bool kc_gui_perf_handle_scroll(kc_gui_app_t *app, HWND bar) {
         _snwprintf(buf, 16, L"%d", pos);
         bool prev = app->suppressing_sync;
         app->suppressing_sync = true;
+        app->debounce_draft=(uint8_t)pos;
+        InvalidateRect(app->tab_pages[1], NULL, FALSE);
         SetWindowTextW(kc_t2(app, IDC_DEB_EDIT), buf);
         app->suppressing_sync = prev;
         return true;
@@ -1525,6 +1516,7 @@ bool kc_gui_perf_handle_scroll(kc_gui_app_t *app, HWND bar) {
         _snwprintf(buf, 16, L"%d", pos);
         bool prev = app->suppressing_sync;
         app->suppressing_sync = true;
+        app->sleep_draft=(uint8_t)pos;
         SetWindowTextW(kc_t2(app, IDC_SLEEP_EDIT), buf);
         app->suppressing_sync = prev;
         return true;
@@ -1532,16 +1524,17 @@ bool kc_gui_perf_handle_scroll(kc_gui_app_t *app, HWND bar) {
     return false;
 }
 
-static bool kc_confirm_low_debounce(HWND owner, uint8_t ms) {
+bool kc_confirm_low_debounce(HWND owner, uint8_t ms) {
     if (ms >= 4U) {
         return true;
     }
-    wchar_t msg[256];
-    _snwprintf(msg, 256,
-               L"Setting debounce time below 4 ms (%u ms) reduces switch click filtering and may cause accidental double-clicks on mechanical switches.\n\nApply %u ms anyway?",
-               (unsigned)ms, (unsigned)ms);
-    return MessageBoxW(owner, msg, L"Low Debounce Warning",
-                       MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+    wchar_t title[64], label[32];
+    swprintf(title, 64, L"Use %u ms debounce?", (unsigned)ms);
+    swprintf(label, 32, L"Use %u ms", (unsigned)ms);
+    return kc_pop_confirm(owner, KC_TONE_WARN, title,
+                          L"Values below 4 ms filter less switch noise and can register accidental double-clicks "
+                          L"on mechanical switches.",
+                          label, L"Cancel");
 }
 
 bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl) {
@@ -1740,9 +1733,8 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         return true;
     }
     if (id == IDC_DPI_RESET && code == BN_CLICKED) {
-        if (MessageBoxW(app->hwnd,
-                        L"Reset DPI stages in the active profile back to factory defaults?",
-                        L"Reset DPI", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+        if (kc_pop_confirm(app->hwnd, KC_TONE_WARN, L"Reset DPI stages?",
+                           L"The active profile returns to its factory DPI stages.", L"Reset DPI", L"Cancel")) {
             kc_gui_job_t job;
             memset(&job, 0, sizeof(job));
             job.kind = KC_JOB_RESET;
@@ -1758,20 +1750,21 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         const kc_m7_game_preset_t *prs = kc_m7_game_presets(&pcnt);
         if (prs && pcnt > 0U) {
             HMENU menu = CreatePopupMenu();
+            if (!menu) return true;
+            kc_menu_section(menu, L"GAME PRESETS");
             for (size_t i = 0U; i < pcnt; ++i) {
                 wchar_t item[96], nw[48];
                 kc_gui_utf8_to_wide(prs[i].name, nw, 48U);
-                _snwprintf(item, 96, L"%ls (%u DPI, %u Hz)", nw,
+                _snwprintf(item, 96, L"%ls\t%u DPI  /  %u Hz", nw,
                            (unsigned)prs[i].dpi_stages[prs[i].active_dpi_stage],
                            (unsigned)prs[i].polling_hz);
                 item[95] = L'\0';
-                AppendMenuW(menu, MF_STRING, (UINT_PTR)(45000U + i), item);
+                kc_menu_item(menu, 45000U + (UINT)i, item, KC_GLYPH_NONE, 0);
             }
             RECT br;
             GetWindowRect(kc_t1(app, IDC_DPI_PRESETS), &br);
-            int picked = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
-                                             br.left, br.bottom + 2, 0, app->hwnd, NULL);
-            DestroyMenu(menu);
+            int picked = (int)kc_menu_run(app->hwnd, menu, TPM_LEFTALIGN | TPM_TOPALIGN,
+                                          br.left, br.bottom + kc_scale(app, 4), &br);
             if (picked >= 45000 && (size_t)(picked - 45000) < pcnt) {
                 const kc_m7_game_preset_t *gp = &prs[picked - 45000];
                 uint16_t step = app->dpi_draft.step_dpi ? app->dpi_draft.step_dpi : 50U;
@@ -1797,19 +1790,8 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
                 app->sensor_draft.lod = gp->lod;
                 app->sensor_draft.motion_sync = gp->motion_sync;
                 kc_gui_perf_sync(app);
-                kc_gui_job_t job;
-                memset(&job, 0, sizeof(job));
-                job.kind = KC_JOB_APPLY_PRESET;
-                job.dpi = app->dpi_draft;
-                job.poll = app->poll_draft;
-                job.sensor = app->sensor_draft;
-                job.features = app->dev.features;
-                job.fw_ver = app->dev.dev_info.version;
-                wchar_t msg[128], nw[48];
-                kc_gui_utf8_to_wide(gp->name, nw, 48U);
-                _snwprintf(msg, 128, L"Applying %ls preset (DPI, polling, LOD, Motion Sync)...", nw);
-                msg[127] = L'\0';
-                kc_gui_enqueue_job(app, &job, msg);
+                kc_gui_set_status(app,L"Game preset staged. Review the changes before applying.");
+                PostMessageW(app->hwnd,WM_COMMAND,KC_REVIEW,0);
             }
         }
         return true;
@@ -1896,26 +1878,18 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         if (want == app->sensor_draft.fps20k) {
             return true;
         }
-        if (want && MessageBoxW(app->hwnd,
-                                L"PAW3950 20K FPS mode locks maximum sensor scan rate for ultra-low wireless motion latency, which increases battery consumption.\n\nEnable 20K FPS Competitive Mode?",
-                                L"20K FPS Mode", MB_YESNO | MB_ICONQUESTION) != IDYES) {
+        if (want && !kc_pop_confirm(app->hwnd, KC_TONE_ASK, L"Turn on 20K FPS mode?",
+                                    L"The PAW3950 sensor stays at its highest scan rate for the lowest wireless "
+                                    L"motion latency. Battery life is shorter while it is on.",
+                                    L"Turn on", L"Cancel")) {
             return true;
         }
-        bool prev_20k = app->sensor_draft.fps20k;
         app->sensor_draft.fps20k = want;
-        kc_gui_job_t job;
-        memset(&job, 0, sizeof(job));
-        job.kind = KC_JOB_SET_SENSOR;
-        job.sensor = app->sensor_draft;
-        job.bool_arg = true;
-        if (!kc_gui_enqueue_job(app, &job, L"Updating 20K FPS sensor mode...")) {
-            app->sensor_draft.fps20k = prev_20k;
-        } else {
-            InvalidateRect(kc_t1(app, IDC_POLL_MODE_STD), NULL, FALSE);
-            InvalidateRect(kc_t1(app, IDC_POLL_MODE_20K), NULL, FALSE);
-            kc_t1_update_card_subtitles(app);
-            kc_t1_invalidate_card_headers(app);
-        }
+        InvalidateRect(kc_t1(app, IDC_POLL_MODE_STD), NULL, FALSE);
+        InvalidateRect(kc_t1(app, IDC_POLL_MODE_20K), NULL, FALSE);
+        kc_t1_update_card_subtitles(app);
+        kc_t1_invalidate_card_headers(app);
+        kc_gui_set_status(app,L"Scan mode staged. Press Ctrl+S to review sensor changes.");
         return true;
     }
     if (id == IDC_POLL_TEST && code == BN_CLICKED) {
@@ -1933,9 +1907,8 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         return true;
     }
     if (id == IDC_POLL_RESET && code == BN_CLICKED) {
-        if (MessageBoxW(app->hwnd,
-                        L"Reset polling rate stages in the active profile back to factory defaults?",
-                        L"Reset Polling Rate", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+        if (kc_pop_confirm(app->hwnd, KC_TONE_WARN, L"Reset polling rates?",
+                           L"The active profile returns to its factory polling rate stages.", L"Reset polling", L"Cancel")) {
             kc_gui_job_t job;
             memset(&job, 0, sizeof(job));
             job.kind = KC_JOB_RESET;
@@ -1948,7 +1921,9 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
     }
 
     /* Tab 2: Sensor */
-    if (id == IDC_SENSOR_APPLY && code == BN_CLICKED) {
+    if (code == BN_CLICKED && (id == IDC_SENSOR_APPLY || id == IDC_LOD_07 ||
+        id == IDC_LOD_10 || id == IDC_LOD_20 || id == IDC_CHK_MOTION || id == IDC_CHK_ANGLE ||
+        id == IDC_CHK_RIPPLE || id == IDC_CHK_SCROLLREV)) {
         uint8_t lod = KC_M7_LOD_0_7_MM;
         if (SendMessageW(kc_t2(app, IDC_LOD_10), BM_GETCHECK, 0, 0) == BST_CHECKED) lod = KC_M7_LOD_1_0_MM;
         else if (SendMessageW(kc_t2(app, IDC_LOD_20), BM_GETCHECK, 0, 0) == BST_CHECKED) lod = KC_M7_LOD_2_0_MM;
@@ -1958,6 +1933,7 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         app->sensor_draft.ripple = SendMessageW(kc_t2(app, IDC_CHK_RIPPLE), BM_GETCHECK, 0, 0) == BST_CHECKED;
         app->sensor_draft.scroll_reverse = SendMessageW(kc_t2(app, IDC_CHK_SCROLLREV), BM_GETCHECK, 0, 0) == BST_CHECKED;
 
+        if (id != IDC_SENSOR_APPLY) return true;
         kc_gui_job_t job;
         memset(&job, 0, sizeof(job));
         job.kind = KC_JOB_SET_SENSOR;
@@ -1978,7 +1954,7 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         ShellExecuteW(app->hwnd, L"open", L"ms-settings:mousetouchpad", NULL, NULL, SW_SHOWNORMAL);
         return true;
     }
-    if (id == IDC_ANGLE_APPLY && code == BN_CLICKED) {
+    if ((id == IDC_ANGLE_APPLY && code == BN_CLICKED) || (id==IDC_ANGLE_EDIT && code==EN_KILLFOCUS)) {
         wchar_t abuf[16] = L"";
         GetWindowTextW(kc_t2(app, IDC_ANGLE_EDIT), abuf, 15);
         wchar_t *end = NULL;
@@ -1993,6 +1969,7 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         _snwprintf(norm_w, 16, L"%ld", v);
         norm_w[15] = L'\0';
         SetWindowTextW(kc_t2(app, IDC_ANGLE_EDIT), norm_w);
+        if (id==IDC_ANGLE_EDIT) return true;
 
         kc_gui_job_t job;
         memset(&job, 0, sizeof(job));
@@ -2004,19 +1981,21 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         return true;
     }
     if (id == IDC_DEB_EDIT && code == EN_KILLFOCUS) {
-        uint8_t ms = (uint8_t)kc_read_u16_edit(kc_t2(app, IDC_DEB_EDIT), app->dev.snap.base.debounce_ms, 0U, 20U);
+        uint8_t ms = (uint8_t)kc_read_u16_edit(kc_t2(app, IDC_DEB_EDIT), app->debounce_draft, 0U, 20U);
         bool prev = app->suppressing_sync;
         app->suppressing_sync = true;
         SendMessageW(kc_t2(app, IDC_DEB_SLIDER), TBM_SETPOS, TRUE, (LPARAM)ms);
         wchar_t dbuf[16];
         _snwprintf(dbuf, 16, L"%u", (unsigned)ms);
         dbuf[15] = L'\0';
+        app->debounce_draft=ms;
+        InvalidateRect(app->tab_pages[1], NULL, FALSE);
         SetWindowTextW(kc_t2(app, IDC_DEB_EDIT), dbuf);
         app->suppressing_sync = prev;
         return true;
     }
     if (id == IDC_DEB_APPLY && code == BN_CLICKED) {
-        uint8_t ms = (uint8_t)kc_read_u16_edit(kc_t2(app, IDC_DEB_EDIT), app->dev.snap.base.debounce_ms, 0U, 20U);
+        uint8_t ms = (uint8_t)kc_read_u16_edit(kc_t2(app, IDC_DEB_EDIT), app->debounce_draft, 0U, 20U);
         SendMessageW(kc_t2(app, IDC_DEB_SLIDER), TBM_SETPOS, TRUE, (LPARAM)ms);
         if (!kc_confirm_low_debounce(app->hwnd, ms)) {
             kc_gui_perf_sync(app);
@@ -2126,7 +2105,7 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         return true;
     }
     if (id == IDC_SLEEP_EDIT && code == EN_KILLFOCUS) {
-        uint8_t slp = app->dev.snap.base.sleep_minutes;
+        uint8_t slp = app->sleep_draft;
         if (slp < 1U || slp > 240U) slp = 10U;
         uint8_t mins = (uint8_t)kc_read_u16_edit(kc_t2(app, IDC_SLEEP_EDIT), slp, 1U, 240U);
         bool prev = app->suppressing_sync;
@@ -2135,12 +2114,13 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         wchar_t sbuf[16];
         _snwprintf(sbuf, 16, L"%u", (unsigned)mins);
         sbuf[15] = L'\0';
+        app->sleep_draft=mins;
         SetWindowTextW(kc_t2(app, IDC_SLEEP_EDIT), sbuf);
         app->suppressing_sync = prev;
         return true;
     }
     if (id == IDC_SLEEP_APPLY && code == BN_CLICKED) {
-        uint8_t mins = (uint8_t)kc_read_u16_edit(kc_t2(app, IDC_SLEEP_EDIT), app->dev.snap.base.sleep_minutes, 1U, 240U);
+        uint8_t mins = (uint8_t)kc_read_u16_edit(kc_t2(app, IDC_SLEEP_EDIT), app->sleep_draft, 1U, 240U);
         SendMessageW(kc_t2(app, IDC_SLEEP_SLIDER), TBM_SETPOS, TRUE, (LPARAM)mins);
         kc_gui_job_t job;
         memset(&job, 0, sizeof(job));
@@ -2158,8 +2138,8 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         }
         size_t bits = kc_m7_popcount_u8(mask);
         if (bits < 1U || bits > 3U) {
-            MessageBoxW(app->hwnd, L"Select between 1 and 3 buttons for the wireless pairing combo.",
-                        L"Invalid Pair Key Selection", MB_OK | MB_ICONWARNING);
+            kc_pop_message(app->hwnd, L"Select between 1 and 3 buttons for the wireless pairing combo.",
+                        L"Choose 1 to 3 buttons", MB_OK | MB_ICONWARNING);
             return true;
         }
         kc_gui_job_t job;
@@ -2171,10 +2151,10 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         return true;
     }
     if (id == IDC_FACTORY_RESET && code == BN_CLICKED) {
-        if (MessageBoxW(app->hwnd,
-                        L"Factory reset will restore ALL onboard profiles, DPI stages, polling rates, button bindings, and macros on the Keychron M7 8K back to factory defaults.\n\nProceed with Factory Reset?",
-                        L"Confirm Factory Reset",
-                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
+        if (kc_pop_confirm(app->hwnd, KC_TONE_DANGER, L"Factory reset the mouse?",
+                           L"All onboard profiles, DPI stages, polling rates, button assignments and macros on the "
+                           L"mouse are erased. Export your profile first if you want to keep it.",
+                           L"Factory reset", L"Cancel")) {
             kc_gui_job_t job;
             memset(&job, 0, sizeof(job));
             job.kind = KC_JOB_RESET;

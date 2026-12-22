@@ -1,4 +1,5 @@
 #include "gui_state.h"
+#include "gui_studio.h"
 
 #include <commdlg.h>
 #include <math.h>
@@ -346,78 +347,76 @@ static void kc_arena_paint(kc_arena_state_t *st, HDC hdc) {
     }
     HDC dc = (st->mem_dc && st->mem_bmp) ? st->mem_dc : hdc;
 
+    const kc_gui_theme_t *th = &st->app->theme;
+    const kc_gui_app_t *app = st->app;
+    bool calib = st->mode == KC_ARENA_MODE_CALIB;
     RECT bg_rc = {0, 0, st->width, st->height};
-    HBRUSH br_bg = CreateSolidBrush(RGB(20, 20, 23));
-    FillRect(dc, &bg_rc, br_bg);
-    DeleteObject(br_bg);
-
-    /* Top header banner */
+    FillRect(dc, &bg_rc, th->br_canvas);
     SetBkMode(dc, TRANSPARENT);
-    HFONT old_f = (HFONT)SelectObject(dc, st->font_big);
-    SetTextColor(dc, RGB(240, 244, 248));
-    wchar_t hdr[192];
-    if (st->mode == KC_ARENA_MODE_CALIB) {
-        if (st->stage == KC_ASTAGE_SWIPE) {
-            _snwprintf(hdr, 192, L"Calibration Step 1/2: Natural Horizontal Swipes (%u / %u)",
-                       (unsigned)st->swipe_count, (unsigned)KC_ARENA_SWIPE_GOAL);
-        } else {
-            _snwprintf(hdr, 192, L"Calibration Step 2/2: 360\u00B0 Center-Out Flicks (%u / %u)",
-                       (unsigned)st->trial_idx, (unsigned)st->trial_total);
-        }
-    } else {
-        _snwprintf(hdr, 192, L"Blind A/B Test: Condition Hidden (%u / %u)",
-                   (unsigned)st->trial_idx, (unsigned)st->trial_total);
-    }
-    hdr[191] = L'\0';
-    int sx24 = kc_scale(st->app, 24);
-    RECT hrc = {sx24, kc_scale(st->app, 14), st->width - sx24, kc_scale(st->app, 52)};
-    DrawTextW(dc, hdr, -1, &hrc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    SelectObject(dc, st->font_med);
-    SetTextColor(dc, RGB(161, 161, 170));
+    /* Title, step and instruction */
+    unsigned done = st->stage == KC_ASTAGE_SWIPE ? (unsigned)st->swipe_count : (unsigned)st->trial_idx;
+    unsigned goal = st->stage == KC_ASTAGE_SWIPE ? (unsigned)KC_ARENA_SWIPE_GOAL : (unsigned)st->trial_total;
+    wchar_t hdr[96], step[64];
+    wcscpy(hdr, !calib                          ? L"Blind A/B test"
+                : st->stage == KC_ASTAGE_SWIPE ? L"Calibration, step 1: swipe left and right"
+                                                : L"Calibration, step 2: flick to each target");
+    swprintf(step, 64, L"%u of %u", done, goal);
     const wchar_t *sub = L"";
-    if (st->stage == KC_ASTAGE_SWIPE) {
-        sub = L"Hold mouse normally and swipe left/right briskly. Cursor is hidden so you don't compensate.  [Space = Skip | Esc = Cancel]";
-    } else if (st->stage == KC_ASTAGE_WAIT_CENTER) {
-        sub = (st->mode == KC_ARENA_MODE_AB)
-            ? L"Click the orange center anchor to spawn the next target (Baseline vs Calibrated is randomized).  [Esc = Cancel]"
-            : L"Click the orange center anchor, then flick cleanly to the ring target.  [Esc = Cancel]";
-    } else if (st->stage == KC_ASTAGE_ACTIVE_TARGET) {
-        sub = L"Flick and click the target!  [Esc = Cancel]";
+    if (!st->cursor_captured && st->stage != KC_ASTAGE_DONE)
+        sub = L"Paused. Click anywhere to continue.";
+    else if (st->stage == KC_ASTAGE_SWIPE)
+        sub = L"Hold the mouse as you normally do and swipe quickly. The pointer stays hidden so you don't correct for it.";
+    else if (st->stage == KC_ASTAGE_WAIT_CENTER)
+        sub = calib ? L"Click the center dot, then flick to the target."
+                    : L"Click the center dot for the next target. Your current and calibrated settings are mixed at random.";
+    else if (st->stage == KC_ASTAGE_ACTIVE_TARGET)
+        sub = L"Flick to the target and click it.";
+    int sx24 = kc_scale(app, 24);
+    RECT hrc = {sx24, kc_scale(app, 18), st->width - sx24, kc_scale(app, 50)};
+    HFONT old_f = (HFONT)SelectObject(dc, st->font_big);
+    SetTextColor(dc, th->text_primary);
+    DrawTextW(dc, hdr, -1, &hrc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dc, st->font_med);
+    SetTextColor(dc, th->text_secondary);
+    RECT src_rc = {sx24, kc_scale(app, 52), st->width - sx24, kc_scale(app, 76)};
+    DrawTextW(dc, sub, -1, &src_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+
+    /* Progress */
+    int bar_w = kc_scale(app, 260), bar_h = kc_scale(app, 6), bar_y = kc_scale(app, 88);
+    RECT bar = {(st->width - bar_w) / 2, bar_y, (st->width + bar_w) / 2, bar_y + bar_h};
+    kc_pop_fill_round(dc, &bar, bar_h / 2, th->bg_canvas, th->border_ctrl, th->border_ctrl);
+    if (goal && done) {
+        int filled = bar_w * (int)(done > goal ? goal : done) / (int)goal;
+        bar.right = bar.left + (filled < bar_h ? bar_h : filled);
+        kc_pop_fill_round(dc, &bar, bar_h / 2, th->bg_canvas, th->accent, th->accent);
     }
-    RECT src_rc = {sx24, kc_scale(st->app, 54), st->width - sx24, kc_scale(st->app, 84)};
-    DrawTextW(dc, sub, -1, &src_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dc, st->font_small);
+    SetTextColor(dc, th->text_muted);
+    RECT prc = {sx24, bar_y + kc_scale(app, 8), st->width - sx24, bar_y + kc_scale(app, 28)};
+    DrawTextW(dc, step, -1, &prc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     if (st->stage == KC_ASTAGE_SWIPE) {
-        int bar_w = kc_scale(st->app, 420);
-        int bar_h = kc_scale(st->app, 14);
-        int bx = st->center_x - bar_w / 2;
-        int by = st->center_y;
-        RECT outer = {bx, by, bx + bar_w, by + bar_h};
-        HBRUSH b0 = CreateSolidBrush(RGB(42, 42, 48));
-        FillRect(dc, &outer, b0);
-        DeleteObject(b0);
-        int fw = (int)((bar_w * (int)st->swipe_count) / (int)KC_ARENA_SWIPE_GOAL);
-        RECT fill_r = {bx, by, bx + fw, by + bar_h};
-        HBRUSH b1 = CreateSolidBrush(RGB(255, 107, 58));
-        FillRect(dc, &fill_r, b1);
-        DeleteObject(b1);
-
-        /* Subtle desk horizontal line reference only near edges */
-        int half_ref = kc_scale(st->app, 240);
-        int dy_ref = kc_scale(st->app, 60);
-        HPEN hp = CreatePen(PS_DOT, 1, RGB(56, 56, 64));
+        /* Track with an arrow head on each end */
+        int half = kc_scale(app, 240), head = kc_scale(app, 12);
+        HPEN hp = CreatePen(PS_SOLID, kc_scale(app, 2), th->border_ctrl);
         HGDIOBJ op = SelectObject(dc, hp);
-        MoveToEx(dc, st->center_x - half_ref, st->center_y - dy_ref, NULL);
-        LineTo(dc, st->center_x + half_ref, st->center_y - dy_ref);
+        MoveToEx(dc, st->center_x - half, st->center_y, NULL);
+        LineTo(dc, st->center_x + half, st->center_y);
+        for (int side = -1; side <= 1; side += 2) {
+            POINT arrow[3] = {{st->center_x + side * (half - head), st->center_y - head},
+                              {st->center_x + side * half, st->center_y},
+                              {st->center_x + side * (half - head), st->center_y + head}};
+            Polyline(dc, arrow, 3);
+        }
         SelectObject(dc, op);
         DeleteObject(hp);
     } else {
-        /* Subtle outer ring guide */
+        /* Outer ring guide */
         int rr = (int)(((st->width < st->height) ? st->width : st->height) * 0.33);
-        int min_rr = kc_scale(st->app, 140);
+        int min_rr = kc_scale(app, 140);
         if (rr < min_rr) rr = min_rr;
-        HPEN rpen = CreatePen(PS_DOT, 1, RGB(40, 40, 46));
+        HPEN rpen = CreatePen(PS_SOLID, 1, th->border_card);
         HGDIOBJ op = SelectObject(dc, rpen);
         HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
         Ellipse(dc, st->center_x - rr, st->center_y - rr, st->center_x + rr, st->center_y + rr);
@@ -426,72 +425,48 @@ static void kc_arena_paint(kc_arena_state_t *st, HDC hdc) {
         DeleteObject(rpen);
 
         if (st->stage == KC_ASTAGE_WAIT_CENTER) {
-            double center_r = (double)kc_scale(st->app, 24);
-            int cr = kc_scale(st->app, 16);
+            double center_r = (double)kc_scale(app, 24);
+            int cr = kc_scale(app, 16);
             bool hov = hypot(st->cur_x - (double)st->center_x, st->cur_y - (double)st->center_y) <= center_r;
-            COLORREF ccol = hov ? RGB(255, 138, 88) : RGB(255, 107, 58);
-            HBRUSH cbr = CreateSolidBrush(ccol);
-            HPEN cpen = CreatePen(PS_SOLID, 2, RGB(255, 225, 210));
-            op = SelectObject(dc, cpen);
-            ob = SelectObject(dc, cbr);
-            Ellipse(dc, st->center_x - cr, st->center_y - cr, st->center_x + cr, st->center_y + cr);
-            SelectObject(dc, op);
-            SelectObject(dc, ob);
-            DeleteObject(cbr);
-            DeleteObject(cpen);
+            RECT dot = {st->center_x - cr, st->center_y - cr, st->center_x + cr, st->center_y + cr};
+            kc_pop_fill_round(dc, &dot, cr, th->bg_canvas, hov ? th->accent_hover : th->accent, th->text_primary);
         } else if (st->stage == KC_ASTAGE_ACTIVE_TARGET) {
-            int tx = (int)st->target_x;
-            int ty = (int)st->target_y;
-            int tr = (int)st->target_radius_px;
-            int pip = kc_scale(st->app, 4);
+            int tx = (int)st->target_x, ty = (int)st->target_y, tr = (int)st->target_radius_px;
+            int pip = kc_scale(app, 4);
             if (pip < 3) pip = 3;
             bool hov = hypot(st->cur_x - st->target_x, st->cur_y - st->target_y) <= st->target_radius_px;
-            HBRUSH tbr = CreateSolidBrush(hov ? RGB(42, 232, 165) : RGB(24, 184, 224));
-            HPEN tpen = CreatePen(PS_SOLID, 2, RGB(230, 250, 255));
-            op = SelectObject(dc, tpen);
-            ob = SelectObject(dc, tbr);
-            Ellipse(dc, tx - tr, ty - tr, tx + tr, ty + tr);
-            SelectObject(dc, op);
-            SelectObject(dc, ob);
-            DeleteObject(tbr);
-            DeleteObject(tpen);
-
-            /* Center bullseye pip */
-            HBRUSH pbr = CreateSolidBrush(RGB(255, 255, 255));
-            ob = SelectObject(dc, pbr);
-            Ellipse(dc, tx - pip, ty - pip, tx + pip, ty + pip);
-            SelectObject(dc, ob);
-            DeleteObject(pbr);
+            COLORREF fill = hov ? th->success : th->info;
+            RECT ring = {tx - tr, ty - tr, tx + tr, ty + tr}, eye = {tx - pip, ty - pip, tx + pip, ty + pip};
+            kc_pop_fill_round(dc, &ring, tr, th->bg_canvas, fill, th->text_primary);
+            kc_pop_fill_round(dc, &eye, pip, fill, th->bg_canvas, th->bg_canvas);
         }
 
         if (GetTickCount64() < st->flash_until_ms) {
-            int fw2 = kc_scale(st->app, 90);
-            SelectObject(dc, st->font_small);
-            SetTextColor(dc, st->flash_hit ? RGB(66, 224, 138) : RGB(255, 184, 72));
-            RECT frc = {st->center_x - fw2, st->center_y + kc_scale(st->app, 24),
-                        st->center_x + fw2, st->center_y + kc_scale(st->app, 48)};
-            DrawTextW(dc, st->flash_hit ? L"First-shot Hit!" : L"Hit", -1, &frc,
+            int fw2 = kc_scale(app, 90);
+            SetTextColor(dc, st->flash_hit ? th->success : th->warning);
+            RECT frc = {st->center_x - fw2, st->center_y + kc_scale(app, 24), st->center_x + fw2,
+                        st->center_y + kc_scale(app, 48)};
+            DrawTextW(dc, st->flash_hit ? L"First shot" : L"Hit", -1, &frc,
                       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
 
-        /* Crisp crosshair cursor rendered in Raw-Input coordinates */
-        int cx = (int)st->cur_x;
-        int cy = (int)st->cur_y;
-        int xr = kc_scale(st->app, 9);
-        HPEN xpen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+        /* Crosshair at the raw-input position */
+        int cx = (int)st->cur_x, cy = (int)st->cur_y, xr = kc_scale(app, 9);
+        HPEN xpen = CreatePen(PS_SOLID, 2, th->text_primary);
         op = SelectObject(dc, xpen);
-        MoveToEx(dc, cx - xr, cy, NULL); LineTo(dc, cx + xr + 1, cy);
-        MoveToEx(dc, cx, cy - xr, NULL); LineTo(dc, cx, cy + xr + 1);
+        MoveToEx(dc, cx - xr, cy, NULL);
+        LineTo(dc, cx + xr + 1, cy);
+        MoveToEx(dc, cx, cy - xr, NULL);
+        LineTo(dc, cx, cy + xr + 1);
         SelectObject(dc, op);
         DeleteObject(xpen);
     }
 
-    SelectObject(dc, st->font_small);
-    SetTextColor(dc, RGB(118, 118, 128));
+    SetTextColor(dc, th->text_muted);
     wchar_t foot[128];
-    _snwprintf(foot, 128, L"Active Mouse DPI: %u   |   Raw Input (WM_INPUT)", (unsigned)st->mouse_dpi);
-    foot[127] = L'\0';
-    RECT bot_rc = {sx24, st->height - kc_scale(st->app, 36), st->width - sx24, st->height - kc_scale(st->app, 10)};
+    swprintf(foot, 128, L"%lsEsc to cancel   \u00B7   Measured at %u DPI",
+             st->stage == KC_ASTAGE_SWIPE ? L"Space to skip this step   \u00B7   " : L"", (unsigned)st->mouse_dpi);
+    RECT bot_rc = {sx24, st->height - kc_scale(app, 40), st->width - sx24, st->height - kc_scale(app, 16)};
     DrawTextW(dc, foot, -1, &bot_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     SelectObject(dc, old_f);
@@ -499,6 +474,13 @@ static void kc_arena_paint(kc_arena_state_t *st, HDC hdc) {
     if (dc != hdc) {
         BitBlt(hdc, 0, 0, st->width, st->height, dc, 0, 0, SRCCOPY);
     }
+}
+
+/* Enable the owner first, or Windows activates another app when the arena closes. */
+static void kc_arena_close(HWND hwnd, kc_arena_state_t *st) {
+    kc_arena_release_cursor(st);
+    EnableWindow(GetWindow(hwnd, GW_OWNER), TRUE);
+    DestroyWindow(hwnd);
 }
 
 static LRESULT CALLBACK kc_arena_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -609,7 +591,7 @@ static LRESULT CALLBACK kc_arena_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
             if (st) {
                 if (wparam == VK_ESCAPE) {
                     st->cancelled = true;
-                    DestroyWindow(hwnd);
+                    kc_arena_close(hwnd, st);
                     return 0;
                 }
                 if (wparam == VK_SPACE && st->stage == KC_ASTAGE_SWIPE) {
@@ -627,8 +609,7 @@ static LRESULT CALLBACK kc_arena_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
             if (st && !st->completed) {
                 st->cancelled = true;
             }
-            kc_arena_release_cursor(st);
-            DestroyWindow(hwnd);
+            kc_arena_close(hwnd, st);
             return 0;
 
         case WM_DESTROY:
@@ -726,8 +707,8 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
 
     HWND w = CreateWindowExW(
         WS_EX_TOPMOST, k_cls,
-        (mode == KC_ARENA_MODE_CALIB) ? L"Aim Calibration Arena" : L"Blind A/B Arena",
-        WS_POPUP | WS_VISIBLE | WS_BORDER,
+        (mode == KC_ARENA_MODE_CALIB) ? L"Aim calibration" : L"Blind A/B test",
+        WS_POPUP | WS_VISIBLE,
         ax, ay, aw, ah, app->hwnd, NULL, app->hinst, st);
     if (!w) {
         if (st->font_big) DeleteObject(st->font_big);
@@ -737,6 +718,7 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
         return false;
     }
 
+    (void)kc_theme_round_popup(w, false, app->theme.border_ctrl);
     app->modal_depth++;
     EnableWindow(app->hwnd, FALSE);
     SetForegroundWindow(w);
@@ -767,9 +749,9 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
     app->modal_depth--;
 
     if (st->raw_failed) {
-        MessageBoxW(app->hwnd,
-                    L"Could not register Raw Input (WM_INPUT) for high-frequency calibration.",
-                    L"Raw Input Error", MB_OK | MB_ICONERROR);
+        kc_pop_message(app->hwnd,
+                    L"Windows did not give this app raw mouse input. Close other mouse tools and try again.",
+                    L"Raw input is unavailable", MB_OK | MB_ICONERROR);
     }
 
     bool ok = false;
@@ -778,6 +760,7 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
             kc_aim_analysis_t next_a;
             if (kc_aim_analyze(st->swipes, st->swipe_count, st->flicks, st->trial_idx, &next_a)) {
                 app->aim.analysis = next_a;
+                kc_studio_record_aim(app,false);
                 memset(&app->aim.ab, 0, sizeof(app->aim.ab));
                 kc_aim_save_persist(&app->aim);
                 ok = true;
@@ -786,6 +769,7 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
             kc_aim_ab_summary_t next_ab;
             if (kc_aim_ab_summarize(st->ab_sched, st->flicks, st->trial_idx, &next_ab)) {
                 app->aim.ab = next_ab;
+                kc_studio_record_aim(app,true);
                 kc_aim_save_persist(&app->aim);
                 ok = true;
             }
@@ -901,20 +885,11 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
     int cgap = kc_scale(app, 14);
     int inner_w = w - 2 * m;
 
-    int seg_y = kc_scale(app, 12);
-    int seg_h = kc_scale(app, 36);
-    int seg_pad = kc_scale(app, 4);
-    int content_y = seg_y + seg_h + kc_scale(app, 14);
+    int content_y = kc_sections_layout(app, 4, w);
     int box_h = h - content_y - kc_scale(app, 14);
     if (box_h < kc_scale(app, 360)) box_h = kc_scale(app, 360);
 
-    int sbw = kc_scale(app, 152);
-    int stw = sbw * 2 + seg_pad * 2 + kc_scale(app, 4);
-    app->page_has_seg_track[4] = true;
-    app->page_seg_in_card[4] = false;
-    app->page_seg_track[4] = (RECT){m, seg_y, m + stw, seg_y + seg_h};
-    MoveWindow(kc_t5(app, IDC_SEG_T5_CALIB), m + seg_pad, seg_y + seg_pad, sbw, seg_h - seg_pad * 2, TRUE);
-    MoveWindow(kc_t5(app, IDC_SEG_T5_DRV), m + seg_pad + sbw + kc_scale(app, 4), seg_y + seg_pad, sbw, seg_h - seg_pad * 2, TRUE);
+
 
     if (app->subtab_aim == 0) {
         int left_w = (inner_w * 43) / 100;
@@ -936,10 +911,10 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
         wcsncpy(app->page_cards[4][0].title, L"360\u00B0 Polar Bias & Tilt Radar", 95);
         wcsncpy(app->page_cards[4][0].subtitle, L"Raw Input", 63);
         app->page_cards[4][1].rc = (RECT){right_x, top1, right_x + right_w, top1 + h1};
-        wcsncpy(app->page_cards[4][1].title, L"1. Calibrate & Verify", 95);
+        wcsncpy(app->page_cards[4][1].title, L"Calibration", 95);
         app->page_cards[4][1].subtitle[0] = L'\0';
         app->page_cards[4][2].rc = (RECT){right_x, top2, right_x + right_w, top2 + h2};
-        wcsncpy(app->page_cards[4][2].title, L"2. Curve & Apply", 95);
+        wcsncpy(app->page_cards[4][2].title, L"Correction curve", 95);
         wcsncpy(app->page_cards[4][2].subtitle, L"Linear \x00B7 No-Accel", 63);
 
         int lx = m + kc_scale(app, 16);
@@ -990,7 +965,6 @@ void kc_gui_aim_layout(kc_gui_app_t *app, const RECT *rc) {
     } else {
         /* Driver & Export sub-tab: single calm focused card */
         int fw = inner_w;
-        if (fw > kc_scale(app, 740)) fw = kc_scale(app, 740);
         int card_h = kc_scale(app, 310);
         app->page_card_count[4] = 1;
         app->page_cards[4][0].rc = (RECT){m, content_y, m + fw, content_y + card_h};
@@ -1054,11 +1028,11 @@ static void kc_t5_format_ra_banner(const kc_gui_app_t *app,
     meta[95] = L'\0';
 
     if (!lv->driver_installed) {
-        wcsncpy(title, L"DRIVER NOT INSTALLED", 95);
+        wcsncpy(title, L"RawAccel unavailable", 95);
         wcsncpy(detail, L"Install official signed RawAccel to apply globally (Aim Lab & Blind A/B work offline).", 223);
         *out_tone = th->text_muted;
     } else if (lv->state == KC_RA_DRV_UNSUPPORTED_VER) {
-        wcsncpy(title, L"INSTALLED \x00B7 LIVE CHECK UNSUPPORTED", 95);
+        wcsncpy(title, L"Live check unavailable", 95);
         if (lv->has_version) {
             _snwprintf(detail, 224,
                        L"Detected RawAccel v%d.%d.%d; live kernel readback requires v1.7.x.%ls",
@@ -1071,28 +1045,28 @@ static void kc_t5_format_ra_banner(const kc_gui_app_t *app,
         }
         *out_tone = th->warning;
     } else if (lv->state == KC_RA_DRV_EMPTY) {
-        wcsncpy(title, L"NOT APPLIED \x00B7 DRIVER EMPTY (1:1 RAW)", 95);
-        wcsncpy(detail, L"Kernel driver has no active profile loaded (resets on reboot). Click Apply to load.", 223);
+        wcsncpy(title, L"Raw input (1:1)", 95);
+        wcsncpy(detail, L"No active profile. Choose Apply to load your calibration.", 223);
         *out_tone = th->text_muted;
     } else if (lv->state == KC_RA_DRV_BYPASSED_M7) {
-        wcsncpy(title, L"BYPASSED FOR M7 \x00B7 1:1 RAW", 95);
+        wcsncpy(title, L"M7 bypassed (1:1)", 95);
         wcsncpy(detail, L"RawAccel has a profile loaded, but Keychron M7 is disabled in device settings.", 223);
         *out_tone = th->warning;
     } else if (lv->state == KC_RA_DRV_IDENTITY_1TO1) {
-        wcsncpy(title, L"1:1 RAW \x00B7 IDENTITY PROFILE", 95);
+        wcsncpy(title, L"Identity profile (1:1)", 95);
         wcsncpy(detail, L"Driver active with 1:1 identity settings (NoAccel, Rot +0.00\u00B0, DPI 1000, Ratios 1.000).", 223);
         *out_tone = th->text_muted;
     } else {
         bool matches = app->aim.analysis.valid &&
                        kc_ra_live_matches_aim(lv, &target, app->aim.m7_only);
         if (matches) {
-            wcsncpy(title, L"APPLIED \x00B7 MATCHES AIM LAB", 95);
+            wcsncpy(title, L"Aim Lab profile active", 95);
             *out_tone = th->success;
         } else if (app->aim.analysis.valid) {
-            wcsncpy(title, L"ACTIVE \x00B7 DIFFERS FROM AIM LAB", 95);
+            wcsncpy(title, L"Other profile active", 95);
             *out_tone = th->warning;
         } else {
-            wcsncpy(title, L"ACTIVE \x00B7 CUSTOM RAWACCEL PROFILE", 95);
+            wcsncpy(title, L"Custom profile active", 95);
             *out_tone = th->info;
         }
         const wchar_t *scope_w = lv->m7_only_scope ? L"M7 only"
@@ -1250,9 +1224,8 @@ void kc_gui_aim_sync(kc_gui_app_t *app) {
                    a->mean_abs_err_pct, a->first_shot_acc_pct);
     } else {
         _snwprintf(stats_w, 320,
-                   L"No calibration recorded yet.\n"
-                   L"Click 'Start Calibration' on the right to measure wrist tilt and\n"
-                   L"360\u00B0 overshoot/undershoot bias using Raw Input (WM_INPUT).");
+                   L"Start calibration and follow the targets.\n"
+                   L"The radar compares your movements with each target distance.");
     }
     stats_w[319] = L'\0';
     SetWindowTextW(kc_t5(app, IDC_AIM_STATS_LBL), stats_w);
@@ -1277,8 +1250,7 @@ void kc_gui_aim_sync(kc_gui_app_t *app) {
                    L"to compare Baseline (1:1) vs Calibrated before applying to RawAccel.");
     } else {
         _snwprintf(ab_w, 384,
-                   L"Complete Calibration first to unlock the 24-trial Blind A/B test.\r\n"
-                   L"Each target angle tests Baseline vs Calibrated in random order.");
+                   L"After calibration, run 24 blind trials to compare the original and corrected settings.");
     }
     ab_w[383] = L'\0';
     SetWindowTextW(kc_t5(app, IDC_AIM_AB_LBL), ab_w);
@@ -1344,7 +1316,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     }
     HGDIOBJ obmp = SelectObject(mem, bmp);
 
-    COLORREF radar_bg = th->dark ? RGB(24, 26, 32) : RGB(30, 33, 41);
+    COLORREF radar_bg = th->bg_input;
     int cx = w / 2;
     int cy = (h - kc_scale(app, 14)) / 2;
     int max_r = ((w < h - kc_scale(app, 14) ? w : h - kc_scale(app, 14)) / 2) - kc_scale(app, 28);
@@ -1376,7 +1348,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             static const double k_ring_vals[3] = {0.75, 1.00, 1.25};
             int rr = (int)(ref_r * k_ring_vals[k] * (double)s);
             HPEN rp = CreatePen((k == 1) ? PS_SOLID : PS_DOT, (k == 1) ? 2 : 1,
-                                (k == 1) ? RGB(96, 96, 108) : RGB(48, 48, 56));
+                                (k == 1) ? th->text_muted : th->border_ctrl);
             op = SelectObject(aa.dc, rp);
             ob = SelectObject(aa.dc, GetStockObject(NULL_BRUSH));
             Ellipse(aa.dc, cxs - rr, cys - rr, cxs + rr, cys + rr);
@@ -1385,7 +1357,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             DeleteObject(rp);
         }
 
-        HPEN dp = CreatePen(PS_DOT, 1, RGB(38, 38, 44));
+        HPEN dp = CreatePen(PS_DOT, 1, th->border_card);
         op = SelectObject(aa.dc, dp);
         int diag = (int)((double)max_r * 0.7071 * (double)s);
         MoveToEx(aa.dc, cxs - diag, cys - diag, NULL); LineTo(aa.dc, cxs + diag, cys + diag);
@@ -1393,7 +1365,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         SelectObject(aa.dc, op);
         DeleteObject(dp);
 
-        HPEN ap = CreatePen(PS_SOLID, 2, RGB(54, 54, 62));
+        HPEN ap = CreatePen(PS_SOLID, 2, th->border_ctrl);
         op = SelectObject(aa.dc, ap);
         MoveToEx(aa.dc, cxs - max_r * s, cys, NULL); LineTo(aa.dc, cxs + max_r * s, cys);
         MoveToEx(aa.dc, cxs, cys - max_r * s, NULL); LineTo(aa.dc, cxs, cys + max_r * s);
@@ -1467,7 +1439,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
 
     SetBkMode(mem, TRANSPARENT);
     HFONT of = (HFONT)SelectObject(mem, app->font_bold);
-    SetTextColor(mem, RGB(162, 162, 172));
+    SetTextColor(mem, th->text_secondary);
     int lpad = kc_scale(app, 10);
     int lspan = kc_scale(app, 24);
     RECT tr_r = {cx + max_r - kc_scale(app, 2), cy - lpad, cx + max_r + kc_scale(app, 22), cy + lpad};
@@ -1481,13 +1453,13 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
 
     if (a->valid && a->flick_count > 0U) {
         SelectObject(mem, app->font_small);
-        SetTextColor(mem, RGB(186, 186, 196));
+        SetTextColor(mem, th->text_secondary);
         RECT leg_rc = {kc_scale(app, 6), h - kc_scale(app, 24), w - kc_scale(app, 6), h - kc_scale(app, 4)};
         DrawTextW(mem, L"1.0x ring  \x00B7  Orange: Over  \x00B7  Cyan: Under  \x00B7  Yellow: Tilt", -1,
                   &leg_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     } else if (a->valid && a->swipe_count > 0U) {
         SelectObject(mem, app->font_ui);
-        SetTextColor(mem, RGB(206, 206, 214));
+        SetTextColor(mem, th->text_secondary);
         wchar_t sw_msg[128];
         _snwprintf(sw_msg, 128,
                    L"Tilt measured from %u swipes (%+.2f\u00B0)\nComplete 360\u00B0 flicks to plot radial bias",
@@ -1501,16 +1473,16 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         msg_rc.bottom = msg_rc.top + text_h;
         DrawTextW(mem, sw_msg, -1, &msg_rc, DT_CENTER | DT_NOPREFIX);
     } else {
-        SelectObject(mem, app->font_ui);
-        SetTextColor(mem, RGB(152, 152, 162));
-        const wchar_t *empty_msg = L"Run Calibration to plot\n360\u00B0 overshoot / undershoot\n& natural wrist tilt";
-        RECT msg_rc = {cx - max_r + 12, cy - max_r, cx + max_r - 12, cy + max_r};
-        RECT calc_rc = msg_rc;
-        DrawTextW(mem, empty_msg, -1, &calc_rc, DT_CENTER | DT_NOPREFIX | DT_CALCRECT);
-        int text_h = calc_rc.bottom - calc_rc.top;
-        msg_rc.top = cy - text_h / 2;
-        msg_rc.bottom = msg_rc.top + text_h;
-        DrawTextW(mem, empty_msg, -1, &msg_rc, DT_CENTER | DT_NOPREFIX);
+        int ring = kc_scale(app, 24);
+        HBRUSH fill = CreateSolidBrush(radar_bg);
+        HPEN outline = CreatePen(PS_SOLID, kc_scale(app, 2), th->accent);
+        HGDIOBJ old_brush = SelectObject(mem, fill), old_pen = SelectObject(mem, outline);
+        Ellipse(mem, cx-ring, cy-ring, cx+ring, cy+ring);
+        SelectObject(mem, old_brush);
+        SelectObject(mem, old_pen);
+        DeleteObject(fill);
+        DeleteObject(outline);
+        kc_draw_nav_icon(app, mem, cx-ring/2, cy-ring/2, ring, 4, radar_bg, th->accent);
     }
 
     SelectObject(mem, of);
@@ -1568,8 +1540,8 @@ static bool kc_t5_export_dialog(HWND owner, const kc_ra_profile_fields_t *cfg, b
     if (!GetSaveFileNameW(&ofn)) return false;
 
     if (!kc_ra_save_settings_file(file, cfg, m7_only)) {
-        MessageBoxW(owner, L"Could not write RawAccel settings.json file.",
-                    L"Export Failed", MB_OK | MB_ICONERROR);
+        kc_pop_message(owner, L"Could not write RawAccel settings.json file.",
+                    L"Export failed", MB_OK | MB_ICONERROR);
         return false;
     }
     return true;
@@ -1624,8 +1596,8 @@ bool kc_gui_aim_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl)
 
     if (id == IDC_AIM_START_AB && code == BN_CLICKED) {
         if (!app->aim.analysis.valid) {
-            MessageBoxW(app->hwnd, L"Run Calibration first before starting the Blind A/B test.",
-                        L"Calibration Needed", MB_OK | MB_ICONINFORMATION);
+            kc_pop_message(app->hwnd, L"Run Calibration first before starting the Blind A/B test.",
+                        L"Calibrate first", MB_OK | MB_ICONINFORMATION);
             return true;
         }
         if (kc_aim_arena_run(app, KC_ARENA_MODE_AB)) {
@@ -1646,7 +1618,7 @@ bool kc_gui_aim_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl)
                        ab->time_delta_ms, ab->time_delta_pct, ab->err_delta_pct, vrd);
             msg[383] = L'\0';
             kc_gui_set_status(app, L"Blind A/B test finished.");
-            MessageBoxW(app->hwnd, msg, L"Blind A/B Result Revealed", MB_OK | MB_ICONINFORMATION);
+            kc_pop_message(app->hwnd, msg, L"Blind A/B result", MB_OK | MB_ICONINFORMATION);
         } else {
             kc_gui_set_status(app, L"Blind A/B test cancelled.");
         }

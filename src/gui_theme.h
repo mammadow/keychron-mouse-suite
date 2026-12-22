@@ -12,10 +12,7 @@ typedef enum kc_btn_role {
     KC_BTN_SECONDARY = 0,
     KC_BTN_PRIMARY,
     KC_BTN_DANGER,
-    KC_BTN_HEADER,
     KC_BTN_SUBTLE,
-    KC_BTN_NAV,
-    KC_BTN_THEME_TOGGLE,
     KC_BTN_TONAL,
     KC_BTN_SEG
 } kc_btn_role_t;
@@ -29,6 +26,7 @@ typedef struct kc_gui_card {
 typedef struct kc_gui_theme {
     bool dark;
     bool manual_override;
+    bool solid, still, high_contrast;
 
     COLORREF bg_canvas;
     COLORREF bg_header;
@@ -76,9 +74,6 @@ typedef struct kc_gui_theme {
     COLORREF status_bg;
     COLORREF status_border;
 
-    COLORREF bg_seg_track;
-    COLORREF bg_seg_active;
-    COLORREF border_seg_active;
 
     HBRUSH br_canvas;
     HBRUSH br_card;
@@ -94,23 +89,58 @@ bool kc_theme_system_is_dark(void);
 /** Populate theme colors and recreate cached GDI brushes for dark or light mode. */
 void kc_theme_init(kc_gui_theme_t *th, bool dark);
 
+/** Tint an initialized palette: 0 Tangerine, 1 Ocean, 2 Mint, 3 Iris. High contrast keeps system colors. */
+void kc_theme_apply_accent(kc_gui_theme_t *th, unsigned accent);
+/** Second data colour that stays distinct from every accent. */
+COLORREF kc_theme_second_accent(const kc_gui_theme_t *th);
+
+/** Accent color as it appears in dark or light mode. */
+COLORREF kc_theme_accent_color(bool dark, unsigned accent);
+
 /** Destroy cached GDI brushes held by a theme struct. */
 void kc_theme_destroy(kc_gui_theme_t *th);
 
 /** Apply Windows 10/11 dark titlebar, rounded window corners, and header caption tint. */
 void kc_theme_apply_window_chrome(HWND hwnd, const kc_gui_theme_t *th);
 
+/** Round a popup window and tint its border. Returns false where Windows cannot (before Windows 11). */
+bool kc_theme_round_popup(HWND hwnd, bool small, COLORREF border);
+
+/** Turn off the visual style of one control so its colors can be set. */
+void kc_theme_strip_visual_style(HWND ctrl);
+
+/** Ask Windows to draw system menus, edit context menus and file dialogs dark or light. */
+void kc_theme_apply_app_mode(const kc_gui_theme_t *th);
+
 /** Lazy-load uxtheme SetWindowTheme for native scrollbar and dropdown dark styling. */
 void kc_theme_apply_native_scrollbars(HWND ctrl, bool dark, bool is_combo);
 
 /** Apply current theme across main window chrome, children, ListViews, and redraw. */
+void kc_draw_theme_icon(const struct kc_gui_app *app, HDC dc, const RECT *rc, bool dark, COLORREF bg, COLORREF col);
+void kc_draw_nav_icon(const struct kc_gui_app *app,HDC dc,int x,int y,int sz,int idx,COLORREF bg,COLORREF col);
 void kc_theme_refresh_tree(struct kc_gui_app *app);
 
-/** Draw a flat rounded card with accent section marker, title, optional subtitle, and divider. */
+/** Draw a rounded panel with an accent title and optional subtitle. */
 void kc_theme_draw_card(HDC hdc, const struct kc_gui_app *app, const kc_gui_card_t *card);
 
 /** Switch button to owner-draw and install hover-tracking subclass with role styling. */
 void kc_theme_attach_button(HWND btn, struct kc_gui_app *app, kc_btn_role_t role);
+
+typedef struct kc_btn_paint {
+    kc_btn_role_t role;
+    bool hover;
+    bool pressed;
+    bool disabled;
+    bool focused;
+    bool focus_rect;
+    COLORREF outer;
+    UINT dpi;
+    HFONT font;
+    const wchar_t *text;
+} kc_btn_paint_t;
+
+/** Paint one themed push button. Shared by page, dialog and tray message buttons. */
+void kc_theme_paint_button(const kc_gui_theme_t *th, HDC dc, const RECT *rc, const kc_btn_paint_t *btn);
 
 /** Paint an owner-drawn button registered with kc_theme_attach_button. */
 bool kc_theme_draw_button(const struct kc_gui_app *app, const DRAWITEMSTRUCT *dis);
@@ -118,14 +148,19 @@ bool kc_theme_draw_button(const struct kc_gui_app *app, const DRAWITEMSTRUCT *di
 /** Mark a KC_BTN_SEG button as active or inactive and repaint if changed. */
 void kc_theme_set_seg_active(HWND btn, bool active);
 
-/** Draw a 2x AA full-pill segmented sub-tab track behind KC_BTN_SEG buttons. */
-void kc_theme_draw_seg_track(HDC hdc, const struct kc_gui_app *app, const RECT *track_rc, COLORREF outer_bg);
+
 
 /** Paint crisp dark/light checkbox or radio button while preserving native group/check state. */
 void kc_theme_attach_toggle(HWND ctrl, struct kc_gui_app *app);
 
-/** Paint crisp closed-face ComboBox while keeping native popup list behavior. */
+/** Paint the closed field and frame the drop-down list. Create the combo with KC_COMBO_STYLE so its rows
+ *  arrive as WM_DRAWITEM, which kc_theme_draw_button paints. */
 void kc_theme_attach_combo(HWND cb, struct kc_gui_app *app);
+#define KC_COMBO_STYLE (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS)
+
+/** Tell a dialog control that it sits on a card, so its corners blend into the card color. */
+void kc_theme_place_on_card(HWND ctrl);
+bool kc_theme_is_on_card(HWND ctrl);
 
 /** Paint crisp 1px non-client border and margins on Edit or ListBox controls. */
 void kc_theme_attach_edit(HWND ed, struct kc_gui_app *app);

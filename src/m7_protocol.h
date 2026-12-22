@@ -368,6 +368,17 @@ typedef struct kc_m7_profile_snapshot {
     char meta_author[48];
     char meta_desc[160];
     char meta_tags[64];
+    /* Import coverage, independent of the defaults used by legacy decoders. */
+    unsigned import_groups;
+    bool imported, complete_mapping, complete_per_key, complete_pair;
+    uint16_t source_pid;
+    uint32_t captured_utc;
+    uint8_t source_mode, capability_bytes[3];
+    bool source_mapping_unavailable;
+    /* Additional device readings recorded for manual recovery. */
+    bool has_curve, has_scroll, has_enhance, has_led, led, wireless_enhance;
+    kc_m7_dyn_dpi_t curve;
+    kc_m7_scroll_guard_t scroll;
 } kc_m7_profile_snapshot_t;
 
 typedef struct kc_m7_macro_pack {

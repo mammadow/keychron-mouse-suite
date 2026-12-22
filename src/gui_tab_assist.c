@@ -160,9 +160,9 @@ static void kc_t6_start_tray_exe(kc_gui_app_t *app) {
     tray_exe[MAX_PATH - 1U] = L'\0';
     DWORD attrs = GetFileAttributesW(tray_exe);
     if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
-        MessageBoxW(app->hwnd,
+        kc_pop_message(app->hwnd,
                     L"Could not find keychron-battery-tray.exe next to keychron-mouse-gui.exe.",
-                    L"Background Tray Missing", MB_OK | MB_ICONWARNING);
+                    L"Tray app not found", MB_OK | MB_ICONWARNING);
         return;
     }
 
@@ -185,8 +185,8 @@ static void kc_t6_start_tray_exe(kc_gui_app_t *app) {
         kc_gui_assist_sync(app);
         kc_gui_set_status(app, L"Started background Keychron tray monitor.");
     } else {
-        MessageBoxW(app->hwnd, L"Failed to launch keychron-battery-tray.exe.",
-                    L"Start Tray Failed", MB_OK | MB_ICONERROR);
+        kc_pop_message(app->hwnd, L"Failed to launch keychron-battery-tray.exe.",
+                    L"Tray app did not start", MB_OK | MB_ICONERROR);
     }
 }
 
@@ -201,16 +201,16 @@ bool kc_gui_assist_create_page(kc_gui_app_t *app) {
     kc_theme_attach_button(kc_mk6(p5, hi, fui, L"BUTTON", L"Quick Launch", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_SEG_T6_QL), app, KC_BTN_SEG);
 
     /* Card 1: Global Auto-Switch Settings & Background Tray Status */
-    HWND chk_en = kc_mk6(p5, hi, fb, L"BUTTON", L"Enable App-Specific Profile Auto-Switching (Assist)",
+    HWND chk_en = kc_mk6(p5, hi, fb, L"BUTTON", L"Switch profiles automatically by app",
                          BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_AST_ENABLE);
     kc_theme_attach_toggle(chk_en, app);
 
-    kc_mk6(p5, hi, fui, L"STATIC", L"Default / Fallback Profile:", 0, 0, IDC_AST_DEF_LBL);
-    HWND cb_def = kc_mk6(p5, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_AST_DEF_PROF);
+    kc_mk6(p5, hi, fui, L"STATIC", L"Default profile", 0, 0, IDC_AST_DEF_LBL);
+    HWND cb_def = kc_mk6(p5, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_AST_DEF_PROF);
     kc_theme_attach_combo(cb_def, app);
 
     HWND chk_rst = kc_mk6(p5, hi, fui, L"BUTTON",
-                          L"Restore default profile when leaving matched apps",
+                          L"Restore default when leaving a matched app",
                           BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_AST_RESTORE);
     kc_theme_attach_toggle(chk_rst, app);
 
@@ -238,13 +238,13 @@ bool kc_gui_assist_create_page(kc_gui_app_t *app) {
                            app, KC_BTN_SECONDARY);
 
     kc_mk6(p5, hi, fui, L"STATIC", L"Running App:", 0, 0, IDC_AST_RUN_LBL);
-    HWND cb_run = kc_mk6(p5, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_AST_RUNNING_CB);
+    HWND cb_run = kc_mk6(p5, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_AST_RUNNING_CB);
     kc_theme_attach_combo(cb_run, app);
     kc_theme_attach_button(kc_mk6(p5, hi, fui, L"BUTTON", L"Refresh", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_REF_APPS),
                            app, KC_BTN_SUBTLE);
 
     kc_mk6(p5, hi, fui, L"STATIC", L"Target Profile:", 0, 0, IDC_AST_PROF_LBL);
-    HWND cb_rp = kc_mk6(p5, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_AST_RULE_PROF);
+    HWND cb_rp = kc_mk6(p5, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_AST_RULE_PROF);
     kc_theme_attach_combo(cb_rp, app);
 
     kc_theme_attach_button(kc_mk6(p5, hi, fb, L"BUTTON", L"Add / Update", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_AST_ADD),
@@ -332,20 +332,11 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
     int inner_w = w - 2 * m;
     if (inner_w < kc_scale(app, 320)) inner_w = kc_scale(app, 320);
 
-    int seg_y = kc_scale(app, 12);
-    int seg_h = kc_scale(app, 36);
-    int seg_pad = kc_scale(app, 4);
-    int content_y = seg_y + seg_h + kc_scale(app, 14);
+    int content_y = kc_sections_layout(app, 5, w);
     int avail_h = h - content_y - kc_scale(app, 14);
     if (avail_h < kc_scale(app, 360)) avail_h = kc_scale(app, 360);
 
-    int sbw = kc_scale(app, 134);
-    int stw = sbw * 2 + seg_pad * 2 + kc_scale(app, 4);
-    app->page_has_seg_track[5] = true;
-    app->page_seg_in_card[5] = false;
-    app->page_seg_track[5] = (RECT){m, seg_y, m + stw, seg_y + seg_h};
-    MoveWindow(kc_t6(app, IDC_SEG_T6_RULES), m + seg_pad, seg_y + seg_pad, sbw, seg_h - seg_pad * 2, TRUE);
-    MoveWindow(kc_t6(app, IDC_SEG_T6_QL), m + seg_pad + sbw + kc_scale(app, 4), seg_y + seg_pad, sbw, seg_h - seg_pad * 2, TRUE);
+
 
     UINT dpi = (app->dpi >= 96U) ? app->dpi : 96U;
     int vscr_w = GetSystemMetricsForDpi(SM_CXVSCROLL, dpi);
@@ -360,8 +351,8 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
 
         app->page_card_count[5] = 2;
         app->page_cards[5][0].rc = (RECT){m, content_y, m + inner_w, content_y + c1_h};
-        wcsncpy(app->page_cards[5][0].title, L"Auto-Switch Engine", 95);
-        wcsncpy(app->page_cards[5][0].subtitle, L"0% Idle CPU via Tray", 63);
+        wcsncpy(app->page_cards[5][0].title, L"Profile switching", 95);
+        wcsncpy(app->page_cards[5][0].subtitle, L"Tray service", 63);
 
         app->page_cards[5][1].rc = (RECT){m, c2_y, m + inner_w, c2_y + c2_h};
         wcsncpy(app->page_cards[5][1].title, L"Application Rules", 95);
@@ -377,11 +368,11 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
         MoveWindow(kc_t6(app, IDC_AST_START_TRAY), x + cw - st_btn_w, y - kc_scale(app, 2), st_btn_w, kc_scale(app, 28), TRUE);
 
         y += kc_scale(app, 28);
-        MoveWindow(kc_t6(app, IDC_AST_DEF_LBL), x, y + kc_scale(app, 4), kc_scale(app, 186), kc_scale(app, 20), TRUE);
-        MoveWindow(kc_t6(app, IDC_AST_DEF_PROF), x + kc_scale(app, 190), y, kc_scale(app, 210), kc_scale(app, 180), TRUE);
-        int rst_chk_w = cw - kc_scale(app, 418);
+        MoveWindow(kc_t6(app, IDC_AST_DEF_LBL), x, y + kc_scale(app, 4), kc_scale(app, 120), kc_scale(app, 20), TRUE);
+        MoveWindow(kc_t6(app, IDC_AST_DEF_PROF), x + kc_scale(app, 124), y, kc_scale(app, 234), kc_scale(app, 180), TRUE);
+        int rst_chk_w = cw - kc_scale(app, 378);
         if (rst_chk_w < kc_scale(app, 80)) rst_chk_w = kc_scale(app, 80);
-        MoveWindow(kc_t6(app, IDC_AST_RESTORE), x + kc_scale(app, 418), y + kc_scale(app, 2),
+        MoveWindow(kc_t6(app, IDC_AST_RESTORE), x + kc_scale(app, 378), y + kc_scale(app, 2),
                    rst_chk_w, kc_scale(app, 24), TRUE);
 
         y += kc_scale(app, 30);
@@ -494,6 +485,8 @@ void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *rc) {
 }
 
 void kc_gui_assist_sync(kc_gui_app_t *app) {
+    InvalidateRect(kc_t6(app, IDC_SEG_T6_RULES), NULL, FALSE);
+    InvalidateRect(kc_t6(app, IDC_SEG_T6_QL), NULL, FALSE);
     bool prev = app->suppressing_sync;
     app->suppressing_sync = true;
 
@@ -512,11 +505,11 @@ void kc_gui_assist_sync(kc_gui_app_t *app) {
     if (tray_running) {
         SetWindowTextW(kc_t6(app, IDC_AST_TRAY_LBL),
                        ast->enabled
-                           ? L"Background tray: Running (rules are active even when this window is closed)"
-                           : L"Background tray: Running (enable checkbox above to activate rules)");
+                           ? L"The tray keeps rules active when this window is closed."
+                           : L"The tray is running. Enable automatic switching to use rules.");
     } else {
         SetWindowTextW(kc_t6(app, IDC_AST_TRAY_LBL),
-                       L"Background tray: Not running \x2014 click Start Tray so rules run automatically in background");
+                       L"Start the tray to run rules in the background.");
     }
 
     HWND lv = kc_t6(app, IDC_AST_LIST);
@@ -596,6 +589,20 @@ static void kc_t6_commit(kc_gui_app_t *app, const wchar_t *status_msg) {
     }
 }
 
+void kc_assist_move_rule(kc_gui_app_t *app,int delta) {
+    HWND list=kc_t6(app,IDC_AST_LIST);
+    int i=ListView_GetNextItem(list,-1,LVNI_SELECTED);
+    int dest=i+delta;
+    kc_m7_assist_config_t *cfg=&app->library.assist;
+    if (i<0 || i>=cfg->rule_count || dest<0 || dest>=cfg->rule_count) return;
+    kc_m7_app_rule_t tmp=cfg->rules[i];
+    cfg->rules[i]=cfg->rules[dest];
+    cfg->rules[dest]=tmp;
+    kc_t6_commit(app,L"Updated Auto-Switch rule order.");
+    ListView_SetItemState(list,-1,0,LVIS_SELECTED);
+    ListView_SetItemState(list,dest,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+    ListView_EnsureVisible(list,dest,FALSE);
+}
 bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl) {
     (void)ctrl;
     if (!app || app->suppressing_sync) {
@@ -687,14 +694,14 @@ bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
         char norm[KC_M7_APP_EXE_CAP];
         kc_m7_assist_normalize_exe(u8, norm, sizeof(norm));
         if (norm[0] == '\0') {
-            MessageBoxW(app->hwnd, L"Enter or pick a target executable name (for example: cs2.exe).",
-                        L"Executable Required", MB_OK | MB_ICONWARNING);
+            kc_pop_message(app->hwnd, L"Enter or pick a target executable name (for example: cs2.exe).",
+                        L"Choose an app", MB_OK | MB_ICONWARNING);
             return true;
         }
         if (kc_m7_assist_is_ignored_exe(norm)) {
-            MessageBoxW(app->hwnd,
+            kc_pop_message(app->hwnd,
                         L"Suite windows and system overlays are ignored to prevent switching loops.",
-                        L"Reserved Executable", MB_OK | MB_ICONINFORMATION);
+                        L"This app cannot be a rule", MB_OK | MB_ICONINFORMATION);
             return true;
         }
         int prof = (int)SendMessageW(kc_t6(app, IDC_AST_RULE_PROF), CB_GETCURSEL, 0, 0);
@@ -716,8 +723,8 @@ bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
                                   LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         } else {
             if (ast->rule_count >= KC_M7_MAX_APP_RULES) {
-                MessageBoxW(app->hwnd, L"Maximum of 32 Auto-Switch rules reached.",
-                            L"Rule Limit", MB_OK | MB_ICONWARNING);
+                kc_pop_message(app->hwnd, L"Maximum of 32 Auto-Switch rules reached.",
+                            L"Rule limit reached", MB_OK | MB_ICONWARNING);
                 return true;
             }
             kc_m7_app_rule_t *r = &ast->rules[ast->rule_count];

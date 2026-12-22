@@ -1,4 +1,4 @@
-#include "gui_state.h"
+#include "gui_dialogs.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -10,7 +10,10 @@
 #define IDC_DD_INFO   103
 #define IDC_DD_RESET  104
 #define IDC_DD_APPLY  105
-#define IDC_DD_CLOSE  106
+#define IDC_DD_POINT  107
+#define IDC_DD_SPEED  108
+#define IDC_DD_GAIN   109
+#define IDC_DD_UPDATE 110
 
 typedef struct kc_dyn_dpi_dlg_state {
     kc_gui_app_t *app;
@@ -19,22 +22,61 @@ typedef struct kc_dyn_dpi_dlg_state {
     kc_m7_dyn_dpi_t draft;
     int drag_idx;
     int hover_idx;
-    bool done;
+    bool filling, modified;
+    int selected;
+    uint16_t pid;
+    uint8_t slot, mode;
 } kc_dyn_dpi_dlg_state_t;
 
-static void kc_dd_update_info(kc_dyn_dpi_dlg_state_t *st) {
-    int idx = (st->hover_idx >= 0) ? st->hover_idx : ((st->drag_idx >= 0) ? st->drag_idx : 0);
-    if (idx < 0 || idx >= (int)KC_M7_DYN_DPI_POINTS) idx = 0;
-    double gain_x = (double)st->draft.points[idx].gain / 16.0;
-    wchar_t buf[192];
-    if (st->app->dev.online && st->app->dev.features.dynamic_dpi_support) {
-        _snwprintf(buf, 192, L"Point %d: Speed %u IPS  |  Gain %.2fx   (Drag any dot to shape acceleration curve)",
-                   idx + 1, (unsigned)st->draft.points[idx].speed, gain_x);
-    } else {
-        _snwprintf(buf, 192, L"Preview Point %d: Speed %u IPS  |  Gain %.2fx   (Current mouse FW lacks HW Dynamic DPI)",
-                   idx + 1, (unsigned)st->draft.points[idx].speed, gain_x);
+static void kc_curve_select(kc_dyn_dpi_dlg_state_t *st, int index) {
+    if (index < 0 || index >= (int)KC_M7_DYN_DPI_POINTS) return;
+    st->selected = index;
+    st->filling = true;
+    SendDlgItemMessageW(st->dlg, IDC_DD_POINT, CB_SETCURSEL, (WPARAM)index, 0);
+    SetDlgItemInt(st->dlg, IDC_DD_SPEED, st->draft.points[index].speed, FALSE);
+    EnableWindow(GetDlgItem(st->dlg, IDC_DD_SPEED), index != 0);
+    SetDlgItemInt(st->dlg, IDC_DD_GAIN, st->draft.points[index].gain, FALSE);
+    st->filling = st->modified = false;
+}
+
+static bool kc_curve_commit(kc_dyn_dpi_dlg_state_t *st) {
+    if (!st->modified) return true;
+    BOOL ok_speed, ok_gain;
+    UINT speed = GetDlgItemInt(st->dlg, IDC_DD_SPEED, &ok_speed, FALSE);
+    UINT gain = GetDlgItemInt(st->dlg, IDC_DD_GAIN, &ok_gain, FALSE);
+    int i = st->selected;
+    unsigned lo = i ? st->draft.points[i-1].speed + 2U : 0;
+    unsigned hi = !i ? 0 : i+1 == (int)KC_M7_DYN_DPI_POINTS ? 200U :
+        st->draft.points[i+1].speed >= 2 ? st->draft.points[i+1].speed - 2U : 0;
+    if (!ok_speed || speed < lo || speed > hi || !ok_gain || gain < 4 || gain > 56) {
+        wchar_t msg[128];
+        swprintf(msg, 128, L"Point %d accepts a speed of %u to %u IPS and a gain of 4 to 56 (16 is 1\u00D7).", i+1, lo, hi);
+        SetDlgItemTextW(st->dlg, IDC_DD_INFO, msg);
+        SendDlgItemMessageW(st->dlg, IDC_DD_POINT, CB_SETCURSEL, (WPARAM)i, 0);
+        return false;
     }
-    buf[191] = L'\0';
+    st->draft.points[i].speed = (uint16_t)speed;
+    st->draft.points[i].gain = (uint8_t)gain;
+    st->draft.mode = KC_M7_DYN_CUSTOM;
+    st->modified = false;
+    st->hover_idx = -1;
+    SendDlgItemMessageW(st->dlg, IDC_DD_MODE, CB_SETCURSEL, 0, 0);
+    InvalidateRect(st->canvas, NULL, FALSE);
+    return true;
+}
+
+static bool kc_dd_supported(const kc_gui_app_t *app) {
+    return app->dev.online && app->dev.features.dynamic_dpi_support;
+}
+
+static void kc_dd_update_info(kc_dyn_dpi_dlg_state_t *st) {
+    int idx = (st->hover_idx >= 0) ? st->hover_idx : ((st->drag_idx >= 0) ? st->drag_idx : st->selected);
+    if (idx < 0 || idx >= (int)KC_M7_DYN_DPI_POINTS) idx = 0;
+    wchar_t buf[192];
+    swprintf(buf, ARRAYSIZE(buf), L"Point %d: %u IPS, %.2f\u00D7 gain. %ls", idx + 1,
+             (unsigned)st->draft.points[idx].speed, (double)st->draft.points[idx].gain / 16.0,
+             kc_dd_supported(st->app) ? L"Drag a point to shape the curve."
+                                      : L"Preview only, this mouse has no Dynamic DPI.");
     SetWindowTextW(GetDlgItem(st->dlg, IDC_DD_INFO), buf);
 }
 
@@ -87,6 +129,8 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
                 }
             }
             if (best >= 0) {
+                if (!kc_curve_commit(st)) return 0;
+                kc_curve_select(st, best);
                 SetCapture(hwnd);
             }
             st->drag_idx = best;
@@ -132,6 +176,7 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
                 if (g > 56) g = 56;
                 st->draft.points[i].speed = sp;
                 st->draft.points[i].gain = (uint8_t)g;
+                kc_curve_select(st, i);
                 st->draft.mode = KC_M7_DYN_CUSTOM;
                 SendMessageW(GetDlgItem(st->dlg, IDC_DD_MODE), CB_SETCURSEL, 0, 0);
                 kc_dd_update_info(st);
@@ -177,6 +222,10 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
             }
             return 0;
 
+        case WM_SETCURSOR:
+            SetCursor(LoadCursorW(NULL, st->drag_idx >= 0 || st->hover_idx >= 0 ? IDC_HAND : IDC_ARROW));
+            return TRUE;
+
         case WM_PAINT: {
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
@@ -208,15 +257,6 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
             kc_aa2x_t aa;
             if (kc_theme_aa2x_begin(&aa, hdc, w, h, th->bg_card)) {
                 int s = 2;
-                int rad = kc_scale(st->app, 8) * s;
-                HPEN border_pen = CreatePen(PS_SOLID, 2, th->border_card);
-                HGDIOBJ open_b = SelectObject(aa.dc, border_pen);
-                HGDIOBJ ob_null = SelectObject(aa.dc, GetStockObject(NULL_BRUSH));
-                RoundRect(aa.dc, 1, 1, w * s - 1, h * s - 1, rad, rad);
-                SelectObject(aa.dc, ob_null);
-                SelectObject(aa.dc, open_b);
-                DeleteObject(border_pen);
-
                 /* Gridlines */
                 HPEN gpen = CreatePen(PS_SOLID, 1, kc_theme_blend(th->border_ctrl, th->bg_card, 65));
                 HGDIOBJ open = SelectObject(aa.dc, gpen);
@@ -292,7 +332,7 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
                                    (double)st->draft.points[i].gain / 16.0, &px, &py);
                     bool hi = (i == st->drag_idx || i == st->hover_idx);
                     int r = hi ? (rad_pt + 4) : rad_pt;
-                    COLORREF dcol = hi ? RGB(255, 214, 10) : accent_col;
+                    COLORREF dcol = hi ? th->text_primary : accent_col;
                     if (hi) {
                         COLORREF halo = kc_theme_blend(dcol, th->bg_card, 32);
                         HBRUSH hbr = CreateSolidBrush(halo);
@@ -324,15 +364,15 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
             /* Crisp 1x ClearType axis labels & titles */
             SetBkMode(mem, TRANSPARENT);
             SetTextColor(mem, th->text_muted);
-            HGDIOBJ ofnt = SelectObject(mem, st->app->font_small);
+            HGDIOBJ ofnt = SelectObject(mem, kc_pop_font(st->app->dpi, KC_FONT_SMALL));
             for (int row = 0; row <= 7; ++row) {
                 double gm = (double)row * 0.5;
                 int x0 = 0, gy = 0;
                 kc_dd_pt_to_px(&plot, 0U, gm, &x0, &gy);
                 wchar_t yl[16];
                 _snwprintf(yl, 16, L"%.1fx", gm);
-                RECT yr = {rc.left + 4, gy - 8, plot.left - 6, gy + 8};
-                DrawTextW(mem, yl, -1, &yr, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
+                RECT yr = {rc.left, gy - kc_scale(st->app, 8), plot.left - kc_scale(st->app, 6), gy + kc_scale(st->app, 8)};
+                DrawTextW(mem, yl, -1, &yr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
             for (int sp = 0; sp <= 200; sp += 50) {
                 int gx = 0, y0 = 0;
@@ -343,7 +383,7 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
                 DrawTextW(mem, xl, -1, &xr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
             RECT xt_rc = {plot.left, rc.bottom - kc_scale(st->app, 20), plot.right, rc.bottom - kc_scale(st->app, 4)};
-            DrawTextW(mem, L"Mouse Speed (IPS)", -1, &xt_rc, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+            DrawTextW(mem, L"Mouse speed (inches per second)", -1, &xt_rc, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(mem, ofnt);
 
             BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
@@ -357,251 +397,198 @@ static LRESULT CALLBACK kc_dd_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-static LRESULT CALLBACK kc_dd_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    kc_dyn_dpi_dlg_state_t *st = (kc_dyn_dpi_dlg_state_t *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    switch (msg) {
-        case WM_NCCREATE: {
-            const CREATESTRUCTW *cs = (const CREATESTRUCTW *)lParam;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
-            return TRUE;
+/* Layout in 96-DPI units. */
+enum {
+    DD_W = 720,
+    DD_IN = DD_W - 2 * KC_POP_PAD,
+    DD_CARD_H = 398,
+    DD_ROW1 = KC_POP_HEADER + 42,
+    DD_CANVAS = DD_ROW1 + 36,
+    DD_CANVAS_H = 250,
+    DD_ROW2 = DD_CANVAS + DD_CANVAS_H + 8,
+    DD_INFO = DD_ROW2 + 34,
+    DD_BTN_Y = KC_POP_HEADER + DD_CARD_H + 12,
+    DD_H = DD_BTN_Y + 32 + 16
+};
+
+static void kc_dd_load_preset(kc_dyn_dpi_dlg_state_t *st, uint8_t mode) {
+    bool enabled = st->draft.enabled;
+    uint8_t profile = st->draft.profile;
+    kc_m7_dyn_dpi_preset(mode, &st->draft);
+    st->draft.enabled = enabled;
+    st->draft.profile = profile;
+    kc_curve_select(st, st->selected);
+    SendDlgItemMessageW(st->dlg, IDC_DD_MODE, CB_SETCURSEL, mode, 0);
+    kc_dd_update_info(st);
+    InvalidateRect(st->canvas, NULL, FALSE);
+}
+
+static void kc_dd_build(kc_dyn_dpi_dlg_state_t *st) {
+    static const wchar_t *const modes[] = {L"Custom", L"Classic linear", L"Natural S-curve", L"Jump boost"};
+    static const wchar_t *const labels[] = {L"Point", L"Speed (IPS)", L"Gain (16 is 1\u00D7)"};
+    static const int label_w[] = {44, 82, 104};
+    kc_gui_app_t *app = st->app;
+    HWND dlg = st->dlg;
+    int left = KC_POP_PAD + 18, inner = DD_IN - 36;
+
+    HWND enable = kc_dialog_add(app, dlg, L"BUTTON", L"Use this curve", WS_TABSTOP | BS_AUTOCHECKBOX, left, DD_ROW1, 200,
+                                26, IDC_DD_ENABLE, true);
+    SendMessageW(enable, BM_SETCHECK, st->draft.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    kc_dialog_add(app, dlg, L"STATIC", L"Shape", SS_RIGHT | SS_CENTERIMAGE, left + inner - 250, DD_ROW1, 60, 26, 0, true);
+    HWND mode = kc_dialog_add(app, dlg, L"COMBOBOX", L"", WS_TABSTOP | KC_COMBO_STYLE, left + inner - 180, DD_ROW1, 180, 26,
+                              IDC_DD_MODE, true);
+    for (size_t i = 0U; i < ARRAYSIZE(modes); i++) SendMessageW(mode, CB_ADDSTRING, 0, (LPARAM)modes[i]);
+    SendMessageW(mode, CB_SETCURSEL, (WPARAM)(st->draft.mode < ARRAYSIZE(modes) ? st->draft.mode : 0U), 0);
+
+    st->canvas = kc_dialog_add(app, dlg, L"KeychronDynDpiCanvas", L"Dynamic DPI curve", 0, KC_POP_PAD + 10, DD_CANVAS,
+                               DD_IN - 20, DD_CANVAS_H, IDC_DD_CANVAS, true);
+    SetWindowLongPtrW(st->canvas, GWLP_USERDATA, (LONG_PTR)st);
+
+    int x = left;
+    for (int i = 0; i < 3; ++i) {
+        kc_dialog_add(app, dlg, L"STATIC", labels[i], SS_LEFT | SS_CENTERIMAGE, x, DD_ROW2, label_w[i], 26, 0, true);
+        x += label_w[i];
+        HWND field = kc_dialog_add(app, dlg, i ? L"EDIT" : L"COMBOBOX", L"",
+                                   WS_TABSTOP | (i ? ES_NUMBER | ES_CENTER | WS_BORDER : KC_COMBO_STYLE), x, DD_ROW2, 64,
+                                   26, IDC_DD_POINT + i, true);
+        x += 64 + 18;
+        if (i) {
+            SendMessageW(field, EM_SETLIMITTEXT, 3, 0);
+            continue;
         }
-        case WM_ERASEBKGND:
-            if (st) {
-                RECT rc;
-                GetClientRect(hwnd, &rc);
-                FillRect((HDC)wParam, &rc, st->app->theme.br_canvas);
-                return 1;
-            }
-            break;
-        case WM_CTLCOLORSTATIC:
-        case WM_CTLCOLORBTN:
-            if (st) {
-                HDC dc = (HDC)wParam;
-                SetBkMode(dc, OPAQUE);
-                SetBkColor(dc, st->app->theme.bg_canvas);
-                SetTextColor(dc, st->app->theme.text_primary);
-                return (LRESULT)st->app->theme.br_canvas;
-            }
-            break;
-        case WM_DRAWITEM:
-            if (st) {
-                const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lParam;
-                if (kc_theme_draw_button(st->app, dis)) {
-                    return TRUE;
-                }
-            }
-            break;
-        case WM_COMMAND:
-            if (st) {
-                WORD id = LOWORD(wParam);
-                WORD code = HIWORD(wParam);
-                if (id == IDC_DD_ENABLE && code == BN_CLICKED) {
-                    st->draft.enabled = SendMessageW((HWND)lParam, BM_GETCHECK, 0, 0) == BST_CHECKED;
-                    InvalidateRect(st->canvas, NULL, FALSE);
-                    return 0;
-                }
-                if (id == IDC_DD_MODE && code == CBN_SELCHANGE) {
-                    int sel = (int)SendMessageW((HWND)lParam, CB_GETCURSEL, 0, 0);
-                    if (sel >= 1 && sel <= 3) {
-                        bool keep_en = st->draft.enabled;
-                        uint8_t keep_prof = st->draft.profile;
-                        kc_m7_dyn_dpi_preset((uint8_t)sel, &st->draft);
-                        st->draft.enabled = keep_en;
-                        st->draft.profile = keep_prof;
-                        kc_dd_update_info(st);
-                        InvalidateRect(st->canvas, NULL, FALSE);
-                    }
-                    return 0;
-                }
-                if (id == IDC_DD_RESET && code == BN_CLICKED) {
-                    bool keep_en = st->draft.enabled;
-                    uint8_t keep_prof = st->draft.profile;
-                    kc_m7_dyn_dpi_preset(KC_M7_DYN_NATURAL, &st->draft);
-                    st->draft.enabled = keep_en;
-                    st->draft.profile = keep_prof;
-                    SendMessageW(GetDlgItem(hwnd, IDC_DD_MODE), CB_SETCURSEL, KC_M7_DYN_NATURAL, 0);
-                    kc_dd_update_info(st);
-                    InvalidateRect(st->canvas, NULL, FALSE);
-                    return 0;
-                }
-                if (id == IDC_DD_APPLY && code == BN_CLICKED) {
-                    if (st->app->dev.online && st->app->dev.features.dynamic_dpi_support) {
-                        kc_gui_job_t job;
-                        memset(&job, 0, sizeof(job));
-                        job.kind = KC_JOB_SET_DYN_DPI;
-                        job.dyn_dpi = st->draft;
-                        job.dyn_dpi.profile = st->app->dev.snap.base.profile_current;
-                        kc_gui_enqueue_job(st->app, &job, L"Saving Dynamic DPI curve to mouse...");
-                    }
-                    st->done = true;
-                    return 0;
-                }
-                if (id == IDC_DD_CLOSE || id == IDCANCEL) {
-                    st->done = true;
-                    return 0;
-                }
-            }
-            break;
-        case WM_CLOSE:
-            if (st) {
-                st->done = true;
-                return 0;
-            }
-            break;
+        for (unsigned j = 1; j <= KC_M7_DYN_DPI_POINTS; j++) {
+            wchar_t number[12];
+            swprintf(number, 12, L"%u", j);
+            SendMessageW(field, CB_ADDSTRING, 0, (LPARAM)number);
+        }
     }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
+    HWND set = kc_dialog_button(app, dlg, L"Set point", left + inner - 110, DD_ROW2 - 1, 110, 28, IDC_DD_UPDATE,
+                                KC_BTN_TONAL);
+    kc_theme_place_on_card(set);
+    kc_dialog_add(app, dlg, L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, left, DD_INFO, inner, 20, IDC_DD_INFO,
+                  true);
+
+    kc_dialog_button(app, dlg, L"Reset curve", KC_POP_PAD, DD_BTN_Y, 118, 32, IDC_DD_RESET, KC_BTN_SECONDARY);
+    HWND apply = kc_dialog_button(app, dlg, L"Apply to mouse", DD_W - KC_POP_PAD - 100 - 8 - 144, DD_BTN_Y, 144, 32,
+                                  IDC_DD_APPLY, KC_BTN_PRIMARY);
+    HWND close = kc_dialog_button(app, dlg, L"Close", DD_W - KC_POP_PAD - 100, DD_BTN_Y, 100, 32, IDCANCEL,
+                                  KC_BTN_SECONDARY);
+    EnableWindow(apply, kc_dd_supported(app));
+    kc_curve_select(st, 0);
+    kc_dd_update_info(st);
+    kc_dialog_place(app, dlg, DD_W, DD_H);
+    SetFocus(IsWindowEnabled(apply) ? enable : close);
+}
+
+static void kc_dd_apply(kc_dyn_dpi_dlg_state_t *st) {
+    const kc_m7_full_state_t *dev = &st->app->dev;
+    if (!kc_curve_commit(st)) return;
+    if (!dev->online || st->pid != dev->paired_pid || st->slot != dev->snap.base.profile_current ||
+        st->mode != dev->snap.base.active_work_mode) {
+        SetDlgItemTextW(st->dlg, IDC_DD_INFO, L"The mouse or profile changed. Close this window and open it again.");
+        return;
+    }
+    if (!kc_dd_supported(st->app)) return;
+    kc_gui_job_t job;
+    memset(&job, 0, sizeof(job));
+    job.kind = KC_JOB_SET_DYN_DPI;
+    job.dyn_dpi = st->draft;
+    job.dyn_dpi.profile = dev->snap.base.profile_current;
+    if (kc_gui_enqueue_job(st->app, &job, L"Saving Dynamic DPI curve to mouse..."))
+        EndDialog(st->dlg, 1);
+    else
+        SetDlgItemTextW(st->dlg, IDC_DD_INFO, L"The mouse is busy. Try again in a moment.");
+}
+
+static INT_PTR CALLBACK kc_dd_proc(HWND dlg, UINT msg, WPARAM wparam, LPARAM lparam) {
+    kc_dyn_dpi_dlg_state_t *st = (kc_dyn_dpi_dlg_state_t *)GetWindowLongPtrW(dlg, DWLP_USER);
+    INT_PTR ret = 0;
+    if (msg == WM_INITDIALOG) {
+        st = (kc_dyn_dpi_dlg_state_t *)lparam;
+        SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)st);
+        st->dlg = dlg;
+        kc_dd_build(st);
+        return FALSE;
+    }
+    if (!st) return FALSE;
+    if (kc_dialog_base(st->app, dlg, msg, wparam, lparam, &ret)) return ret;
+    if (msg == WM_PAINT) {
+        wchar_t aside[48];
+        swprintf(aside, 48, L"Profile %u", st->slot + 1U);
+        kc_gui_card_t card = kc_dialog_card(st->app, KC_POP_PAD, KC_POP_HEADER, DD_IN, DD_CARD_H, L"Acceleration curve",
+                                            st->app->dev.online ? aside : NULL);
+        kc_dialog_paint(st->app, dlg, KC_GLYPH_CURVE, L"Raise the DPI as the mouse moves faster", &card, 1);
+        return TRUE;
+    }
+    if (msg == WM_CLOSE) {
+        EndDialog(dlg, 0);
+        return TRUE;
+    }
+    if (msg != WM_COMMAND) return FALSE;
+    WORD id = LOWORD(wparam), code = HIWORD(wparam);
+    if ((id == IDC_DD_SPEED || id == IDC_DD_GAIN) && code == EN_CHANGE) {
+        if (!st->filling) st->modified = true;
+        return TRUE;
+    }
+    if (id == IDC_DD_POINT && code == CBN_SELCHANGE) {
+        int point = (int)SendMessageW((HWND)lparam, CB_GETCURSEL, 0, 0);
+        if (!kc_curve_commit(st)) return TRUE;
+        st->hover_idx = -1;
+        kc_curve_select(st, point);
+        kc_dd_update_info(st);
+        InvalidateRect(st->canvas, NULL, FALSE);
+        return TRUE;
+    }
+    if (id == IDC_DD_MODE && code == CBN_SELCHANGE) {
+        int mode = (int)SendMessageW((HWND)lparam, CB_GETCURSEL, 0, 0);
+        if (mode >= KC_M7_DYN_CLASSIC && mode <= KC_M7_DYN_JUMP)
+            kc_dd_load_preset(st, (uint8_t)mode);
+        else
+            st->draft.mode = KC_M7_DYN_CUSTOM;
+        return TRUE;
+    }
+    if (code != BN_CLICKED) return FALSE;
+    switch (id) {
+        case IDOK: /* Enter in a number field sets that point. */
+        case IDC_DD_UPDATE:
+            if (kc_curve_commit(st)) kc_dd_update_info(st);
+            return TRUE;
+        case IDC_DD_ENABLE:
+            st->draft.enabled = IsDlgButtonChecked(dlg, IDC_DD_ENABLE) == BST_CHECKED;
+            InvalidateRect(st->canvas, NULL, FALSE);
+            return TRUE;
+        case IDC_DD_RESET:
+            kc_dd_load_preset(st, KC_M7_DYN_NATURAL);
+            return TRUE;
+        case IDC_DD_APPLY:
+            kc_dd_apply(st);
+            return TRUE;
+        case IDCANCEL:
+            EndDialog(dlg, 0);
+            return TRUE;
+        default:
+            return FALSE;
+    }
 }
 
 bool kc_gui_open_dyn_dpi_dialog(kc_gui_app_t *app) {
     if (!app || !app->hwnd || app->modal_depth > 0) return false;
-
-    static bool reg = false;
-    if (!reg) {
-        WNDCLASSEXW wc;
-        memset(&wc, 0, sizeof(wc));
-        wc.cbSize = sizeof(wc);
-        wc.lpfnWndProc = kc_dd_dlg_proc;
-        wc.hInstance = app->hinst;
-        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-        wc.hbrBackground = NULL;
-        wc.lpszClassName = L"KeychronDynDpiDlg";
-        RegisterClassExW(&wc);
-
-        WNDCLASSEXW cc;
-        memset(&cc, 0, sizeof(cc));
-        cc.cbSize = sizeof(cc);
-        cc.lpfnWndProc = kc_dd_canvas_proc;
-        cc.hInstance = app->hinst;
-        cc.hCursor = LoadCursorW(NULL, IDC_CROSS);
-        cc.lpszClassName = L"KeychronDynDpiCanvas";
-        RegisterClassExW(&cc);
-        reg = true;
-    }
+    WNDCLASSW cls = {0};
+    cls.lpfnWndProc = kc_dd_canvas_proc;
+    cls.hInstance = app->hinst;
+    cls.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    cls.lpszClassName = L"KeychronDynDpiCanvas";
+    RegisterClassW(&cls);
 
     kc_dyn_dpi_dlg_state_t st;
     memset(&st, 0, sizeof(st));
     st.app = app;
     st.draft = app->dev.dyn_dpi;
-    if (st.draft.point_count != KC_M7_DYN_DPI_POINTS) {
-        kc_m7_dyn_dpi_preset(KC_M7_DYN_NATURAL, &st.draft);
-    }
-    st.drag_idx = -1;
-    st.hover_idx = -1;
-
-    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
-    DWORD ex_style = WS_EX_DLGMODALFRAME;
-    RECT wr = {0, 0, kc_scale(app, 700), kc_scale(app, 456)};
-    UINT dpi = app->dpi >= 96U ? app->dpi : 96U;
-    AdjustWindowRectExForDpi(&wr, style, FALSE, ex_style, dpi);
-    int dw = wr.right - wr.left;
-    int dh = wr.bottom - wr.top;
-    RECT pr;
-    GetWindowRect(app->hwnd, &pr);
-    int dx = pr.left + ((pr.right - pr.left) - dw) / 2;
-    int dy = pr.top + ((pr.bottom - pr.top) - dh) / 2;
-    MONITORINFO mi;
-    memset(&mi, 0, sizeof(mi));
-    mi.cbSize = sizeof(mi);
-    HMONITOR hmon = MonitorFromWindow(app->hwnd, MONITOR_DEFAULTTONEAREST);
-    if (GetMonitorInfoW(hmon, &mi)) {
-        if (dx + dw > mi.rcWork.right) dx = mi.rcWork.right - dw;
-        if (dy + dh > mi.rcWork.bottom) dy = mi.rcWork.bottom - dh;
-        if (dx < mi.rcWork.left) dx = mi.rcWork.left;
-        if (dy < mi.rcWork.top) dy = mi.rcWork.top;
-    }
-
-    HWND dlg = CreateWindowExW(
-        ex_style, L"KeychronDynDpiDlg", L"Dynamic DPI Acceleration Curve",
-        style,
-        dx, dy, dw, dh, app->hwnd, NULL, app->hinst, &st);
-    if (!dlg) return false;
-    st.dlg = dlg;
-    kc_theme_apply_window_chrome(dlg, &app->theme);
-
-    RECT cr;
-    GetClientRect(dlg, &cr);
-    int m = kc_scale(app, 18);
-    int cw = (cr.right - cr.left) - 2 * m;
-
-    HWND chk = CreateWindowExW(0, L"BUTTON", L"Enable Dynamic DPI Curve",
-                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                               m, kc_scale(app, 14), kc_scale(app, 220), kc_scale(app, 24),
-                               dlg, (HMENU)(INT_PTR)IDC_DD_ENABLE, app->hinst, NULL);
-    SendMessageW(chk, WM_SETFONT, (WPARAM)app->font_ui, TRUE);
-    SendMessageW(chk, BM_SETCHECK, st.draft.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-    kc_theme_attach_toggle(chk, app);
-
-    HWND cb = CreateWindowExW(0, L"COMBOBOX", L"",
-                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-                              m + kc_scale(app, 240), kc_scale(app, 12), kc_scale(app, 170), kc_scale(app, 140),
-                              dlg, (HMENU)(INT_PTR)IDC_DD_MODE, app->hinst, NULL);
-    SendMessageW(cb, WM_SETFONT, (WPARAM)app->font_ui, TRUE);
-    SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Custom Curve");
-    SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Classic Linear");
-    SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Natural S-Curve");
-    SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Jump Boost");
-    SendMessageW(cb, CB_SETCURSEL, (WPARAM)(st.draft.mode <= 3U ? st.draft.mode : 0U), 0);
-    kc_theme_attach_combo(cb, app);
-
-    st.canvas = CreateWindowExW(0, L"KeychronDynDpiCanvas", L"",
-                                WS_CHILD | WS_VISIBLE,
-                                m, kc_scale(app, 48), cw, (cr.bottom - cr.top) - kc_scale(app, 134),
-                                dlg, (HMENU)(INT_PTR)IDC_DD_CANVAS, app->hinst, NULL);
-    SetWindowLongPtrW(st.canvas, GWLP_USERDATA, (LONG_PTR)&st);
-
-    int info_y = cr.bottom - kc_scale(app, 78);
-    HWND info = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
-                                m, info_y, cw, kc_scale(app, 20),
-                                dlg, (HMENU)(INT_PTR)IDC_DD_INFO, app->hinst, NULL);
-    SendMessageW(info, WM_SETFONT, (WPARAM)app->font_small, TRUE);
-
-    int by = cr.bottom - kc_scale(app, 46);
-    HWND b_rst = CreateWindowExW(0, L"BUTTON", L"Reset Natural",
-                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                 m, by, kc_scale(app, 130), kc_scale(app, 30),
-                                 dlg, (HMENU)(INT_PTR)IDC_DD_RESET, app->hinst, NULL);
-    SendMessageW(b_rst, WM_SETFONT, (WPARAM)app->font_ui, TRUE);
-    kc_theme_attach_button(b_rst, app, KC_BTN_SECONDARY);
-
-    HWND b_app = CreateWindowExW(0, L"BUTTON", L"Apply to Mouse",
-                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                 cr.right - m - kc_scale(app, 240), by, kc_scale(app, 134), kc_scale(app, 30),
-                                 dlg, (HMENU)(INT_PTR)IDC_DD_APPLY, app->hinst, NULL);
-    SendMessageW(b_app, WM_SETFONT, (WPARAM)app->font_bold, TRUE);
-    kc_theme_attach_button(b_app, app, KC_BTN_PRIMARY);
-
-    HWND b_cls = CreateWindowExW(0, L"BUTTON", L"Close",
-                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                 cr.right - m - kc_scale(app, 98), by, kc_scale(app, 98), kc_scale(app, 30),
-                                 dlg, (HMENU)(INT_PTR)IDC_DD_CLOSE, app->hinst, NULL);
-    SendMessageW(b_cls, WM_SETFONT, (WPARAM)app->font_ui, TRUE);
-    kc_theme_attach_button(b_cls, app, KC_BTN_SECONDARY);
-
-    EnableWindow(b_app, app->dev.online && app->dev.features.dynamic_dpi_support);
-    kc_dd_update_info(&st);
-
-    app->modal_depth++;
-    EnableWindow(app->hwnd, FALSE);
-    MSG mloop;
-    while (!st.done) {
-        BOOL gm = GetMessageW(&mloop, NULL, 0, 0);
-        if (gm == 0) {
-            PostQuitMessage((int)mloop.wParam);
-            break;
-        }
-        if (gm < 0) {
-            break;
-        }
-        if (!IsDialogMessageW(dlg, &mloop)) {
-            TranslateMessage(&mloop);
-            DispatchMessageW(&mloop);
-        }
-    }
-    EnableWindow(app->hwnd, TRUE);
-    SetForegroundWindow(app->hwnd);
-    if (IsWindow(dlg)) {
-        DestroyWindow(dlg);
-    }
-    app->modal_depth--;
+    st.pid = app->dev.paired_pid;
+    st.slot = app->dev.snap.base.profile_current;
+    st.mode = app->dev.snap.base.active_work_mode;
+    st.drag_idx = st.hover_idx = -1;
+    if (st.draft.point_count != KC_M7_DYN_DPI_POINTS) kc_m7_dyn_dpi_preset(KC_M7_DYN_NATURAL, &st.draft);
+    kc_dialog_run(app, L"Dynamic DPI", kc_dd_proc, &st);
     return true;
 }

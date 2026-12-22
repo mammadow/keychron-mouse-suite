@@ -1,4 +1,8 @@
 #include "gui_state.h"
+#include "gui_dialogs.h"
+#include "gui_studio.h"
+#include "gui_sidebar.h"
+#include "gui_drafts.h"
 #include "settings_win.h"
 #include "version.h"
 
@@ -113,7 +117,7 @@ static bool kc_gui_toast_can_show(const kc_gui_app_t *app) {
         return false;
     }
     if (IsIconic(app->hwnd) || !IsWindowVisible(app->hwnd) ||
-        !IsWindowEnabled(app->hwnd) || app->modal_depth > 0) {
+        !IsWindowEnabled(app->hwnd) || app->modal_depth > 0 || kc_pop_modal_count() > 0) {
         return false;
     }
     HWND fg = GetForegroundWindow();
@@ -142,7 +146,7 @@ static POINT kc_gui_toast_calc_dst(const kc_gui_app_t *app, int total_w, int sh_
     RECT crc;
     GetClientRect(app->hwnd, &crc);
     int client_w = crc.right - crc.left;
-    int sb_w = kc_scale(app, 224);
+    int sb_w = kc_sidebar_width(app);
     if (sb_w >= client_w - kc_scale(app, 80)) {
         sb_w = 0;
     }
@@ -150,6 +154,14 @@ static POINT kc_gui_toast_calc_dst(const kc_gui_app_t *app, int total_w, int sh_
     ClientToScreen(app->hwnd, &anchor_pt);
     POINT dst_pt = {anchor_pt.x - total_w / 2, anchor_pt.y - sh_pad};
     return dst_pt;
+}
+
+/* Signed distance to a rounded box centred on the origin. Negative inside. */
+static float kc_toast_distance(float x, float y, float half_w, float half_h, float radius) {
+    float qx = fabsf(x) - half_w, qy = fabsf(y) - half_h;
+    float ox = qx > 0.0f ? qx : 0.0f, oy = qy > 0.0f ? qy : 0.0f;
+    float inner = qx > qy ? qx : qy;
+    return sqrtf(ox * ox + oy * oy) + (inner < 0.0f ? inner : 0.0f) - radius;
 }
 
 static void kc_gui_toast_render(kc_gui_app_t *app, BYTE const_alpha) {
@@ -163,7 +175,7 @@ static void kc_gui_toast_render(kc_gui_app_t *app, BYTE const_alpha) {
     RECT crc;
     GetClientRect(app->hwnd, &crc);
     int client_w = crc.right - crc.left;
-    int sb_w = kc_scale(app, 224);
+    int sb_w = kc_sidebar_width(app);
     if (sb_w >= client_w - kc_scale(app, 80)) {
         sb_w = 0;
     }
@@ -224,35 +236,33 @@ static void kc_gui_toast_render(kc_gui_app_t *app, BYTE const_alpha) {
     uint32_t *px = (uint32_t *)bits;
     memset(px, 0, (size_t)total_w * (size_t)total_h * sizeof(uint32_t));
 
-    bool dark = app->theme.dark;
-    float fill_r = dark ? 48.0f : 255.0f;
-    float fill_g = dark ? 50.0f : 255.0f;
-    float fill_b = dark ? 56.0f : 255.0f;
-    float fill_a = dark ? 246.0f : 248.0f;
+    const kc_gui_theme_t *th = &app->theme;
+    float fill_r = (float)GetRValue(th->bg_card);
+    float fill_g = (float)GetGValue(th->bg_card);
+    float fill_b = (float)GetBValue(th->bg_card);
+    const float fill_a = 252.0f;
 
-    float bd_r = dark ? 96.0f : 202.0f;
-    float bd_g = dark ? 100.0f : 208.0f;
-    float bd_b = dark ? 112.0f : 220.0f;
-    float bd_a = dark ? 224.0f : 238.0f;
+    float bd_r = (float)GetRValue(th->border_ctrl);
+    float bd_g = (float)GetGValue(th->border_ctrl);
+    float bd_b = (float)GetBValue(th->border_ctrl);
+    const float bd_a = 255.0f;
 
-    float sh_max_a = dark ? 58.0f : 30.0f;
-    float rad = (float)pill_h * 0.5f;
+    float sh_max_a = th->dark ? 96.0f : 40.0f;
+    float rad = (float)kc_scale(app, 13);
     float cx = (float)total_w * 0.5f;
     float cy = (float)total_h * 0.5f;
     float hx = (float)pill_w * 0.5f - rad;
+    float hy = (float)pill_h * 0.5f - rad;
     if (hx < 0.0f) hx = 0.0f;
+    if (hy < 0.0f) hy = 0.0f;
 
     for (int y = 0; y < total_h; ++y) {
         float py = (float)y + 0.5f - cy;
-        float ay = fabsf(py);
         uint32_t *row = px + (size_t)y * (size_t)total_w;
         for (int x = 0; x < total_w; ++x) {
             float pxf = (float)x + 0.5f - cx;
-            float ax = fabsf(pxf) - hx;
-            if (ax < 0.0f) ax = 0.0f;
-            float dist = sqrtf(ax * ax + ay * ay) - rad;
-            float sy_off = fabsf(py - 2.0f);
-            float sh_dist = sqrtf(ax * ax + sy_off * sy_off) - rad;
+            float dist = kc_toast_distance(pxf, py, hx, hy, rad);
+            float sh_dist = kc_toast_distance(pxf, py - 2.0f, hx, hy, rad);
 
             float cov = 0.5f - dist;
             if (cov < 0.0f) cov = 0.0f;
@@ -341,9 +351,9 @@ static void kc_gui_toast_render(kc_gui_app_t *app, BYTE const_alpha) {
             FillRect(tdc, &irc, ibg);
             DeleteObject(ibg);
 
-            COLORREF ic_col = (app->toast_kind == KC_TOAST_WARN) ? RGB(245, 166, 35)
-                            : ((app->toast_kind == KC_TOAST_OK) ? app->theme.success
-                                                                : app->theme.info);
+            COLORREF ic_col = (app->toast_kind == KC_TOAST_WARN) ? th->warning
+                            : ((app->toast_kind == KC_TOAST_OK) ? th->success
+                                                                : th->info);
             int ix = kc_scale(app, 2);
             int iy = (inner_h - icon_d) / 2;
             kc_aa2x_t aa_ic;
@@ -400,7 +410,7 @@ static void kc_gui_toast_render(kc_gui_app_t *app, BYTE const_alpha) {
 
             SetBkMode(tdc, TRANSPARENT);
             HFONT of = (HFONT)SelectObject(tdc, use_font);
-            SetTextColor(tdc, dark ? RGB(242, 244, 248) : RGB(24, 28, 36));
+            SetTextColor(tdc, th->text_primary);
             RECT trc = {ix + icon_d + icon_gap, 0, inner_w - kc_scale(app, 2), inner_h};
             DrawTextW(tdc, app->toast_text, -1, &trc,
                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -412,17 +422,12 @@ static void kc_gui_toast_render(kc_gui_app_t *app, BYTE const_alpha) {
             for (int y = 0; y < inner_h; ++y) {
                 int dy = inner_y + y;
                 if (dy < 0 || dy >= total_h) continue;
-                float d_ay = fabsf((float)dy + 0.5f - cy);
                 uint32_t *dst_row = px + (size_t)dy * (size_t)total_w;
                 const uint32_t *src_row = tpx + (size_t)y * (size_t)inner_w;
                 for (int x = 0; x < inner_w; ++x) {
                     int dx = inner_x + x;
                     if (dx < 0 || dx >= total_w) continue;
-                    float d_pxf = (float)dx + 0.5f - cx;
-                    float d_ax = fabsf(d_pxf) - hx;
-                    if (d_ax < 0.0f) d_ax = 0.0f;
-                    float d_dist = sqrtf(d_ax * d_ax + d_ay * d_ay) - rad;
-                    if (d_dist > -1.5f) continue;
+                    if (kc_toast_distance((float)dx + 0.5f - cx, (float)dy + 0.5f - cy, hx, hy, rad) > -1.5f) continue;
                     uint32_t c = src_row[x];
                     uint32_t r = ((c >> 16) & 0xFFU) * pa / 255U;
                     uint32_t g = ((c >> 8) & 0xFFU) * pa / 255U;
@@ -527,70 +532,7 @@ void kc_gui_show_toast(kc_gui_app_t *app, kc_toast_kind_t kind, const wchar_t *t
         return;
     }
     kc_gui_toast_render(app, 255U);
-    SetTimer(app->hwnd, TIMER_TOAST, 33U, NULL);
-}
-
-static void kc_gui_sidebar_metrics(const kc_gui_app_t *app,
-                                   int client_h,
-                                   int *out_sb_w,
-                                   int *out_hdr_h,
-                                   int *out_status_h,
-                                   int *out_footer_top,
-                                   int out_nav_y[KC_GUI_TAB_COUNT],
-                                   int out_grp_y[3],
-                                   int *out_nav_h) {
-    int sw = kc_scale(app, 224);
-    int hh = kc_scale(app, 58);
-    int st_h = kc_scale(app, 28);
-    int foot_h = kc_scale(app, 86);
-    int foot_top = client_h - st_h - foot_h;
-
-    int nav_h = kc_scale(app, 34);
-    int item_step = kc_scale(app, 36);
-    int lbl_h = kc_scale(app, 20);
-    int grp_gap = kc_scale(app, 12);
-    int g0_y = kc_scale(app, 150);
-
-    int need_h = g0_y + 3 * lbl_h + 8 * item_step + 2 * grp_gap + kc_scale(app, 14);
-    if (need_h > foot_top) {
-        int over = need_h - foot_top;
-        int cut_gap = over / 2;
-        if (cut_gap > kc_scale(app, 8)) cut_gap = kc_scale(app, 8);
-        grp_gap -= cut_gap;
-        over -= cut_gap * 2;
-        if (over > 0) {
-            int cut_step = (over + 7) / 8;
-            if (cut_step > kc_scale(app, 6)) cut_step = kc_scale(app, 6);
-            item_step -= cut_step;
-            nav_h = item_step - kc_scale(app, 2);
-            if (nav_h < kc_scale(app, 26)) nav_h = kc_scale(app, 26);
-        }
-    }
-
-    int y = g0_y;
-    out_grp_y[0] = y;
-    y += lbl_h;
-    for (int i = 0; i < 4; ++i) {
-        out_nav_y[i] = y;
-        y += item_step;
-    }
-    y += grp_gap;
-    out_grp_y[1] = y;
-    y += lbl_h;
-    for (int i = 4; i < 7; ++i) {
-        out_nav_y[i] = y;
-        y += item_step;
-    }
-    y += grp_gap;
-    out_grp_y[2] = y;
-    y += lbl_h;
-    out_nav_y[7] = y;
-
-    if (out_sb_w) *out_sb_w = sw;
-    if (out_hdr_h) *out_hdr_h = hh;
-    if (out_status_h) *out_status_h = st_h;
-    if (out_footer_top) *out_footer_top = foot_top;
-    if (out_nav_h) *out_nav_h = nav_h;
+    SetTimer(app->hwnd, TIMER_TOAST, app->theme.still?2600U:33U, NULL);
 }
 
 static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int client_h) {
@@ -598,197 +540,8 @@ static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int cl
         return;
     }
     const kc_gui_theme_t *th = &app->theme;
-    int sb_w = 0, hdr_h = 0, st_h = 0, foot_top = 0, nav_h = 0;
-    int nav_y[KC_GUI_TAB_COUNT] = {0};
-    int grp_y[3] = {0};
-    kc_gui_sidebar_metrics(app, client_h, &sb_w, &hdr_h, &st_h, &foot_top, nav_y, grp_y, &nav_h);
-
-    /* ---- Left Sidebar Rail (Double-buffered) ---- */
-    int rail_h = client_h - st_h;
-    if (rail_h > 0 && sb_w > 0) {
-        HDC mem = CreateCompatibleDC(hdc);
-        HBITMAP bmp = CreateCompatibleBitmap(hdc, sb_w, rail_h);
-        if (mem && bmp) {
-            HGDIOBJ obmp = SelectObject(mem, bmp);
-
-            RECT bg = {0, 0, sb_w, rail_h};
-            HBRUSH br_sb = CreateSolidBrush(th->bg_header);
-            FillRect(mem, &bg, br_sb);
-            DeleteObject(br_sb);
-
-            /* Vertical right hairline */
-            HPEN rpen = CreatePen(PS_SOLID, 1, th->border_card);
-            HGDIOBJ op = SelectObject(mem, rpen);
-            MoveToEx(mem, sb_w - 1, 0, NULL);
-            LineTo(mem, sb_w - 1, rail_h);
-            SelectObject(mem, op);
-            DeleteObject(rpen);
-
-            /* Official Keychron M7 8K thumbnail plinth */
-            int text_x = kc_scale(app, 14);
-            int top_y = kc_scale(app, 14);
-            if (app->device_img_px && app->device_img_w > 0 && app->device_img_h > 0) {
-                int bw = kc_scale(app, 42);
-                int bh = kc_scale(app, 56);
-                kc_aa2x_t aa_dev;
-                if (kc_theme_aa2x_begin(&aa_dev, mem, bw, bh, th->bg_header)) {
-                    int rad = kc_scale(app, 10) * 2;
-                    HBRUSH tbr = CreateSolidBrush(th->bg_card);
-                    HPEN tpen = CreatePen(PS_SOLID, 2, th->border_card);
-                    HGDIOBJ ob = SelectObject(aa_dev.dc, tbr);
-                    op = SelectObject(aa_dev.dc, tpen);
-                    RoundRect(aa_dev.dc, 1, 1, aa_dev.w * 2 - 1, aa_dev.h * 2 - 1, rad, rad);
-                    SelectObject(aa_dev.dc, ob);
-                    SelectObject(aa_dev.dc, op);
-                    DeleteObject(tbr);
-                    DeleteObject(tpen);
-                    GdiFlush();
-
-                    int buf_w = aa_dev.w * 2;
-                    int buf_h = aa_dev.h * 2;
-                    int pad = kc_scale(app, 4) * 2;
-                    int avail_w = buf_w - 2 * pad;
-                    int avail_h = buf_h - 2 * pad;
-                    int dh = avail_h;
-                    int dw = (dh * app->device_img_w) / app->device_img_h;
-                    if (dw > avail_w) {
-                        dw = avail_w;
-                        dh = (dw * app->device_img_h) / app->device_img_w;
-                    }
-                    kc_theme_blit_rgba(aa_dev.px, buf_w, buf_h,
-                                       app->device_img_px, app->device_img_w, app->device_img_h,
-                                       (buf_w - dw) / 2, (buf_h - dh) / 2, dw, dh);
-                    kc_theme_aa2x_end(&aa_dev, mem, kc_scale(app, 14), top_y);
-                    text_x = kc_scale(app, 14) + bw + kc_scale(app, 10);
-                }
-            }
-
-            SetBkMode(mem, TRANSPARENT);
-            HFONT old_f = (HFONT)SelectObject(mem, app->font_section);
-            SetTextColor(mem, th->text_primary);
-            const char *mname = kc_model_name_for_pid(app->dev.paired_pid ? app->dev.paired_pid : KC_M7_PID);
-            if (!mname) {
-                mname = "Keychron M7 8K";
-            }
-            wchar_t title_w[64];
-            kc_gui_utf8_to_wide(mname, title_w, 64);
-            RECT trc = {text_x, top_y + kc_scale(app, 1), sb_w - kc_scale(app, 12), top_y + kc_scale(app, 22)};
-            DrawTextW(mem, title_w, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-            /* Live status dot + link/battery line */
-            COLORREF dot_c = app->dev.online
-                ? ((app->dev.link == KC_LINK_24G) ? th->success : th->info)
-                : th->warning;
-            int dd = kc_scale(app, 7);
-            int dy = top_y + kc_scale(app, 27);
-            kc_aa2x_t aa_dot;
-            if (kc_theme_aa2x_begin(&aa_dot, mem, dd, dd, th->bg_header)) {
-                HBRUSH dbr = CreateSolidBrush(dot_c);
-                HPEN dpen = CreatePen(PS_SOLID, 1, dot_c);
-                HGDIOBJ ob = SelectObject(aa_dot.dc, dbr);
-                op = SelectObject(aa_dot.dc, dpen);
-                Ellipse(aa_dot.dc, 0, 0, dd * 2, dd * 2);
-                SelectObject(aa_dot.dc, ob);
-                SelectObject(aa_dot.dc, op);
-                DeleteObject(dbr);
-                DeleteObject(dpen);
-                kc_theme_aa2x_end(&aa_dot, mem, text_x, dy);
-            } else {
-                HBRUSH dbr = CreateSolidBrush(dot_c);
-                HPEN dpen = CreatePen(PS_SOLID, 1, dot_c);
-                HGDIOBJ ob = SelectObject(mem, dbr);
-                op = SelectObject(mem, dpen);
-                Ellipse(mem, text_x, dy, text_x + dd, dy + dd);
-                SelectObject(mem, ob);
-                SelectObject(mem, op);
-                DeleteObject(dbr);
-                DeleteObject(dpen);
-            }
-
-            wchar_t stat_w[64];
-            if (app->dev.online) {
-                const wchar_t *link_w = kc_hid_link_label_w(app->dev.link);
-                if (app->dev.snap.base.charging) {
-                    _snwprintf(stat_w, 64, L"%ls \x00B7 %u%% Chg",
-                               link_w[0] ? link_w : L"USB",
-                               (unsigned)app->dev.snap.base.battery_pct);
-                } else {
-                    _snwprintf(stat_w, 64, L"%ls \x00B7 %u%%",
-                               link_w[0] ? link_w : L"USB",
-                               (unsigned)app->dev.snap.base.battery_pct);
-                }
-            } else {
-                wcsncpy(stat_w, L"Offline", 63);
-            }
-            stat_w[63] = L'\0';
-            SelectObject(mem, app->font_small);
-            SetTextColor(mem, th->text_secondary);
-            RECT src = {text_x + dd + kc_scale(app, 6), top_y + kc_scale(app, 22),
-                        sb_w - kc_scale(app, 10), top_y + kc_scale(app, 38)};
-            DrawTextW(mem, stat_w, -1, &src, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-            /* Firmware micro-line */
-            wchar_t fw_w[64];
-            if (app->dev.online) {
-                wchar_t mfw[24], dfw[24];
-                kc_gui_utf8_to_wide(app->dev.mouse_fw[0] ? app->dev.mouse_fw : "?", mfw, 24);
-                kc_gui_utf8_to_wide(app->dev.dongle_fw[0] ? app->dev.dongle_fw : "-", dfw, 24);
-                if (app->dev.link == KC_LINK_24G) {
-                    _snwprintf(fw_w, 64, L"FW v%ls \x00B7 v%ls", mfw, dfw);
-                } else {
-                    _snwprintf(fw_w, 64, L"FW v%ls \x00B7 Wired", mfw);
-                }
-            } else {
-                wcsncpy(fw_w, L"Connect mouse", 63);
-            }
-            fw_w[63] = L'\0';
-            SetTextColor(mem, th->text_muted);
-            RECT frc = {text_x, top_y + kc_scale(app, 39), sb_w - kc_scale(app, 10), top_y + kc_scale(app, 55)};
-            DrawTextW(mem, fw_w, -1, &frc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-            /* Profile label row (Rename button sits at right) */
-            uint8_t cur_p = (app->dev.snap.base.profile_current < KC_M7_MAX_PROFILES)
-                ? app->dev.snap.base.profile_current : 0U;
-            wchar_t pname_w[KC_M7_PROFILE_NAME_CAP];
-            kc_gui_utf8_to_wide(app->library.profile_names[cur_p], pname_w, KC_M7_PROFILE_NAME_CAP);
-            wchar_t plbl_w[64];
-            if (pname_w[0] != L'\0') {
-                _snwprintf(plbl_w, 64, L"%ls", pname_w);
-            } else {
-                _snwprintf(plbl_w, 64, L"Profile %u", (unsigned)cur_p + 1U);
-            }
-            plbl_w[63] = L'\0';
-            SetTextColor(mem, th->text_muted);
-            RECT plbl_rc = {kc_scale(app, 14), kc_scale(app, 80),
-                            sb_w - kc_scale(app, 88), kc_scale(app, 97)};
-            DrawTextW(mem, plbl_w, -1, &plbl_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-            /* Hairline divider below profile strip */
-            HPEN dpen = CreatePen(PS_SOLID, 1, kc_theme_blend(th->border_card, th->bg_header, 60));
-            op = SelectObject(mem, dpen);
-            MoveToEx(mem, kc_scale(app, 14), kc_scale(app, 140), NULL);
-            LineTo(mem, sb_w - kc_scale(app, 14), kc_scale(app, 140));
-
-            /* Grouped section labels */
-            static const wchar_t *k_grp_lbls[3] = {L"MOUSE", L"SMART", L"UTILITIES"};
-            for (int g = 0; g < 3; ++g) {
-                RECT grc = {kc_scale(app, 20), grp_y[g], sb_w - kc_scale(app, 14), grp_y[g] + kc_scale(app, 18)};
-                DrawTextW(mem, k_grp_lbls[g], -1, &grc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            }
-
-            /* Hairline divider above footer utility buttons */
-            MoveToEx(mem, kc_scale(app, 14), foot_top - kc_scale(app, 8), NULL);
-            LineTo(mem, sb_w - kc_scale(app, 14), foot_top - kc_scale(app, 8));
-            SelectObject(mem, op);
-            DeleteObject(dpen);
-
-            SelectObject(mem, old_f);
-            BitBlt(hdc, 0, 0, sb_w, rail_h, mem, 0, 0, SRCCOPY);
-            SelectObject(mem, obmp);
-        }
-        if (bmp) DeleteObject(bmp);
-        if (mem) DeleteDC(mem);
-    }
+    int sb_w = kc_sidebar_width(app), hdr_h = kc_scale(app, 58), st_h = kc_scale(app, 28);
+    kc_sidebar_paint(app, hdc, client_h);
 
     /* ---- Right Content Page Header (Double-buffered) ---- */
     int hdr_w = client_w - sb_w;
@@ -801,7 +554,7 @@ static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int cl
             L"Aim Lab",
             L"Auto-Switch",
             L"Cross-Screen",
-            L"Tools"
+            L"Tools", L"Overview"
         };
         static const wchar_t *const k_page_subs[KC_GUI_TAB_COUNT] = {
             L"Adjust sensitivity stages, polling rates, and 20K high-speed sensor scan.",
@@ -811,7 +564,8 @@ static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int cl
             L"Measure wrist tilt and 360\u00B0 flick bias, then verify with Blind A/B and RawAccel.",
             L"Automatically switch mouse profiles when launching games or apps.",
             L"Share your mouse, keyboard, clipboard, and files with another PC on your LAN.",
-            L"Acoustic switch feedback, hardware diagnostics, and typing speed benchmark."
+            L"Acoustic switch feedback, hardware diagnostics, and typing speed benchmark.",
+            L"Your workspace, device settings and pending changes."
         };
         int ti = (app->active_tab >= 0 && app->active_tab < KC_GUI_TAB_COUNT) ? app->active_tab : 0;
 
@@ -968,6 +722,18 @@ static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int cl
     HFONT sof = (HFONT)SelectObject(sb_dc, app->font_small);
     SetTextColor(sb_dc, th->text_muted);
     const wchar_t *ver_tag = L"Keychron Mouse Suite v" L"" KC_APP_VERSION;
+    wchar_t pending[96];
+    unsigned count=kc_studio_pending();
+    if (count) {
+        swprintf(pending,96,L"%u pending   /   Ctrl+S to review",count);
+        ver_tag=pending;
+        SetTextColor(sb_dc,th->accent);
+    } else if (app->active_tab==2) ver_tag=L"Ctrl+F Find button action";
+    else if (app->active_tab==3) ver_tag=L"Ctrl+Z Undo   Ctrl+Y Redo   Ctrl+P Preview";
+    else if (app->active_tab==0) ver_tag=L"Ctrl+P Preview DPI   /   Ctrl+K Search";
+    else if (app->active_tab==4) ver_tag=L"Ctrl+P Aim history";
+    else if (app->active_tab==5) ver_tag=L"Ctrl+Up / Down   Move selected rule";
+    else if (app->active_tab==7) ver_tag=L"Ctrl+P Operation history";
     SIZE vsz = {0, 0};
     GetTextExtentPoint32W(sb_dc, ver_tag, (int)wcslen(ver_tag), &vsz);
     RECT vrc = {client_w - kc_scale(app, 18) - vsz.cx - kc_scale(app, 4), 1,
@@ -998,46 +764,8 @@ static void kc_gui_layout(kc_gui_app_t *app) {
         return;
     }
 
-    int sb_w = 0, hdr_h = 0, st_h = 0, foot_top = 0, nav_h = 0;
-    int nav_y[KC_GUI_TAB_COUNT] = {0};
-    int grp_y[3] = {0};
-    kc_gui_sidebar_metrics(app, h, &sb_w, &hdr_h, &st_h, &foot_top, nav_y, grp_y, &nav_h);
-
-    /* Profile rename button aligned right on profile label row */
-    int ren_w = kc_scale(app, 68);
-    int ren_h = kc_scale(app, 22);
-    MoveWindow(app->btn_rename, sb_w - kc_scale(app, 14) - ren_w, kc_scale(app, 78), ren_w, ren_h, TRUE);
-
-    /* Profile 1..5 pill strip across sidebar width */
-    int pgap = kc_scale(app, 4);
-    int p_total = sb_w - kc_scale(app, 28) - 4 * pgap;
-    int pbtn_w = p_total / 5;
-    int px = kc_scale(app, 14);
-    int py = kc_scale(app, 104);
-    int ph = kc_scale(app, 28);
-    for (int i = 0; i < (int)KC_M7_MAX_PROFILES; ++i) {
-        int pw_i = (i == 4) ? (p_total - 4 * pbtn_w) : pbtn_w;
-        MoveWindow(app->prof_btns[i], px, py, pw_i, ph, TRUE);
-        px += pw_i + pgap;
-    }
-
-    /* Grouped Left Sidebar Navigation Buttons */
-    for (int i = 0; i < KC_GUI_TAB_COUNT; ++i) {
-        MoveWindow(app->nav_tabs[i], 0, nav_y[i], sb_w - 1, nav_h, TRUE);
-    }
-
-    /* Bottom Sidebar Utility Footer (2x2 clean grid) */
-    int fgap = kc_scale(app, 6);
-    int fx = kc_scale(app, 14);
-    int fw_full = sb_w - kc_scale(app, 28);
-    int fw_half = (fw_full - fgap) / 2;
-    int fbh = kc_scale(app, 30);
-    int fr1_y = foot_top + kc_scale(app, 4);
-    int fr2_y = fr1_y + fbh + fgap;
-    MoveWindow(app->btn_refresh, fx, fr1_y, fw_half, fbh, TRUE);
-    MoveWindow(app->btn_theme, fx + fw_half + fgap, fr1_y, fw_full - fw_half - fgap, fbh, TRUE);
-    MoveWindow(app->btn_import, fx, fr2_y, fw_half, fbh, TRUE);
-    MoveWindow(app->btn_export, fx + fw_half + fgap, fr2_y, fw_full - fw_half - fgap, fbh, TRUE);
+    int sb_w = kc_sidebar_width(app), hdr_h = kc_scale(app, 58), st_h = kc_scale(app, 28);
+    kc_sidebar_layout(app, h);
 
     /* Right Open Content Viewport */
     int page_w = w - sb_w;
@@ -1058,6 +786,7 @@ static void kc_gui_layout(kc_gui_app_t *app) {
     kc_gui_assist_layout(app, &page_rc);
     kc_gui_cross_layout(app, &page_rc);
     kc_gui_tools_layout(app, &page_rc);
+    kc_studio_layout(app, &page_rc);
     if (app->active_tab >= 0 && app->active_tab < KC_GUI_TAB_COUNT && app->tab_pages[app->active_tab]) {
         RedrawWindow(app->tab_pages[app->active_tab], NULL, NULL,
                      RDW_INVALIDATE | RDW_ALLCHILDREN);
@@ -1119,6 +848,7 @@ void kc_gui_switch_tab(kc_gui_app_t *app, int tab_idx) {
         app->selected_btn_slot = -1;
     }
     app->active_tab = tab_idx;
+    if (tab_idx == KC_HOME) kc_studio_sync(app);
     for (int i = 0; i < KC_GUI_TAB_COUNT; ++i) {
         if (app->nav_tabs[i]) {
             InvalidateRect(app->nav_tabs[i], NULL, FALSE);
@@ -1141,9 +871,10 @@ void kc_gui_switch_tab(kc_gui_app_t *app, int tab_idx) {
     if (app->hwnd) {
         RECT crc;
         GetClientRect(app->hwnd, &crc);
-        RECT phdr = {kc_scale(app, 224), 0, crc.right, kc_scale(app, 58)};
+        RECT phdr = {kc_sidebar_width(app), 0, crc.right, kc_scale(app, 58)};
         InvalidateRect(app->hwnd, &phdr, FALSE);
     }
+    InvalidateRect(app->hwnd,NULL,FALSE);
     if (app->tab_pages[tab_idx]) {
         InvalidateRect(app->tab_pages[tab_idx], NULL, TRUE);
     }
@@ -1160,10 +891,7 @@ void kc_gui_notify_tray_reload(void) {
 void kc_gui_sync_all_tabs(kc_gui_app_t *app) {
     bool prev = app->suppressing_sync;
     app->suppressing_sync = true;
-    for (int i = 0; i < (int)KC_M7_MAX_PROFILES; ++i) {
-        EnableWindow(app->prof_btns[i], app->dev.online);
-        InvalidateRect(app->prof_btns[i], NULL, TRUE);
-    }
+    kc_sidebar_sync(app);
     EnableWindow(app->btn_rename, app->dev.online);
     EnableWindow(app->btn_export, app->dev.online);
     EnableWindow(app->btn_import, app->dev.online);
@@ -1175,230 +903,30 @@ void kc_gui_sync_all_tabs(kc_gui_app_t *app) {
     kc_gui_assist_sync(app);
     kc_gui_cross_sync(app);
     kc_gui_tools_sync(app);
+    kc_studio_sync(app);
     app->suppressing_sync = prev;
 
     InvalidateRect(app->hwnd, NULL, FALSE);
 }
 
-typedef struct kc_rename_dlg_state {
-    kc_gui_app_t *app;
-    HWND edit;
-    wchar_t text[KC_M7_PROFILE_NAME_CAP];
-    bool accepted;
-    bool done;
-} kc_rename_dlg_state_t;
-
-static LRESULT CALLBACK kc_rename_dlg_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
-    kc_rename_dlg_state_t *st = (kc_rename_dlg_state_t *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    switch (msg) {
-        case WM_CREATE: {
-            const CREATESTRUCTW *cs = (const CREATESTRUCTW *)lparam;
-            if (cs) {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
-            }
-            return 0;
-        }
-        case WM_ERASEBKGND:
-            if (st && st->app && st->app->theme.br_canvas) {
-                RECT rc;
-                GetClientRect(hwnd, &rc);
-                FillRect((HDC)wparam, &rc, st->app->theme.br_canvas);
-                return 1;
-            }
-            break;
-        case WM_CTLCOLORSTATIC:
-            if (st && st->app && st->app->theme.br_canvas) {
-                SetBkMode((HDC)wparam, TRANSPARENT);
-                SetTextColor((HDC)wparam, st->app->theme.text_primary);
-                return (LRESULT)st->app->theme.br_canvas;
-            }
-            break;
-        case WM_CTLCOLOREDIT:
-            if (st && st->app && st->app->theme.br_input) {
-                SetBkColor((HDC)wparam, st->app->theme.bg_input);
-                SetTextColor((HDC)wparam, st->app->theme.text_primary);
-                return (LRESULT)st->app->theme.br_input;
-            }
-            break;
-        case WM_DRAWITEM:
-            if (st && st->app && kc_theme_draw_button(st->app, (const DRAWITEMSTRUCT *)lparam)) {
-                return TRUE;
-            }
-            break;
-        case WM_COMMAND:
-            if (LOWORD(wparam) == IDOK && st) {
-                GetWindowTextW(st->edit, st->text, (int)KC_M7_PROFILE_NAME_CAP);
-                st->text[KC_M7_PROFILE_NAME_CAP - 1U] = L'\0';
-                st->accepted = true;
-                st->done = true;
-                DestroyWindow(hwnd);
-                return 0;
-            }
-            if (LOWORD(wparam) == IDCANCEL && st) {
-                st->accepted = false;
-                st->done = true;
-                DestroyWindow(hwnd);
-                return 0;
-            }
-            break;
-        case WM_CLOSE:
-            if (st) {
-                st->accepted = false;
-                st->done = true;
-            }
-            DestroyWindow(hwnd);
-            return 0;
-        default:
-            break;
-    }
-    return DefWindowProcW(hwnd, msg, wparam, lparam);
-}
-
-static bool kc_prompt_profile_name(kc_gui_app_t *app, uint8_t prof_idx, wchar_t io_name[KC_M7_PROFILE_NAME_CAP]) {
-    if (!app || !app->hwnd || app->modal_depth > 0) {
-        return false;
-    }
-    static const wchar_t *k_cls = L"KeychronProfileRenameDlg";
-    WNDCLASSEXW wc;
-    memset(&wc, 0, sizeof(wc));
-    if (!GetClassInfoExW(app->hinst, k_cls, &wc)) {
-        wc.cbSize = sizeof(wc);
-        wc.lpfnWndProc = kc_rename_dlg_proc;
-        wc.hInstance = app->hinst;
-        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-        wc.hbrBackground = NULL;
-        wc.lpszClassName = k_cls;
-        if (!RegisterClassExW(&wc)) {
-            return false;
-        }
-    }
-
-    kc_rename_dlg_state_t st;
-    memset(&st, 0, sizeof(st));
-    st.app = app;
-    wcsncpy(st.text, io_name, KC_M7_PROFILE_NAME_CAP - 1U);
-
-    UINT d = (app->dpi > 0U) ? app->dpi : 96U;
-    RECT wrc = {0, 0, kc_scale(app, 360), kc_scale(app, 126)};
-    if (!AdjustWindowRectExForDpi(&wrc, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_DLGMODALFRAME, d)) {
-        AdjustWindowRectEx(&wrc, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_DLGMODALFRAME);
-    }
-    int dlg_w = wrc.right - wrc.left;
-    int dlg_h = wrc.bottom - wrc.top;
-    RECT prc = {0, 0, 0, 0};
-    GetWindowRect(app->hwnd, &prc);
-    int x = prc.left + ((prc.right - prc.left) - dlg_w) / 2;
-    int y = prc.top + ((prc.bottom - prc.top) - dlg_h) / 2;
-    HMONITOR hmon = MonitorFromWindow(app->hwnd, MONITOR_DEFAULTTONEAREST);
-    if (hmon) {
-        MONITORINFO mi;
-        memset(&mi, 0, sizeof(mi));
-        mi.cbSize = sizeof(mi);
-        if (GetMonitorInfoW(hmon, &mi)) {
-            if (x + dlg_w > mi.rcWork.right) x = mi.rcWork.right - dlg_w;
-            if (y + dlg_h > mi.rcWork.bottom) y = mi.rcWork.bottom - dlg_h;
-            if (x < mi.rcWork.left) x = mi.rcWork.left;
-            if (y < mi.rcWork.top) y = mi.rcWork.top;
-        }
-    }
-
-    wchar_t title[48];
-    _snwprintf(title, 48, L"Rename Profile %u", (unsigned)prof_idx + 1U);
-    title[47] = L'\0';
-
-    HWND dlg = CreateWindowExW(
-        WS_EX_DLGMODALFRAME, k_cls, title,
-        WS_POPUP | WS_CAPTION | WS_SYSMENU,
-        x, y, dlg_w, dlg_h, app->hwnd, NULL, app->hinst, &st);
-    if (!dlg) {
-        return false;
-    }
-    kc_theme_apply_window_chrome(dlg, &app->theme);
-
-    RECT dcrc;
-    GetClientRect(dlg, &dcrc);
-    int m = kc_scale(app, 16);
-    int cw = (dcrc.right - dcrc.left) - 2 * m;
-    HWND lbl = CreateWindowExW(0, L"STATIC", L"Local label for this onboard profile:",
-                               WS_CHILD | WS_VISIBLE, m, m, cw, kc_scale(app, 20),
-                               dlg, (HMENU)2001, app->hinst, NULL);
-    st.edit = CreateWindowExW(0, L"EDIT", io_name,
-                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
-                              m, m + kc_scale(app, 24), cw, kc_scale(app, 26),
-                              dlg, (HMENU)2002, app->hinst, NULL);
-    SendMessageW(st.edit, EM_SETLIMITTEXT, (WPARAM)(KC_M7_PROFILE_NAME_CAP - 1U), 0);
-    kc_theme_attach_edit(st.edit, app);
-
-    int bw = kc_scale(app, 86);
-    int bh = kc_scale(app, 30);
-    int by = m + kc_scale(app, 64);
-    HWND btn_ok = CreateWindowExW(0, L"BUTTON", L"OK",
-                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                  m + cw - 2 * bw - kc_scale(app, 8), by, bw, bh,
-                                  dlg, (HMENU)(UINT_PTR)IDOK, app->hinst, NULL);
-    HWND btn_can = CreateWindowExW(0, L"BUTTON", L"Cancel",
-                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                   m + cw - bw, by, bw, bh,
-                                   dlg, (HMENU)(UINT_PTR)IDCANCEL, app->hinst, NULL);
-    kc_theme_attach_button(btn_ok, app, KC_BTN_PRIMARY);
-    kc_theme_attach_button(btn_can, app, KC_BTN_SECONDARY);
-
-    SendMessageW(lbl, WM_SETFONT, (WPARAM)app->font_ui, TRUE);
-    SendMessageW(st.edit, WM_SETFONT, (WPARAM)app->font_ui, TRUE);
-    SendMessageW(btn_ok, WM_SETFONT, (WPARAM)app->font_bold, TRUE);
-    SendMessageW(btn_can, WM_SETFONT, (WPARAM)app->font_ui, TRUE);
-
-    app->modal_depth++;
-    EnableWindow(app->hwnd, FALSE);
-    ShowWindow(dlg, SW_SHOW);
-    SetFocus(st.edit);
-    SendMessageW(st.edit, EM_SETSEL, 0, -1);
-
-    MSG msg;
-    while (!st.done) {
-        BOOL gm = GetMessageW(&msg, NULL, 0, 0);
-        if (gm == 0) {
-            PostQuitMessage((int)msg.wParam);
-            break;
-        }
-        if (gm < 0) {
-            break;
-        }
-        if (!IsDialogMessageW(dlg, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-
-    EnableWindow(app->hwnd, TRUE);
-    SetForegroundWindow(app->hwnd);
-    if (IsWindow(dlg)) {
-        DestroyWindow(dlg);
-    }
-    app->modal_depth--;
-    if (st.accepted) {
-        /* Trim leading and trailing spaces */
-        const wchar_t *p = st.text;
-        while (*p == L' ' || *p == L'\t') p++;
-        wchar_t trimmed[KC_M7_PROFILE_NAME_CAP];
-        wcsncpy(trimmed, p, KC_M7_PROFILE_NAME_CAP - 1U);
-        trimmed[KC_M7_PROFILE_NAME_CAP - 1U] = L'\0';
-        size_t len = wcslen(trimmed);
-        while (len > 0U && (trimmed[len - 1U] == L' ' || trimmed[len - 1U] == L'\t')) {
-            trimmed[--len] = L'\0';
-        }
-        if (trimmed[0] == L'\0') {
-            _snwprintf(io_name, KC_M7_PROFILE_NAME_CAP, L"Profile %u", (unsigned)prof_idx + 1U);
-        } else {
-            wcsncpy(io_name, trimmed, KC_M7_PROFILE_NAME_CAP - 1U);
-        }
-        io_name[KC_M7_PROFILE_NAME_CAP - 1U] = L'\0';
-    }
-    return st.accepted;
+bool kc_prompt_profile_name(kc_gui_app_t *app, uint8_t prof_idx, wchar_t io_name[KC_M7_PROFILE_NAME_CAP]) {
+    if (prof_idx == 254)
+        return kc_dialog_prompt(app, L"Find a button action", L"Searches the action list you have open.",
+                                KC_GLYPH_REVIEW, L"Find", NULL, io_name, KC_M7_PROFILE_NAME_CAP);
+    wchar_t title[32], fallback[32];
+    swprintf(title, ARRAYSIZE(title), L"Rename Profile %u", (unsigned)prof_idx + 1U);
+    swprintf(fallback, ARRAYSIZE(fallback), L"Profile %u", (unsigned)prof_idx + 1U);
+    return kc_dialog_prompt(app, title, L"Saved on this PC, not on the mouse",
+                            KC_GLYPH_EDIT, L"Rename", fallback, io_name, KC_M7_PROFILE_NAME_CAP);
 }
 
 bool kc_gui_enqueue_job(kc_gui_app_t *app, const kc_gui_job_t *job, const wchar_t *status_msg) {
     if (!app || !job) {
+        return false;
+    }
+    if (job->kind==KC_JOB_WRITE_MACRO && !kc_macro_balanced(&job->macro)) {
+        kc_pop_message(app->hwnd,L"Match each keyboard and mouse press with its release before writing.",
+                    L"Unpaired macro events",MB_OK|MB_ICONWARNING);
         return false;
     }
     EnterCriticalSection(&app->q_lock);
@@ -1408,6 +936,11 @@ bool kc_gui_enqueue_job(kc_gui_app_t *app, const kc_gui_job_t *job, const wchar_
         return false;
     }
     app->pending_job = *job;
+    if (!kc_studio_prepare(app, &app->pending_job)) {
+        LeaveCriticalSection(&app->q_lock);
+        kc_gui_set_status(app, L"Review the active profile and resolve pending conflicts first.");
+        return false;
+    }
     app->has_pending_job = true;
     app->busy = true;
     SetEvent(app->q_event);
@@ -1453,6 +986,24 @@ static DWORD WINAPI kc_gui_worker_proc(LPVOID param) {
 
         uint16_t req_dpi = 0U;
         bool req_any_30k = false;
+        HANDLE guard = NULL;
+        if (job.guarded) {
+            guard = kc_hid_lock_vendor_bus_ex(3000, app->stop_event, &res->status);
+            if (guard) app->hid.transaction_thread = GetCurrentThreadId();
+            if (job.required_serial[0]) app->hid.required_serial = job.required_serial;
+            if (!guard || kc_m7_hid_read_all(&app->hid, &res->state) != KC_HID_OK ||
+                !kc_studio_matches(&job, &res->state, false)) {
+                res->has_state = res->state.online;
+                res->status = KC_HID_IO_ERROR;
+                wcscpy(res->message, L"Device or profile changed. Review your drafts before retrying.");
+                goto job_finished;
+            }
+            if (job.backup && !kc_studio_backup(&res->state)) {
+                res->status=KC_HID_IO_ERROR;
+                wcscpy(res->message,L"Backup failed. No settings were written.");
+                goto job_finished;
+            }
+        }
         switch (job.kind) {
             case KC_JOB_READ_ALL:
                 if (job.bool_arg) {
@@ -1584,24 +1135,6 @@ static DWORD WINAPI kc_gui_worker_proc(LPVOID param) {
                 wcsncpy(res->message, reload_after ? L"Saved Battery Indicator LED setting." : err, 191);
                 break;
 
-            case KC_JOB_APPLY_PRESET:
-                res->status = kc_m7_hid_set_dpi(&app->hid, &job.dpi,
-                                                job.features.dpi_separate_support,
-                                                job.fw_ver, err);
-                if (res->status == KC_HID_OK) {
-                    res->status = kc_m7_hid_set_polling(&app->hid, &job.poll,
-                                                        job.features.report_rate_separate_support,
-                                                        err);
-                }
-                if (res->status == KC_HID_OK) {
-                    res->status = kc_m7_hid_set_sensor(&app->hid, &job.sensor, err);
-                }
-                reload_after = (res->status == KC_HID_OK);
-                wcsncpy(res->message,
-                        reload_after ? L"Applied game preset (DPI, polling, LOD, Motion Sync)." : err,
-                        191);
-                break;
-
             case KC_JOB_RESET:
                 if (job.bool_arg) {
                     (void)kc_m7_hid_set_debounce(&app->hid, 8U, -1, err);
@@ -1695,8 +1228,8 @@ static DWORD WINAPI kc_gui_worker_proc(LPVOID param) {
         }
 
         if (reload_after && WaitForSingleObject(app->stop_event, 0) != WAIT_OBJECT_0) {
-            kc_m7_hid_read_all(&app->hid, &res->state);
-            res->has_state = res->state.online;
+            kc_hid_status_t reread=kc_m7_hid_read_all(&app->hid, &res->state);
+            res->has_state = reread==KC_HID_OK && res->state.online;
         }
         if (res->has_state && res->state.online) {
             if (job.kind == KC_JOB_SET_DPI && res->status == KC_HID_OK) {
@@ -1775,6 +1308,17 @@ static DWORD WINAPI kc_gui_worker_proc(LPVOID param) {
                 (void)kc_batt_history_record_win(&smp);
             }
         }
+        if (job.guarded && res->status == KC_HID_OK &&
+            (!res->has_state || !kc_studio_matches(&job, &res->state, true))) {
+            res->status = KC_HID_IO_ERROR;
+            wcscpy(res->message, L"Readback did not confirm the change. Check the mouse before retrying.");
+        }
+job_finished:
+        app->hid.required_serial = NULL;
+        if (guard) {
+            app->hid.transaction_thread = 0;
+            kc_hid_unlock_vendor_bus(guard);
+        }
         res->message[191] = L'\0';
 
         if (!PostMessageW(app->hwnd, WM_APP_JOB_DONE, 0, (LPARAM)res)) {
@@ -1808,16 +1352,11 @@ static LRESULT CALLBACK kc_tab_page_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
                         FillRect(mem, &rc, app->theme.br_canvas);
                         int page_idx = GetDlgCtrlID(hwnd);
                         if (page_idx >= 0 && page_idx < KC_GUI_TAB_COUNT) {
-                            if (app->page_has_seg_track[page_idx] && !app->page_seg_in_card[page_idx]) {
-                                kc_theme_draw_seg_track(mem, app, &app->page_seg_track[page_idx], app->theme.bg_canvas);
-                            }
                             int ncards = app->page_card_count[page_idx];
                             for (int i = 0; i < ncards; ++i) {
                                 kc_theme_draw_card(mem, app, &app->page_cards[page_idx][i]);
                             }
-                            if (app->page_has_seg_track[page_idx] && app->page_seg_in_card[page_idx]) {
-                                kc_theme_draw_seg_track(mem, app, &app->page_seg_track[page_idx], app->theme.bg_card);
-                            }
+                            kc_studio_page_details(app, mem, page_idx, rc);
                         }
                         BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
                         SelectObject(mem, obmp);
@@ -1890,6 +1429,8 @@ static LRESULT CALLBACK kc_tab_page_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
 
 static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     kc_gui_app_t *app = &g_gui;
+    LRESULT menu_result = 0;
+    if (kc_menu_message(msg, wparam, lparam, &menu_result)) return menu_result;
 
     switch (msg) {
         case WM_ERASEBKGND:
@@ -1910,88 +1451,8 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             if (!dis) {
                 return FALSE;
             }
-            if (dis->CtlID >= IDC_HDR_PROF_BASE &&
-                dis->CtlID < IDC_HDR_PROF_BASE + KC_M7_MAX_PROFILES) {
-                int p = (int)(dis->CtlID - IDC_HDR_PROF_BASE);
-                bool active = app->dev.online && (app->dev.snap.base.profile_current == (uint8_t)p);
-                bool enabled = (dis->itemState & ODS_DISABLED) == 0U;
-                bool pressed = (dis->itemState & ODS_SELECTED) != 0U;
-                bool focused = (dis->itemState & ODS_FOCUS) != 0U;
-                bool hover = enabled && kc_theme_is_hovered(dis->hwndItem);
-                COLORREF fill = active ? (hover ? app->theme.accent_hover : app->theme.accent)
-                                       : (pressed ? app->theme.bg_hdr_btn_press
-                                                  : (hover ? app->theme.bg_hdr_btn_hover : app->theme.bg_hdr_btn));
-                COLORREF border = active ? app->theme.accent_hover
-                                         : (focused ? app->theme.border_focus
-                                                    : (hover ? app->theme.border_ctrl : app->theme.border_card));
-
-                int w = dis->rcItem.right - dis->rcItem.left;
-                int h = dis->rcItem.bottom - dis->rcItem.top;
-                if (w <= 0 || h <= 0) {
-                    return TRUE;
-                }
-                HDC mem = CreateCompatibleDC(dis->hDC);
-                HBITMAP bmp = CreateCompatibleBitmap(dis->hDC, w, h);
-                if (!mem || !bmp) {
-                    if (bmp) DeleteObject(bmp);
-                    if (mem) DeleteDC(mem);
-                    return TRUE;
-                }
-                HGDIOBJ obmp = SelectObject(mem, bmp);
-
-                RECT bg_r = {0, 0, w, h};
-                HBRUSH ob_hdr = CreateSolidBrush(app->theme.bg_header);
-                FillRect(mem, &bg_r, ob_hdr);
-                DeleteObject(ob_hdr);
-
-                int rad = kc_scale(app, 6);
-                int pen_w = focused ? 2 : 1;
-                kc_aa2x_t aa_pb;
-                if (kc_theme_aa2x_begin(&aa_pb, dis->hDC, w, h, app->theme.bg_header)) {
-                    HBRUSH br = CreateSolidBrush(fill);
-                    HPEN pen = CreatePen(PS_SOLID, pen_w * 2, border);
-                    HGDIOBJ old_b = SelectObject(aa_pb.dc, br);
-                    HGDIOBJ old_p = SelectObject(aa_pb.dc, pen);
-                    RoundRect(aa_pb.dc, pen_w, pen_w, w * 2 - pen_w, h * 2 - pen_w, rad * 2, rad * 2);
-                    SelectObject(aa_pb.dc, old_b);
-                    SelectObject(aa_pb.dc, old_p);
-                    DeleteObject(br);
-                    DeleteObject(pen);
-                    kc_theme_aa2x_end(&aa_pb, mem, 0, 0);
-                } else {
-                    HBRUSH br = CreateSolidBrush(fill);
-                    HPEN pen = CreatePen(PS_SOLID, pen_w, border);
-                    HGDIOBJ old_b = SelectObject(mem, br);
-                    HGDIOBJ old_p = SelectObject(mem, pen);
-                    RoundRect(mem, bg_r.left, bg_r.top, bg_r.right, bg_r.bottom, rad, rad);
-                    SelectObject(mem, old_b);
-                    SelectObject(mem, old_p);
-                    DeleteObject(br);
-                    DeleteObject(pen);
-                }
-
-                if (focused && (dis->itemState & ODS_NOFOCUSRECT) == 0U) {
-                    RECT frc = bg_r;
-                    InflateRect(&frc, -kc_scale(app, 3), -kc_scale(app, 3));
-                    DrawFocusRect(mem, &frc);
-                }
-
-                wchar_t txt[16];
-                _snwprintf(txt, 16, L"P%d", p + 1);
-                txt[15] = L'\0';
-                SetBkMode(mem, TRANSPARENT);
-                HFONT old_f = (HFONT)SelectObject(mem, app->font_bold);
-                SetTextColor(mem, active ? app->theme.text_on_accent
-                                         : (enabled ? app->theme.text_primary : app->theme.text_muted));
-                DrawTextW(mem, txt, -1, &bg_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                SelectObject(mem, old_f);
-
-                BitBlt(dis->hDC, dis->rcItem.left, dis->rcItem.top, w, h, mem, 0, 0, SRCCOPY);
-                SelectObject(mem, obmp);
-                DeleteObject(bmp);
-                DeleteDC(mem);
-                return TRUE;
-            }
+            if (kc_studio_draw(app, dis)) return TRUE;
+            if (kc_sidebar_draw(app, dis)) return TRUE;
             if (kc_theme_draw_button(app, dis) ||
                 kc_gui_perf_handle_drawitem(app, dis) ||
                 kc_gui_keys_handle_drawitem(app, dis) ||
@@ -2009,14 +1470,21 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             WORD code = HIWORD(wparam);
             HWND ctrl = (HWND)lparam;
 
+            if (code == BN_CLICKED && id == KC_SIDEBAR_FOLD) {
+                kc_sidebar_toggle(app);
+                kc_gui_layout(app);
+                RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                if (app->toast_visible) kc_gui_toast_render(app, kc_gui_toast_current_alpha(app));
+                return 0;
+            }
+            if (code == BN_CLICKED && kc_sidebar_command(app, id)) return 0;
+            if (kc_studio_command(app, id, code)) return 0;
             if (id >= IDC_NAV_TAB_0 && id < IDC_NAV_TAB_0 + KC_GUI_TAB_COUNT && code == BN_CLICKED) {
                 kc_gui_switch_tab(app, (int)(id - IDC_NAV_TAB_0));
                 return 0;
             }
             if (id == IDC_HDR_THEME && code == BN_CLICKED) {
-                app->theme.manual_override = true;
-                kc_theme_init(&app->theme, !app->theme.dark);
-                kc_theme_refresh_tree(app);
+                kc_studio_theme(app,true);
                 if (app->toast_visible) {
                     kc_gui_toast_render(app, kc_gui_toast_current_alpha(app));
                 }
@@ -2051,16 +1519,24 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                     _snwprintf(name_w, KC_M7_PROFILE_NAME_CAP, L"Profile %u", (unsigned)cur + 1U);
                 }
                 if (kc_prompt_profile_name(app, cur, name_w)) {
-                    kc_gui_wide_to_utf8(name_w, app->library.profile_names[cur], KC_M7_PROFILE_NAME_CAP);
+                    char *slot_name = app->library.profile_names[cur];
+                    char previous[KC_M7_PROFILE_NAME_CAP];
+                    memcpy(previous, slot_name, sizeof(previous));
+                    kc_gui_wide_to_utf8(name_w, slot_name, KC_M7_PROFILE_NAME_CAP);
                     if (!kc_gui_save_library(&app->library)) {
-                        MessageBoxW(hwnd, L"Failed to save profile label to AppData.",
-                                    L"Save Error", MB_OK | MB_ICONWARNING);
-                    } else {
-                        kc_gui_notify_tray_reload();
+                        memcpy(slot_name, previous, sizeof(previous));
+                        kc_pop_message(hwnd,
+                                       L"The new name could not be written to AppData. Check free disk space and folder permissions.",
+                                       L"Profile name not saved", MB_OK | MB_ICONWARNING);
+                        return 0;
                     }
+                    kc_gui_notify_tray_reload();
                     kc_gui_sync_all_tabs(app);
                     wchar_t msg_w[96];
-                    _snwprintf(msg_w, 96, L"Profile %u renamed to \"%ls\".", (unsigned)cur + 1U, name_w);
+                    if (name_w[0])
+                        _snwprintf(msg_w, 96, L"Profile %u renamed to \"%ls\".", (unsigned)cur + 1U, name_w);
+                    else
+                        _snwprintf(msg_w, 96, L"Profile %u uses its default name again.", (unsigned)cur + 1U);
                     msg_w[95] = L'\0';
                     kc_gui_set_status(app, msg_w);
                 }
@@ -2078,15 +1554,11 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             }
             if (id == IDC_HDR_EXPORT && code == BN_CLICKED) {
                 if (app->dev.online) {
-                    kc_m7_profile_snapshot_t exp = app->dev.snap;
-                    uint8_t cur_p = (exp.base.profile_current < KC_M7_MAX_PROFILES)
-                        ? exp.base.profile_current : 0U;
-                    if (exp.meta_name[0] == '\0' && app->library.profile_names[cur_p][0] != '\0') {
-                        snprintf(exp.meta_name, sizeof(exp.meta_name), "%s", app->library.profile_names[cur_p]);
-                    }
-                    if (kc_gui_export_profile_dialog(hwnd, &exp)) {
-                        kc_gui_set_status(app, L"Profile exported to JSON.");
-                    }
+                    kc_gui_job_t exp={0};
+                    exp.kind=KC_JOB_READ_ALL;
+                    exp.u8_arg=1;
+                    exp.u8_arg2=app->dev.snap.base.profile_current;
+                    kc_gui_enqueue_job(app,&exp,L"Refreshing the active mouse profile for export...");
                 }
                 return 0;
             }
@@ -2100,6 +1572,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 }
                 kc_m7_profile_snapshot_t imp;
                 if (app->dev.online && kc_gui_import_profile_dialog(hwnd, &imp)) {
+                    if (kc_studio_import(app,&imp)) return 0;
                     bool imp_has_left = false;
                     for (size_t i = 0U; i < KC_M7_BUTTON_COUNT; ++i) {
                         if ((i == 0U && imp.keys[0].fun_type == KC_M7_FUN_DEFAULT) ||
@@ -2108,15 +1581,12 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                             break;
                         }
                     }
-                    if (app->library.left_click_lock && !imp_has_left) {
-                        if (MessageBoxW(
-                                hwnd,
-                                L"Left Click Lock is enabled and this imported JSON profile has no button mapped to Left Click.\n\nApply imported profile anyway?",
-                                L"Left Click Safety Guard",
-                                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
-                            kc_gui_set_status(app, L"Profile import cancelled (Left Click safety guard).");
-                            return 0;
-                        }
+                    if (!imp_has_left || (app->library.left_click_lock &&
+                        imp.keys[0].fun_type!=KC_M7_FUN_DEFAULT &&
+                        !(imp.keys[0].fun_type==KC_M7_FUN_MOUSE && imp.keys[0].mouse_code==KC_M7_MOUSE_LEFT))) {
+                        kc_pop_message(hwnd,L"The imported mapping would remove a protected left click.",
+                                    L"Import blocked",MB_OK|MB_ICONWARNING);
+                        return 0;
                     }
                     kc_gui_job_t job;
                     memset(&job, 0, sizeof(job));
@@ -2128,6 +1598,8 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 }
                 return 0;
             }
+            if (!app->suppressing_sync && app->active_tab <= 1)
+                SetTimer(hwnd, KC_FLUSH, 400, NULL);
             if (kc_gui_perf_handle_command(app, id, code, ctrl) ||
                 kc_gui_keys_handle_command(app, id, code, ctrl) ||
                 kc_gui_macros_handle_command(app, id, code, ctrl) ||
@@ -2141,6 +1613,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
         }
 
         case WM_HSCROLL:
+            SetTimer(hwnd, KC_FLUSH, 400, NULL);
             if (lparam &&
                 (kc_gui_perf_handle_scroll(app, (HWND)lparam) ||
                  kc_gui_aim_handle_scroll(app, (HWND)lparam, LOWORD(wparam)))) {
@@ -2151,6 +1624,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
         case WM_NOTIFY: {
             const NMHDR *nm = (const NMHDR *)lparam;
             if (!nm) break;
+            if (kc_sidebar_tip(app, (NMHDR *)lparam)) return 0;
             if (nm->code == NM_CUSTOMDRAW) {
                 wchar_t cls[32] = L"";
                 GetClassNameW(nm->hwndFrom, cls, 32);
@@ -2176,10 +1650,23 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             kc_gui_job_result_t *res = (kc_gui_job_result_t *)lparam;
             if (!res) return 0;
             if (res->has_state) {
+                kc_studio_capture(app);
+                bool same_target = app->dev.online && res->state.online &&
+                    app->dev.paired_pid == res->state.paired_pid && app->dev.link == res->state.link &&
+                    app->dev.snap.base.profile_current == res->state.snap.base.profile_current &&
+                    app->dev.snap.base.active_work_mode == res->state.snap.base.active_work_mode;
+                uint8_t old_dpi = app->selected_dpi_stage, old_poll = app->selected_poll_stage;
+                bool wireless = app->poll_wireless_tab;
                 app->dev = res->state;
+                if (app->dev.online) {
+                    GetLocalTime(&app->last_read);
+                    app->read_tick = GetTickCount64();
+                }
                 app->dpi_draft = app->dev.snap.base.dpi;
                 app->poll_draft = app->dev.snap.base.polling;
                 app->sensor_draft = app->dev.snap.base.sensor;
+                app->debounce_draft=app->dev.snap.base.debounce_ms;
+                app->sleep_draft=app->dev.snap.base.sleep_minutes;
                 uint8_t wm = app->dev.snap.base.active_work_mode < 3U ? app->dev.snap.base.active_work_mode : 0U;
                 app->selected_dpi_stage = app->dpi_draft.active_stage[wm];
                 if (app->selected_dpi_stage >= app->dpi_draft.stage_count) app->selected_dpi_stage = 0U;
@@ -2195,11 +1682,21 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                     app->selected_poll_stage = app->poll_draft.active_stage[wm];
                     if (app->selected_poll_stage >= p_cnt) app->selected_poll_stage = 0U;
                 }
+                kc_studio_merge(app,res);
+                if (same_target) {
+                    if (old_dpi < app->dpi_draft.stage_count && res->kind != KC_JOB_SET_DPI)
+                        app->selected_dpi_stage = old_dpi;
+                    if (app->dev.features.report_rate_separate_support) app->poll_wireless_tab = wireless;
+                    unsigned count = app->dev.features.report_rate_separate_support ?
+                        (wireless ? app->poll_draft.wireless_count : app->poll_draft.wired_count) :
+                        app->poll_draft.stage_count;
+                    if (old_poll < count) app->selected_poll_stage = old_poll;
+                }
                 kc_gui_layout(app);
                 RECT crc_j;
                 GetClientRect(hwnd, &crc_j);
-                RECT sr_j = {0, 0, kc_scale(app, 224), crc_j.bottom};
-                RECT hr_j = {kc_scale(app, 224), 0, crc_j.right, kc_scale(app, 58)};
+                RECT sr_j = {0, 0, kc_sidebar_width(app), crc_j.bottom};
+                RECT hr_j = {kc_sidebar_width(app), 0, crc_j.right, kc_scale(app, 58)};
                 InvalidateRect(hwnd, &sr_j, FALSE);
                 InvalidateRect(hwnd, &hr_j, FALSE);
             }
@@ -2207,8 +1704,8 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 if (res->kind == KC_JOB_RA_APPLY && res->status == KC_HID_OK) {
                     kc_aim_save_persist(&app->aim);
                 } else if (res->status != KC_HID_OK) {
-                    MessageBoxW(hwnd, res->message,
-                                (res->kind == KC_JOB_RA_RESET) ? L"RawAccel Reset Failed" : L"RawAccel Apply Failed",
+                    kc_pop_message(hwnd, res->message,
+                                (res->kind == KC_JOB_RA_RESET) ? L"RawAccel reset failed" : L"RawAccel was not updated",
                                 MB_OK | MB_ICONWARNING);
                 }
                 kc_ra_probe_status(app->aim.writer_path, &app->ra_status);
@@ -2224,7 +1721,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 (res->kind == KC_JOB_SWITCH_PROFILE || res->kind == KC_JOB_SET_DPI ||
                  res->kind == KC_JOB_SET_POLLING || res->kind == KC_JOB_SET_SENSOR ||
                  res->kind == KC_JOB_SET_ANGLE || res->kind == KC_JOB_RESET ||
-                 res->kind == KC_JOB_APPLY_SNAPSHOT || res->kind == KC_JOB_APPLY_PRESET)) {
+                 res->kind == KC_JOB_APPLY_SNAPSHOT)) {
                 kc_gui_notify_tray_reload();
             }
             EnterCriticalSection(&app->q_lock);
@@ -2237,6 +1734,26 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                                   (res->status == KC_HID_OK) ? KC_TOAST_OK : KC_TOAST_WARN,
                                   res->message);
             }
+            if (res->kind==KC_JOB_READ_ALL && res->u8_arg==1 && res->status==KC_HID_OK) {
+                kc_m7_profile_snapshot_t snapshot=res->state.snap;
+                kc_studio_stamp(&snapshot, &res->state);
+                uint8_t slot=snapshot.base.profile_current;
+                if (slot!=app->pending_job.u8_arg2 || slot>=KC_M7_MAX_PROFILES || app->pending_hotplug_refresh) {
+                    kc_gui_set_status(app,L"Profile changed while reading. Select Export again.");
+                } else {
+                    bool partial=snapshot.source_mapping_unavailable;
+                    for (unsigned i=0;i<KC_M7_BUTTON_COUNT;i++)
+                        if (snapshot.keys[i].fun_type==KC_M7_FUN_MACRO && !snapshot.has_macro[i]) partial=true;
+                    if (!snapshot.meta_name[0])
+                        snprintf(snapshot.meta_name,sizeof(snapshot.meta_name),"%s",app->library.profile_names[slot]);
+                    if ((!partial || kc_pop_confirm(hwnd, KC_TONE_WARN, L"Export an incomplete profile?",
+                            L"Some button assignments or macros could not be read from the mouse, so they would be missing from the file.",
+                            L"Export anyway", L"Cancel")) &&
+                        kc_gui_export_profile_dialog(hwnd,&snapshot))
+                        kc_gui_set_status(app,partial?L"Exported partial profile.":L"Exported confirmed mouse settings.");
+                }
+            }
+            kc_studio_next(app, res);
             free(res);
             if (app->pending_hotplug_refresh) {
                 app->pending_hotplug_refresh = false;
@@ -2250,11 +1767,19 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
         }
 
         case WM_APP_TRAY_SYNC: {
-            (void)kc_gui_load_library(&app->library);
+            /* A tray profile switch must not discard the macro being edited or recorded. */
+            kc_m7_macro_library_t *latest = malloc(sizeof(*latest));
+            if (latest && kc_gui_load_library(latest)) {
+                latest->count = app->library.count;
+                memcpy(latest->macros, app->library.macros, sizeof(latest->macros));
+                app->library = *latest;
+            }
+            free(latest);
             kc_gui_sync_all_tabs(app);
             EnterCriticalSection(&app->q_lock);
             bool is_busy = app->busy;
             LeaveCriticalSection(&app->q_lock);
+            if (is_busy) app->pending_hotplug_refresh = true;
             if (!is_busy) {
                 kc_gui_job_t sync_job;
                 memset(&sync_job, 0, sizeof(sync_job));
@@ -2264,6 +1789,15 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             return 0;
         }
 
+        case WM_APP + 49:
+            kc_studio_rule_result((unsigned)wparam, (unsigned)lparam);
+            return 0;
+        case WM_APP+48:
+            kc_studio_rule(app,(unsigned)wparam,(unsigned)lparam);
+            return 0;
+        case WM_APP+47:
+            if (wparam<100) kc_studio_execute(app,(int)wparam);
+            return 0;
         case WM_APP_SELECT_TAB:
             if ((int)wparam >= 0 && (int)wparam < KC_GUI_TAB_COUNT) {
                 kc_gui_switch_tab(app, (int)wparam);
@@ -2315,6 +1849,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                     const DEV_BROADCAST_DEVICEINTERFACE_W *dbi = (const DEV_BROADCAST_DEVICEINTERFACE_W *)lparam;
                     if (dbi->dbcc_size <= offsetof(DEV_BROADCAST_DEVICEINTERFACE_W, dbcc_name) ||
                         kc_path_might_match_vid_w(dbi->dbcc_name, KEYCHRON_VID)) {
+                        kc_studio_disconnect(app);
                         SetTimer(hwnd, TIMER_HOTPLUG, 700U, NULL);
                     }
                 }
@@ -2322,6 +1857,15 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             return TRUE;
 
         case WM_TIMER:
+            if (wparam == KC_TRIAL_TIMER) { kc_trial_tick(app); return 0; }
+            if (wparam == 4340) { kc_gui_macro_preview_tick(app); return 0; }
+            if (wparam == KC_FLUSH) {
+                KillTimer(hwnd, KC_FLUSH);
+                kc_studio_capture(app);
+                InvalidateRect(hwnd,NULL,FALSE);
+                if (!kc_studio_save(app)) kc_gui_set_status(app, L"Could not save drafts to disk.");
+                return 0;
+            }
             if (wparam == TIMER_TOAST) {
                 ULONGLONG now = GetTickCount64();
                 if (!kc_gui_toast_can_show(app) || now >= app->toast_until_ms) {
@@ -2390,6 +1934,14 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
 
+        case WM_NEXTDLGCTL: {
+            HWND next = LOWORD(lparam) ? (HWND)wparam :
+                GetNextDlgTabItem(hwnd, GetFocus(), wparam != 0);
+            if (next && IsChild(hwnd, next) && IsWindowEnabled(next) && IsWindowVisible(next))
+                SetFocus(next);
+            return 0;
+        }
+
         case WM_GETMINMAXINFO: {
             MINMAXINFO *mmi = (MINMAXINFO *)lparam;
             int min_w = kc_scale(app, 1080);
@@ -2411,13 +1963,18 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             return 0;
         }
 
+        case WM_SYSCOLORCHANGE:
         case WM_SETTINGCHANGE:
+            if (msg == WM_SYSCOLORCHANGE || wparam == SPI_SETHIGHCONTRAST ||
+                wparam == SPI_SETCLIENTAREAANIMATION) {
+                kc_studio_theme(app, false);
+                return 0;
+            }
             if (!app->theme.manual_override && lparam &&
                 wcscmp((const wchar_t *)lparam, L"ImmersiveColorSet") == 0) {
                 bool sys_dark = kc_theme_system_is_dark();
                 if (sys_dark != app->theme.dark) {
-                    kc_theme_init(&app->theme, sys_dark);
-                    kc_theme_refresh_tree(app);
+                    kc_studio_theme(app,false);
                     if (app->toast_visible) {
                         kc_gui_toast_render(app, kc_gui_toast_current_alpha(app));
                     }
@@ -2432,6 +1989,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             }
             kc_gui_rebuild_resources(app);
             kc_gui_macros_on_dpi_changed(app);
+            kc_studio_dpi_changed(app);
             const RECT *suggested = (const RECT *)lparam;
             if (suggested) {
                 SetWindowPos(hwnd, NULL, suggested->left, suggested->top,
@@ -2447,7 +2005,14 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             return 0;
         }
 
+        case WM_CLOSE:
+            if (!kc_trial_can_close(app)) return 0;
+            if (!kc_studio_save(app) && !kc_pop_confirm(hwnd, KC_TONE_DANGER, L"Close without saving?",
+                L"Your workspace or pending drafts could not be saved. Closing now loses them.",
+                L"Close anyway", L"Keep open")) return 0;
+            break;
         case WM_DESTROY: {
+            kc_studio_destroy();
             KillTimer(hwnd, 11U);
             KillTimer(hwnd, TIMER_TOAST);
             if (app->toast_hwnd) {
@@ -2545,7 +2110,7 @@ static void kc_gui_emit_cli_text(const wchar_t *text, const wchar_t *msgbox_titl
         DWORD wr = 0U;
         WriteFile(h_out, u8, (DWORD)strlen(u8), &wr, NULL);
     } else {
-        MessageBoxW(NULL, text, msgbox_title, MB_OK | MB_ICONINFORMATION);
+        kc_pop_message(NULL, text, msgbox_title, MB_OK | MB_ICONINFORMATION);
     }
 }
 
@@ -2575,7 +2140,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
                 show_help = true;
             } else if (wcscmp(argv[i], L"--tab") == 0 && i + 1 < argc) {
                 const wchar_t *tv = argv[++i];
-                if (_wcsicmp(tv, L"dpi") == 0 || wcscmp(tv, L"1") == 0) initial_tab = 0;
+                if (_wcsicmp(tv, L"overview") == 0 || wcscmp(tv, L"9") == 0) initial_tab = KC_HOME;
+                else if (_wcsicmp(tv, L"dpi") == 0 || wcscmp(tv, L"1") == 0) initial_tab = 0;
                 else if (_wcsicmp(tv, L"perf") == 0 || wcscmp(tv, L"2") == 0) initial_tab = 1;
                 else if (_wcsicmp(tv, L"keys") == 0 || wcscmp(tv, L"3") == 0) initial_tab = 2;
                 else if (_wcsicmp(tv, L"macros") == 0 || wcscmp(tv, L"4") == 0) initial_tab = 3;
@@ -2596,8 +2162,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     if (show_help) {
         kc_gui_emit_cli_text(
             L"keychron-mouse-gui v" L"" KC_APP_VERSION L"\r\n"
-            L"Usage: keychron-mouse-gui [--tab <name|1-8>] [--history] [--version] [--help] [--dump-json]\r\n"
-            L"  --tab <t>     Open directly to dpi, perf, keys, macros, aim, assist, cross, or tools (1-8)\r\n"
+            L"Usage: keychron-mouse-gui [--tab <name|1-9>] [--history] [--version] [--help] [--dump-json]\r\n"
+            L"  --tab <t>     Open directly to dpi, perf, keys, macros, aim, assist, cross, tools, or overview (1-9)\r\n"
             L"  --history     Open Battery Discharge History & Endurance analyzer\r\n"
             L"  --dump-json   Print full Keychron M7 device state as JSON to stdout\r\n"
             L"  --version     Show version information\r\n"
@@ -2653,6 +2219,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     g_gui.hover_btn_slot = -1;
     InitializeCriticalSection(&g_gui.q_lock);
     kc_theme_init(&g_gui.theme, kc_theme_system_is_dark());
+    kc_pop_init(hinst, &g_gui.theme);
 
     kc_m7_profile_snapshot_init(&g_gui.dev.snap);
     g_gui.dpi_draft = g_gui.dev.snap.base.dpi;
@@ -2774,58 +2341,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     }
     kc_gui_rebuild_resources(&g_gui);
 
-    for (int i = 0; i < (int)KC_M7_MAX_PROFILES; ++i) {
-        wchar_t pacc[16];
-        _snwprintf(pacc, 16, L"Profile %d", i + 1);
-        pacc[15] = L'\0';
-        g_gui.prof_btns[i] = CreateWindowExW(
-            0, L"BUTTON", pacc,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            0, 0, 32, 30, g_gui.hwnd, (HMENU)(UINT_PTR)(IDC_HDR_PROF_BASE + i), hinst, NULL);
-        kc_theme_attach_hover(g_gui.prof_btns[i]);
-    }
-    g_gui.btn_rename = CreateWindowExW(
-        0, L"BUTTON", L"Rename", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 66, 30, g_gui.hwnd, (HMENU)(UINT_PTR)IDC_HDR_RENAME, hinst, NULL);
-    g_gui.btn_refresh = CreateWindowExW(
-        0, L"BUTTON", L"Refresh", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 72, 30, g_gui.hwnd, (HMENU)(UINT_PTR)IDC_HDR_REFRESH, hinst, NULL);
-    g_gui.btn_import = CreateWindowExW(
-        0, L"BUTTON", L"Import", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 66, 30, g_gui.hwnd, (HMENU)(UINT_PTR)IDC_HDR_IMPORT, hinst, NULL);
-    g_gui.btn_export = CreateWindowExW(
-        0, L"BUTTON", L"Export", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 66, 30, g_gui.hwnd, (HMENU)(UINT_PTR)IDC_HDR_EXPORT, hinst, NULL);
-    g_gui.btn_theme = CreateWindowExW(
-        0, L"BUTTON", L"Toggle Theme", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        0, 0, 30, 30, g_gui.hwnd, (HMENU)(UINT_PTR)IDC_HDR_THEME, hinst, NULL);
-    SendMessageW(g_gui.btn_rename, WM_SETFONT, (WPARAM)g_gui.font_ui, TRUE);
-    SendMessageW(g_gui.btn_refresh, WM_SETFONT, (WPARAM)g_gui.font_ui, TRUE);
-    SendMessageW(g_gui.btn_import, WM_SETFONT, (WPARAM)g_gui.font_ui, TRUE);
-    SendMessageW(g_gui.btn_export, WM_SETFONT, (WPARAM)g_gui.font_ui, TRUE);
-    kc_theme_attach_button(g_gui.btn_rename, &g_gui, KC_BTN_HEADER);
-    kc_theme_attach_button(g_gui.btn_refresh, &g_gui, KC_BTN_HEADER);
-    kc_theme_attach_button(g_gui.btn_import, &g_gui, KC_BTN_HEADER);
-    kc_theme_attach_button(g_gui.btn_export, &g_gui, KC_BTN_HEADER);
-    kc_theme_attach_button(g_gui.btn_theme, &g_gui, KC_BTN_THEME_TOGGLE);
-
-    static const wchar_t *k_tab_titles[KC_GUI_TAB_COUNT] = {
-        L"DPI && Polling",
-        L"Sensor && Power",
-        L"Buttons",
-        L"Macros",
-        L"Aim Lab",
-        L"Auto-Switch",
-        L"Cross-Screen",
-        L"Tools"
-    };
+    kc_sidebar_create(&g_gui);
     for (int i = 0; i < KC_GUI_TAB_COUNT; ++i) {
-        g_gui.nav_tabs[i] = CreateWindowExW(
-            0, L"BUTTON", k_tab_titles[i], WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            0, 0, 120, 40, g_gui.hwnd, (HMENU)(UINT_PTR)(IDC_NAV_TAB_0 + i), hinst, NULL);
-        SendMessageW(g_gui.nav_tabs[i], WM_SETFONT, (WPARAM)g_gui.font_ui, TRUE);
-        kc_theme_attach_button(g_gui.nav_tabs[i], &g_gui, KC_BTN_NAV);
-
         g_gui.tab_pages[i] = CreateWindowExW(
             WS_EX_CONTROLPARENT, KC_PAGE_WND_CLASS, L"",
             WS_CHILD | WS_CLIPCHILDREN | ((i == 0) ? WS_VISIBLE : 0),
@@ -2840,6 +2357,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     kc_gui_assist_create_page(&g_gui);
     kc_gui_cross_create_page(&g_gui);
     kc_gui_tools_create_page(&g_gui);
+    kc_studio_create(&g_gui);
     kc_theme_refresh_tree(&g_gui);
 
     DragAcceptFiles(g_gui.hwnd, TRUE);
@@ -2862,6 +2380,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     dbi.dbcc_classguid = hid_guid;
     g_gui.dev_notify = RegisterDeviceNotificationW(g_gui.hwnd, &dbi, DEVICE_NOTIFY_WINDOW_HANDLE);
 
+    if (initial_tab < 0) initial_tab = kc_studio_start(&g_gui);
     kc_gui_layout(&g_gui);
     kc_gui_sync_all_tabs(&g_gui);
     if (initial_tab >= 0 && initial_tab < KC_GUI_TAB_COUNT) {
@@ -2882,6 +2401,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (kc_trial_dialog_message(&msg)) continue;
         if (g_gui.capturing_key && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)) {
             if (kc_gui_keys_handle_keycapture(&g_gui, (UINT)msg.wParam, msg.lParam)) {
                 continue;
@@ -2895,9 +2415,59 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
             }
         }
         if (!g_gui.capturing_key && !g_gui.recording_macro &&
-            msg.message == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+            msg.message == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
+            (GetKeyState(VK_MENU) & 0x8000) == 0) { /* AltGr arrives as Ctrl+Alt and types characters. */
+            if (msg.wParam == 'B') {
+                if (!(msg.lParam & (1L << 30)))
+                    SendMessageW(g_gui.hwnd, WM_COMMAND, KC_SIDEBAR_FOLD, 0);
+                continue;
+            }
             if (msg.wParam >= '1' && msg.wParam < (WPARAM)('1' + KC_GUI_TAB_COUNT)) {
                 kc_gui_switch_tab(&g_gui, (int)(msg.wParam - '1'));
+                continue;
+            }
+            if (g_gui.active_tab==2 && msg.wParam=='F') {
+                HWND box=GetDlgItem(g_gui.tab_pages[2],IDC_KEY_OPT1_CB);
+                wchar_t term[32]={0};
+                if (!IsWindowVisible(box) || !IsWindowEnabled(box))
+                    kc_gui_set_status(&g_gui,L"Choose a button and action category before searching.");
+                else if (kc_prompt_profile_name(&g_gui,254,term)) {
+                    int count=(int)SendMessageW(box,CB_GETCOUNT,0,0);
+                    bool found=false;
+                    for (int i=0;i<count;i++) {
+                        wchar_t label[256];
+                        LRESULT len=SendMessageW(box,CB_GETLBTEXTLEN,(WPARAM)i,0);
+                        if (len<1 || len>=256) continue;
+                        SendMessageW(box,CB_GETLBTEXT,(WPARAM)i,(LPARAM)label);
+                        if (FindStringOrdinal(FIND_FROMSTART,label,-1,term,-1,TRUE)<0) continue;
+                        SendMessageW(box,CB_SETCURSEL,(WPARAM)i,0);
+                        SetFocus(box);
+                        found=true;
+                        break;
+                    }
+                    if (!found) kc_gui_set_status(&g_gui,L"No matching action in this category.");
+                }
+                continue;
+            }
+            if (g_gui.active_tab==5 && GetDlgCtrlID(msg.hwnd)==IDC_AST_LIST &&
+                (msg.wParam==VK_UP || msg.wParam==VK_DOWN)) {
+                kc_assist_move_rule(&g_gui,msg.wParam==VK_UP?-1:1);
+                continue;
+            }
+            if (msg.wParam=='P' && (g_gui.active_tab==0 || g_gui.active_tab==4 || g_gui.active_tab==7)) {
+                kc_studio_report(&g_gui,g_gui.active_tab==0?15:g_gui.active_tab==4?16:17);
+                continue;
+            }
+            if (g_gui.active_tab==3 && (msg.wParam=='Z' || msg.wParam=='Y' || msg.wParam=='P')) {
+                wchar_t cls[32]={0};
+                GetClassNameW(msg.hwnd,cls,32);
+                if (_wcsicmp(cls,L"Edit")!=0) {
+                    kc_gui_macro_action(&g_gui,msg.wParam);
+                    continue;
+                }
+            }
+            if (msg.wParam == 'K' || msg.wParam == 'S') {
+                kc_studio_command(&g_gui, msg.wParam == 'K' ? KC_SEARCH : KC_REVIEW, BN_CLICKED);
                 continue;
             }
             if (msg.wParam == VK_TAB) {

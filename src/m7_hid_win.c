@@ -182,6 +182,15 @@ static HANDLE kc_m7_open_device(kc_m7_hid_t *dev, kc_hid_status_t *out_st) {
         dev->connected = true;
         dev->work_mode = (dev->dev_info.pid == KEYCHRON_RECEIVER_PID) ? 1U : 0U;
     }
+    if (dev->required_serial) {
+        wchar_t serial[128] = {0};
+        if (!HidD_GetSerialNumberString(h, serial, sizeof(serial)) || serial[127] ||
+            !serial[0] || wcscmp(serial, dev->required_serial)) {
+            CloseHandle(h);
+            *out_st = KC_HID_OPEN_FAILED;
+            return INVALID_HANDLE_VALUE;
+        }
+    }
     return h;
 }
 
@@ -327,6 +336,9 @@ static kc_hid_status_t kc_m7_transact_handle(kc_m7_hid_t *dev,
                                              uint8_t *out_ack_status,
                                              uint32_t retries) {
     kc_hid_status_t lock_st = KC_HID_OK;
+    if (dev && dev->transaction_thread == GetCurrentThreadId())
+        return kc_m7_transact_unlocked(dev, h, tx, tx_len, matcher, reset_cb, ctx, out_rx, rx_cap,
+                                       out_rx_len, out_ack_status, retries);
     HANDLE bus_mtx = kc_hid_lock_vendor_bus_ex(3000U, dev ? dev->cancel_event : NULL, &lock_st);
     if (!bus_mtx) {
         return lock_st;
@@ -825,6 +837,9 @@ kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out) {
     uint8_t ack_st = 0U;
 
     out->link = (dev->dev_info.pid == KEYCHRON_RECEIVER_PID) ? KC_LINK_24G : KC_LINK_USB;
+    if (out->link == KC_LINK_USB &&
+        !HidD_GetSerialNumberString(h, out->usb_serial, sizeof(out->usb_serial)))
+        out->usb_serial[0] = 0;
     dev->work_mode = (out->link == KC_LINK_24G) ? 1U : 0U;
 
     kc_mouse_proto_t guess = dev->proto_detected
@@ -1035,6 +1050,8 @@ kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out) {
                     out->snap.has_macro[i] = true;
                 }
             }
+        } else {
+            out->snap.source_mapping_unavailable = true;
         }
     }
 
@@ -1058,7 +1075,7 @@ kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out) {
             return opt_st;
         }
         if (opt_st == KC_HID_OK) {
-            kc_m7_parse_dyn_dpi_resp(rx, rx_len, &out->dyn_dpi);
+            out->has_curve = kc_m7_parse_dyn_dpi_resp(rx, rx_len, &out->dyn_dpi);
         }
     }
     if (out->features.scroll_guard_support) {
@@ -1074,7 +1091,7 @@ kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out) {
             return opt_st;
         }
         if (opt_st == KC_HID_OK) {
-            kc_m7_parse_scroll_guard_resp(rx, rx_len, &out->scroll_guard);
+            out->has_scroll = kc_m7_parse_scroll_guard_resp(rx, rx_len, &out->scroll_guard);
         }
     }
     if (out->features.wireless_enhancement_support) {
@@ -1090,7 +1107,7 @@ kc_hid_status_t kc_m7_hid_read_all(kc_m7_hid_t *dev, kc_m7_full_state_t *out) {
             return opt_st;
         }
         if (opt_st == KC_HID_OK) {
-            kc_m7_parse_ext_resp(rx, rx_len, KC_M7_EXT_WIRELESS_ENHANCE, &out->wireless_enhance);
+            out->has_enhance = kc_m7_parse_ext_resp(rx, rx_len, KC_M7_EXT_WIRELESS_ENHANCE, &out->wireless_enhance);
         }
     }
     if (out->dev_info.version >= 6U) {
@@ -1634,8 +1651,9 @@ kc_hid_status_t kc_m7_hid_write_macro(kc_m7_hid_t *dev, uint8_t btn_idx, const k
                                    NULL, 0U, NULL, &ack_st, KC_M7_RETRIES);
     } else {
         kc_hid_status_t lock_st = KC_HID_OK;
-        HANDLE bus_mtx = kc_hid_lock_vendor_bus_ex(5000U, dev->cancel_event, &lock_st);
-        if (!bus_mtx) {
+        bool owned = dev->transaction_thread == GetCurrentThreadId();
+        HANDLE bus_mtx = owned ? NULL : kc_hid_lock_vendor_bus_ex(5000U, dev->cancel_event, &lock_st);
+        if (!owned && !bus_mtx) {
             CloseHandle(h);
             kc_m7_set_err(err, kc_hid_status_text_w(lock_st));
             return lock_st;

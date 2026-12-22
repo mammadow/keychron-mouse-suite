@@ -944,6 +944,27 @@ int main(void) {
         KC_CHECK(kc_batt_history_clear_win());
         KC_CHECK(kc_batt_history_load_win(hloaded, 8U) == 0U);
 
+        /* The GUI saves its theme here so the tray menu can match it. */
+        kc_appearance_t look = {9U, 9U};
+        kc_appearance_load_win(&look);
+        KC_CHECK(look.theme == 0U && look.accent == 0U);
+        look.theme = 2U;
+        look.accent = 3U;
+        KC_CHECK(kc_appearance_save_win(&look));
+        kc_appearance_t look_got = {0U, 0U};
+        kc_appearance_load_win(&look_got);
+        KC_CHECK(look_got.theme == 2U && look_got.accent == 3U);
+        wchar_t look_file[MAX_PATH];
+        _snwprintf(look_file, MAX_PATH, L"%ls\\KeychronMouseSuite\\appearance.ini", fake_appdata);
+        look_file[MAX_PATH - 1U] = L'\0';
+        FILE *look_fp = _wfopen(look_file, L"wb");
+        KC_CHECK(look_fp != NULL);
+        fputs("theme=7 accent=1\n", look_fp);
+        fclose(look_fp);
+        kc_appearance_load_win(&look_got);
+        KC_CHECK(look_got.theme == 0U && look_got.accent == 0U);
+        DeleteFileW(look_file);
+
         wchar_t suite_dir[MAX_PATH], cfg_file[MAX_PATH], hist_file[MAX_PATH];
         _snwprintf(suite_dir, MAX_PATH, L"%ls\\KeychronMouseSuite", fake_appdata);
         suite_dir[MAX_PATH - 1U] = L'\0';

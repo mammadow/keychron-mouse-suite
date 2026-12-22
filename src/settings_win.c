@@ -951,3 +951,46 @@ bool kc_batt_history_clear_win(void) {
     kc_batt_history_unlock(mtx);
     return ok || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
 }
+
+static bool kc_appearance_path(wchar_t *out, size_t cap, bool create_dir) {
+    wchar_t dir[MAX_PATH];
+    if (!kc_cfg_get_named_dir(L"KeychronMouseSuite", dir, create_dir)) {
+        return false;
+    }
+    int n = _snwprintf(out, cap, L"%ls\\appearance.ini", dir);
+    return n > 0 && (size_t)n < cap;
+}
+
+void kc_appearance_load_win(kc_appearance_t *out) {
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    wchar_t path[MAX_PATH];
+    char *text = NULL;
+    size_t len = 0U;
+    if (!kc_appearance_path(path, MAX_PATH, false) || !kc_cfg_read_file_utf8(path, &text, &len) || !text) {
+        return;
+    }
+    unsigned theme = 0U, accent = 0U;
+    if (sscanf(text, "theme=%u accent=%u", &theme, &accent) == 2 && theme <= 2U && accent <= 3U) {
+        out->theme = theme;
+        out->accent = accent;
+    }
+    free(text);
+}
+
+bool kc_appearance_save_win(const kc_appearance_t *look) {
+    if (!look) {
+        return false;
+    }
+    wchar_t path[MAX_PATH];
+    kc_appearance_t saved;
+    kc_appearance_load_win(&saved);
+    if (saved.theme == look->theme && saved.accent == look->accent) {
+        return true;
+    }
+    char text[48];
+    int n = snprintf(text, sizeof(text), "theme=%u accent=%u\n", look->theme, look->accent);
+    return n > 0 && kc_appearance_path(path, MAX_PATH, true) && kc_write_file_atomic_w(path, text, (size_t)n);
+}

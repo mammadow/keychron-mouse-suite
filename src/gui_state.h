@@ -6,6 +6,7 @@
 #include "gui_storage_win.h"
 #include "gui_theme.h"
 #include "m7_hid_win.h"
+#include "popup_win.h"
 
 #include <windows.h>
 #include <commctrl.h>
@@ -22,7 +23,7 @@
 #define KC_TRAY_WND_CLASS        L"KeychronBatteryTrayWindow"
 #define TIMER_HOTPLUG            10U
 #define TIMER_TOAST              12U
-#define KC_GUI_TAB_COUNT         8
+#define KC_GUI_TAB_COUNT         9
 
 #define IDC_HDR_PROF_BASE 110 /* 110..114 */
 #define IDC_HDR_RENAME    115
@@ -30,7 +31,7 @@
 #define IDC_HDR_IMPORT    117
 #define IDC_HDR_EXPORT    118
 #define IDC_HDR_THEME     119
-#define IDC_NAV_TAB_0     120 /* 120..127 */
+#define IDC_NAV_TAB_0     120 /* 120..128 */
 
 /* Tab 1: DPI & Polling */
 #define IDC_DPI_COUNT     200
@@ -161,6 +162,9 @@
 #define IDC_MAC_WRITE_DEV 531
 #define IDC_MAC_EXP_PACK  532
 #define IDC_MAC_IMP_PACK  533
+#define IDC_MAC_UNDO      534
+#define IDC_MAC_REDO      535
+#define IDC_MAC_SET_DELAY 536
 #define IDC_SEG_T4_STEPS  540
 #define IDC_SEG_T4_PLAY   541
 
@@ -295,12 +299,22 @@ typedef enum kc_job_kind {
     KC_JOB_SET_DYN_DPI,
     KC_JOB_SET_SCROLL_GUARD,
     KC_JOB_SET_WIRELESS_ENH,
-    KC_JOB_SET_INDICATION,
-    KC_JOB_APPLY_PRESET
+    KC_JOB_SET_INDICATION
 } kc_job_kind_t;
 
 typedef struct kc_gui_job {
     kc_job_kind_t kind;
+    bool guarded, backup, trial;
+    wchar_t required_serial[128];
+    char expected_fw[24];
+    kc_m7_base_config_t expected;
+    uint16_t expected_pid, expected_vid;
+    kc_mouse_proto_t expected_proto;
+    kc_hid_link_t expected_link;
+    kc_m7_profile_snapshot_t baseline;
+    kc_m7_dyn_dpi_t original_curve;
+    kc_m7_scroll_guard_t original_scroll;
+    bool original_enhance, original_led;
     uint8_t u8_arg;
     uint8_t u8_arg2;
     int8_t i8_arg;
@@ -359,18 +373,20 @@ typedef struct kc_gui_app {
     HWND btn_refresh;
     HWND btn_import;
     HWND btn_export;
+    bool sidebar_compact;
+    HWND sidebar_tips;
+    wchar_t sidebar_tip_text[256];
     HWND btn_theme;
     HWND tab_pages[KC_GUI_TAB_COUNT];
     kc_gui_card_t page_cards[KC_GUI_TAB_COUNT][8];
     int page_card_count[KC_GUI_TAB_COUNT];
-    RECT page_seg_track[KC_GUI_TAB_COUNT];
-    bool page_has_seg_track[KC_GUI_TAB_COUNT];
-    bool page_seg_in_card[KC_GUI_TAB_COUNT];
+
     int subtab_perf;
     int subtab_sensor;
     int subtab_macros;
     int subtab_aim;
     int subtab_assist;
+    uint64_t transfer_counts[3];
     int subtab_cross;
     int subtab_tools;
     HWND toast_hwnd;
@@ -392,6 +408,8 @@ typedef struct kc_gui_app {
     HANDLE worker_thread;
     bool busy;
     kc_gui_job_t pending_job;
+    SYSTEMTIME last_read;
+    ULONGLONG read_tick;
     bool has_pending_job;
     bool pending_hotplug_refresh;
     kc_m7_hid_t hid;
@@ -401,6 +419,7 @@ typedef struct kc_gui_app {
     kc_m7_dpi_config_t dpi_draft;
     kc_m7_polling_config_t poll_draft;
     kc_m7_sensor_config_t sensor_draft;
+    uint8_t debounce_draft, sleep_draft;
     uint8_t selected_dpi_stage;
     uint8_t selected_poll_stage;
     bool poll_wireless_tab;
@@ -463,6 +482,9 @@ void kc_gui_show_toast(kc_gui_app_t *app, kc_toast_kind_t kind, const wchar_t *t
 void kc_gui_hide_toast(kc_gui_app_t *app);
 void kc_gui_set_status(kc_gui_app_t *app, const wchar_t *text);
 bool kc_gui_enqueue_job(kc_gui_app_t *app, const kc_gui_job_t *job, const wchar_t *status_msg);
+int kc_sections_layout(kc_gui_app_t *app, int page, int width);
+void kc_sections_keys_sync(kc_gui_app_t *app);
+int kc_section_caption(const kc_gui_app_t *app, int id, wchar_t detail[64]);
 void kc_gui_sync_all_tabs(kc_gui_app_t *app);
 void kc_gui_switch_tab(kc_gui_app_t *app, int tab_idx);
 void kc_gui_recover_hidden_focus(const kc_gui_app_t *app);
@@ -471,6 +493,7 @@ void kc_gui_open_hz_tester(kc_gui_app_t *app);
 void kc_gui_open_batt_history(kc_gui_app_t *app);
 
 /* Tab 1 (index 0) and Tab 2 (index 1) */
+bool kc_confirm_low_debounce(HWND owner, uint8_t ms);
 bool kc_gui_perf_create_pages(kc_gui_app_t *app);
 void kc_gui_perf_layout(kc_gui_app_t *app, const RECT *page_rc);
 void kc_gui_perf_sync(kc_gui_app_t *app);
@@ -496,6 +519,8 @@ bool kc_gui_macros_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis)
 void kc_gui_macros_on_dpi_changed(const kc_gui_app_t *app);
 bool kc_gui_macros_handle_record_key(kc_gui_app_t *app, UINT msg, WPARAM vk, LPARAM lparam);
 void kc_gui_macros_on_device_macro_loaded(kc_gui_app_t *app, const kc_m7_macro_t *macro);
+void kc_gui_macro_preview_tick(kc_gui_app_t *app);
+void kc_gui_macro_action(kc_gui_app_t *app, WPARAM key);
 void kc_gui_macros_flush_footer(kc_gui_app_t *app);
 
 /* Tab 5 (index 4): Aim Lab */
@@ -510,6 +535,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
 bool kc_gui_assist_create_page(kc_gui_app_t *app);
 void kc_gui_assist_layout(kc_gui_app_t *app, const RECT *page_rc);
 void kc_gui_assist_sync(kc_gui_app_t *app);
+void kc_assist_move_rule(kc_gui_app_t *app,int delta);
 bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
 bool kc_gui_assist_handle_notify(kc_gui_app_t *app, const NMHDR *nm);
 void kc_gui_assist_refresh_running_apps(const kc_gui_app_t *app);

@@ -64,6 +64,16 @@ void kc_autostart_migrate_at(const wchar_t *run_subkey,
 /** Write UTF-8 payload atomically using a temporary file and Write-Through rename. */
 bool kc_write_file_atomic_w(const wchar_t *path, const char *data, size_t len);
 
+/** Look chosen in the configurator, shared with the tray so its menus and messages match. */
+typedef struct kc_appearance {
+    unsigned theme;  /* 0 follow Windows, 1 light, 2 dark */
+    unsigned accent; /* 0 Tangerine, 1 Ocean, 2 Mint, 3 Iris */
+} kc_appearance_t;
+/** Fill out with the saved look, or with defaults when there is none. */
+void kc_appearance_load_win(kc_appearance_t *out);
+/** Save the look. Skips the write when nothing changed. */
+bool kc_appearance_save_win(const kc_appearance_t *look);
+
 /** Load/save shared M7 library, profile names & Assist app rules under %APPDATA%\KeychronMouseSuite\m7_config.json (with legacy migration). */
 bool kc_m7_config_load_win(kc_m7_macro_library_t *out_lib);
 bool kc_m7_config_save_win(const kc_m7_macro_library_t *lib);

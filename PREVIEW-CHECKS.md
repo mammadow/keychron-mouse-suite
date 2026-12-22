@@ -1,0 +1,76 @@
+# Keychron Mouse Suite preview verification
+
+This build is for evaluation. No changes were applied to a physical mouse during these checks.
+
+| Build | core_tests | win_icon_tests |
+| --- | --- | --- |
+| MinGW Debug | Passed | Passed |
+| MinGW Release (portable package) | Passed | Passed |
+| MSVC Release | Passed | Passed |
+
+The MinGW release UI was launched twice with a separate application data folder. The first launch selected the 400 DPI preset and returned to Overview. The second launch displayed 400 in the DPI editor and one pending change. The connected mouse reported 1600 DPI. The test did not exercise Apply. The final build recovered the 400 DPI draft with one pending change.
+
+## Interface checks
+
+- Reviewed the running GUI at 150% scale. After the visual fixes, repeated the 88-view capture, keyboard activation and preview checks. The dashboard search and Review changes controls both measured 51 physical pixels high. Rebuilt and reran both suites in each configuration.
+
+- Captured 22 views in dark mode at 1080 × 720 and the same 22 in light mode at 1380 × 880 with both expanded and compact sidebars, for 88 captures. Checked page visibility and target control visibility for the secondary views. Captures cover Overview, all eight specialist pages, subpages, one selected button and a DPI draft.
+- In a separate app data folder, opened Macros, collapsed the sidebar and used the workspace menu to switch from Everyday to Gaming. Verified the same page stayed visible, Gaming and compact mode survived a restart, and expanding the sidebar restored the five individual slot buttons. The test used unlinked workspaces and did not change onboard profiles.
+- Selected the second button and confirmed that Right Click appeared in the editor. Created a test macro, added a delay and checked zero, one, zero and one steps across creation, editing, Undo and Redo. Starting preview from Playback returned to the steps list.
+- Ran core checks for mismatched bindings, changed macro events, missing payloads and local macro names. These use synthetic profile data.
+- The screenshot gallery remains local because the Cross-Screen captures can show computer names, network addresses and folder paths.
+
+- The macro GUI check changed a selected delay from 50 to 245 ms. Undo and Redo each retained one timeline step. In the Dynamic DPI editor, gain 99 displayed a validation warning and gain 19 displayed 1.19×. The connected firmware lacked hardware Dynamic DPI support.
+- Automated tests cover legacy polling-only imports, duplicate or mistyped fields, future versions, oversized arrays, metadata, partial mappings, curve reference output and changes to unrelated sensor fields.
+- Copied synthetic settings created by the original build into an isolated directory. Verified the original configuration hash across launch, loading a prior preview draft, a deliberately truncated workspace and rollback to the original executable. The damaged workspace triggered a close warning and retained its original bytes. The pending draft also retained its original bytes. A separate read-only workspace test produced a close warning and left both files intact.
+
+## Popups, dialogs and menus
+
+- MinGW Debug, MinGW Release and MSVC Release built without warnings. Both suites passed in all three builds after the popup redesign.
+- A copy of `tests/gui_smoke.ps1` ran against the MinGW Release build on a separate hidden desktop. All 90 page activations, the preview gate and Escape passed. The copy differs only in the executable path, the data folder and how it starts the process.
+- Reviewed captures of the dialogs in dark Tangerine and light Mint with isolated synthetic data at 150% scaling. Also reviewed Overview and four specialist pages at the minimum window size with the compact sidebar.
+- Reviewed the tray menu, its submenus and messages through a test host that calls the same menu code. The full tray program was not started because an older copy was already running.
+- Reviewed the aim arena in a test build that does not lock the pointer. No complete calibration run was made.
+- Not checked: file pickers, spoken screen reader output, the tray update prompt with a real release, and high contrast. No settings were written to a mouse.
+
+## Performance
+
+Measured release executables from commit `484f68f` and this working tree on the same Windows machine. Timings include process creation, GUI discovery, minimizing the window and a synchronous message. These are process starts with normal Windows caching. They do not measure cold disk starts or completed device reads.
+
+| Measurement | Original | Preview |
+| --- | ---: | ---: |
+| Five alternating starts, ms | 565, 659, 667, 623, 644 | 698, 685, 678, 699, 713 |
+| Median alternating start | 644 ms | 698 ms |
+| Median of separate five-launch runs | 689 ms | 789 ms |
+| Private memory after idle | 6,172 KiB | 13,516 KiB |
+| Working set after idle | 19,796 KiB | 31,516 KiB |
+| CPU time over 60 seconds minimized | 0 ms | 0 ms |
+| Handles after 10 and 110 page switches | 245 → 245 | 295 → 295 |
+| GDI objects after 10 and 110 switches | 86 → 86 | 91 → 91 |
+
+The separate runs showed a 14.5% startup increase, prompting the alternating test. Its median increase was 8.4%. The first rendering configuration used 60,580 KiB of idle private memory. The packaged version uses the Direct2D software target for the small GDI-backed dashboard cards. This reduced private memory by about 78% compared with that first configuration. Windows did not report measurable idle CPU growth in the final sample.
+
+## Trial recovery and accessibility
+
+- Core tests use synthetic targets to check missing and changed serials, firmware, link, protocol, mode, profile and unexpected DPI values. They cover countdown boundaries, Keep, failed and successful revert decisions, and the decision to prompt after loading an interrupted record.
+- The GUI writes a versioned local recovery record before submitting a trial. Its 15-second countdown starts after readback. A fresh read verifies Keep. Revert requires the same wired target and proposed settings, and restart recovery requires a new explicit choice. No model or firmware is currently qualified. No hardware trial has been run.
+- The Windows check in `tests/gui_smoke.ps1` reads accessibility names, checks enabled state and actual keyboard focus, invokes all nine navigation buttons and verifies page visibility in both sidebar layouts. It sends simulated DPI changes of 96, 120, 144 and 192, then returns to 96. It checks that a hardware trial cannot start on an unqualified device and that Escape closes the preview. It uses isolated application data and does not apply settings.
+- The final GUI passed after closing the older instance. Repeated the run using Space key messages on each focused navigation control. All 90 page activations passed across five DPI passes and two sidebar layouts. The preview gate and Escape checks passed on both runs. Both automated suites passed again in all three builds.
+- Captured all 88 views again from the final executable at native 150% scaling. The dark views measured 1620 × 1080 physical pixels and the light views measured 2070 × 1320. The latest visual review gallery is local in `build-suite/review-gallery`. The review used a synthetic macro name and a staged DPI value.
+- Tested the final GUI, the baseline build and the final GUI again on the same isolated synthetic library containing 32 macros with 200 delays each. The macro counts, event counts, last delay and custom profile name survived. Both launches of the final GUI displayed the 400 DPI draft and one pending change. Its file hash remained unchanged throughout rollback. Compact mode persisted.
+- A separate final minimized run measured 6,392 KiB private memory and 20,292 KiB working set after 60 seconds, with no measurable CPU increase. After 10 and 110 page switches, both samples had 255 handles, 89 GDI objects and 371 USER objects. This run started hidden and was minimized directly, so memory figures can differ from earlier runs with initialized graphics resources.
+- The simulation exercises layout code at scaled window sizes. It cannot verify actual monitor transitions, visual clipping in every control, spoken screen reader output or system high contrast. The earlier startup measurements predate the trial controls and accessibility fixes.
+
+## Before release
+
+- Verify individual and batch writes against a recorded baseline. Compare every group, button and macro after restore. Interrupt between groups, reconnect and check that no stale edit is applied automatically.
+- Exercise profile changes during edits and writes, overlapping Auto-Switch rules, old tray compatibility, sleep, wake, wired and receiver links, two identical devices and re-pairing.
+- Keep hardware DPI trials disabled. Verify timed revert, cancellation, Keep and restart recovery on a dedicated, uniquely identifiable wired mouse before qualifying its model and firmware. Check the original and proposed settings independently after each interruption.
+- Test Cross-Screen handoff on two PCs. Check display scaling, keyboard navigation, screen reader output and high contrast for all pages.
+- Repeat migration with additional real user libraries and measure true cold starts on lower-powered systems.
+- Block release on wrong-target writes, silent loss of drafts, inaccessible core actions or failure of left-click protection.
+
+## Scope of the preview
+
+Overview uses a card grid and saved layouts. All eight specialist pages use the new section cards and native Win32 controls. Persistent review covers six performance groups. Profile comparison can stage DPI, polling, sensor, debounce, sleep and angle settings. Other supported settings require their individual controls or a separately confirmed full restore. The latest per-slot and work-mode backup is replaceable. Keep an independent profile export before testing writes.
+

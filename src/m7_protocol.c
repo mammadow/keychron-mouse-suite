@@ -2164,6 +2164,39 @@ bool kc_m7_profile_to_json(const kc_m7_profile_snapshot_t *snap, char *out, size
         kc_jb_raw(&jb, ",\"tags\":");
         kc_jb_str(&jb, snap->meta_tags);
     }
+    if (snap->captured_utc) {
+        kc_jb_fmt(&jb,",\"captured_utc\":%u",snap->captured_utc);
+        kc_jb_fmt(&jb,",\"source_pid\":%u",snap->source_pid);
+        kc_jb_fmt(&jb,",\"source_mode\":%u",snap->source_mode);
+        kc_jb_fmt(&jb,",\"mapping_unavailable\":%u",snap->source_mapping_unavailable?1u:0u);
+        kc_jb_raw(&jb,",\"capability_bytes\":[");
+        for (unsigned i=0;i<3;i++) kc_jb_fmt(&jb,i?",%u":"%u",snap->capability_bytes[i]);
+        kc_jb_fmt(&jb, "],\"curve_included\":%u", snap->has_curve ? 1u : 0u);
+        kc_jb_raw(&jb, ",\"included\":\"dpi,polling,sensor,power,debounce,pairing\"");
+        kc_jb_raw(&jb, ",\"reference\":{\"version\":1");
+        if (snap->has_scroll) {
+            kc_jb_fmt(&jb, ",\"scroll_guard\":%u", snap->scroll.enabled ? 1u : 0u);
+            kc_jb_fmt(&jb, ",\"window_ms\":%u", (unsigned)snap->scroll.window_ms);
+        }
+        if (snap->has_enhance)
+            kc_jb_fmt(&jb, ",\"wireless_enhance\":%u", snap->wireless_enhance ? 1u : 0u);
+        if (snap->has_led) kc_jb_fmt(&jb, ",\"battery_led\":%u", snap->led ? 1u : 0u);
+        if (snap->has_curve) {
+            if (snap->curve.point_count > KC_M7_DYN_DPI_POINTS) return false;
+            kc_jb_fmt(&jb, ",\"dynamic_dpi\":%u", snap->curve.enabled ? 1u : 0u);
+            kc_jb_fmt(&jb, ",\"mode\":%u,\"points\":[", (unsigned)snap->curve.mode);
+            for (unsigned i = 0; i < snap->curve.point_count; ++i) {
+                kc_jb_fmt(&jb, i ? ",[%u" : "[%u", (unsigned)snap->curve.points[i].speed);
+                kc_jb_fmt(&jb, ",%u]", (unsigned)snap->curve.points[i].gain);
+            }
+            kc_jb_raw(&jb, "]");
+        }
+        kc_jb_raw(&jb, "}");
+        unsigned missing = 0;
+        for (unsigned i=0;i<KC_M7_BUTTON_COUNT;i++)
+            if (snap->keys[i].fun_type==KC_M7_FUN_MACRO && !snap->has_macro[i]) missing |= 1u<<i;
+        kc_jb_fmt(&jb,",\"missing_macro_mask\":%u",missing);
+    }
     kc_jb_fmt(&jb, ",\"profile_current\":%u", snap->base.profile_current);
     kc_jb_fmt(&jb, ",\"dpi_active\":%u", snap->base.dpi.active_stage[wm]);
     kc_jb_fmt(&jb, ",\"dpi_stage_count\":%u", snap->base.dpi.stage_count);
@@ -2229,7 +2262,7 @@ bool kc_m7_profile_to_json(const kc_m7_profile_snapshot_t *snap, char *out, size
     kc_jb_fmt(&jb, ",\"pair_hold\":%u", snap->pair_keys.hold_sec);
 
     kc_jb_raw(&jb, ",\"buttons\":[");
-    for (size_t i = 0U; i < KC_M7_BUTTON_COUNT; ++i) {
+    for (size_t i = 0U; !snap->source_mapping_unavailable && i < KC_M7_BUTTON_COUNT; ++i) {
         const kc_m7_key_binding_t *k = &snap->keys[i];
         if (i > 0U) kc_jb_raw(&jb, ",");
         kc_jb_raw(&jb, "{");
@@ -2601,9 +2634,8 @@ static bool kc_js_read_u32_array(kc_jscan_t *js, uint32_t *arr, size_t max_n, si
         if (!kc_js_u32(js, &v)) {
             return false;
         }
-        if (n < max_n) {
-            arr[n] = v;
-        }
+        if (n >= max_n) return false;
+        arr[n] = v;
         n++;
         if (kc_js_consume(js, ']')) {
             if (out_n) *out_n = (n < max_n) ? n : max_n;
@@ -2751,12 +2783,37 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
     }
     bool has_format = false;
     bool saw_sep_poll = false;
+    out->imported = true;
+    static const char *const fields[] = {
+        "dpi_values", "dpi_stage_count", "dpi_active", "poll_codes", "poll_stage_count", "poll_active",
+        "lod", "motion_sync", "ripple", "angle_snap", "scroll_reverse", "fps20k",
+        "debounce_ms", "sleep_min", "sensor_angle", "pair_mask", "pair_hold",
+        "poll_wired_codes", "poll_wired_active", "poll_wired_count",
+        "poll_wireless_codes", "poll_wireless_active", "poll_wireless_count",
+        "dpi_xy", "dpi_values_y", "key_debounce_ms", "version", "buttons", "format",
+        "profile_current", "poll_has_separate", "source_pid", "source_mode", "captured_utc",
+        "mapping_unavailable", "capability_bytes"
+    };
+    uint64_t seen = 0;
+    uint32_t buttons = 0;
+    size_t lengths[31] = {0};
+    unsigned invalid = 0, low_x = 0, low_y = 0;
+    bool invalid_pair = false;
     for (;;) {
         char key[48];
         if (!kc_js_string(&js, key, sizeof(key)) || !kc_js_consume(&js, ':')) {
             return false;
         }
-        if (strcmp(key, "format") == 0) {
+        unsigned field = 0;
+        while (field < sizeof(fields)/sizeof(fields[0]) && strcmp(fields[field], key)) ++field;
+        if (field < sizeof(fields)/sizeof(fields[0])) {
+            if (seen & (1ULL << field)) return false;
+            seen |= 1ULL << field;
+        }
+        if (!strcmp(key,"version")) {
+            uint32_t version;
+            if (!kc_js_u32(&js,&version) || version != 1) return false;
+        } else if (strcmp(key, "format") == 0) {
             char fmt[64];
             if (!kc_js_string(&js, fmt, sizeof(fmt))) return false;
             if (strcmp(fmt, "keychron-m7-8k-profile") != 0) return false;
@@ -2769,6 +2826,14 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
             if (!kc_js_string(&js, out->meta_desc, sizeof(out->meta_desc))) return false;
         } else if (strcmp(key, "tags") == 0) {
             if (!kc_js_string(&js, out->meta_tags, sizeof(out->meta_tags))) return false;
+        } else if (!strcmp(key, "capability_bytes")) {
+            uint32_t values[3];
+            size_t count;
+            if (!kc_js_read_u32_array(&js, values, 3, &count) || count != 3) return false;
+            for (unsigned i = 0; i < 3; ++i) {
+                if (values[i] > 255) return false;
+                out->capability_bytes[i] = (uint8_t)values[i];
+            }
         } else if (strcmp(key, "dpi_values") == 0 || strcmp(key, "dpi_values_y") == 0 ||
                    strcmp(key, "dpi_xy") == 0 || strcmp(key, "poll_codes") == 0 ||
                    strcmp(key, "poll_wired_codes") == 0 || strcmp(key, "poll_wireless_codes") == 0 ||
@@ -2776,6 +2841,18 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
             uint32_t tmp[KC_M7_MAX_DEBOUNCE_KEYS] = {0};
             size_t cnt = 0U;
             if (!kc_js_read_u32_array(&js, tmp, KC_M7_MAX_DEBOUNCE_KEYS, &cnt)) return false;
+            if (field >= 31) return false;
+            lengths[field] = cnt;
+            if ((field == 0 || field == 23 || field == 24) && cnt > KC_M7_MAX_DPI_STAGES) return false;
+            if ((field == 3 || field == 17 || field == 20) && cnt > KC_M7_MAX_POLL_STAGES) return false;
+            for (size_t i=0; i<cnt; ++i) {
+                if ((field==0 || field==24) && tmp[i] > 30000) return false;
+                if (field == 0 && tmp[i] < 50) low_x |= 1u << i;
+                if (field == 24 && tmp[i] < 50) low_y |= 1u << i;
+                if ((field==3 || field==17 || field==20) && tmp[i] >= 7) invalid |= 2;
+                if (field==23 && tmp[i]>1) return false;
+                if (field==25 && tmp[i]>20) return false;
+            }
             if (strcmp(key, "dpi_values") == 0) {
                 for (size_t i = 0U; i < cnt && i < KC_M7_MAX_DPI_STAGES; ++i) {
                     uint32_t dv = tmp[i];
@@ -2823,6 +2900,8 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
                     memset(&mac, 0, sizeof(mac));
                     if (!kc_js_parse_button_obj(&js, &kb, &hm, &mac)) return false;
                     int slot = kc_m7_button_slot_for_index(kb.button_index);
+                    if (slot < 0 || (buttons & (1u << slot))) return false;
+                    buttons |= 1u << slot;
                     if (slot >= 0) {
                         out->keys[slot] = kb;
                         out->has_macro[slot] = hm && (mac.event_count > 0U);
@@ -2837,8 +2916,9 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
         } else if (strcmp(key, "sensor_angle") == 0) {
             int32_t ang = 0;
             if (!kc_js_i32(&js, &ang)) {
-                if (!kc_js_skip_value(&js, 1)) return false;
+                return false;
             } else {
+                if (ang < -30 || ang > 30) invalid |= 32;
                 if (ang < -30) ang = -30;
                 if (ang > 30) ang = 30;
                 out->base.sensor.angle = (int8_t)ang;
@@ -2846,8 +2926,28 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
         } else {
             uint32_t v = 0U;
             if (!kc_js_u32(&js, &v)) {
-                if (!kc_js_skip_value(&js, 1)) return false;
+                if (field < sizeof(fields)/sizeof(fields[0]) || !kc_js_skip_value(&js, 1)) return false;
+            } else if ((field==1 && (!v || v>5)) || (field==2 && v>=5) ||
+                       ((field==4 || field==19 || field==22) && (!v || v>6)) ||
+                       ((field==5 || field==18 || field==21) && v>=6) ||
+                       (field==6 && (!v || v>3)) || (field>=7 && field<=11 && v>1) ||
+                       (field==12 && v>20) || (field==13 && (!v || v>240)) || (field==30 && v>1)) {
+                if (field<=2) invalid |= 1;
+                else if (field<=5 || field>=17) invalid |= 2;
+                else if (field<=11) invalid |= 4;
+                else invalid |= field==12 ? 8u : 16u;
+            } else if (!strcmp(key,"source_mode")) {
+                if (v > 2) return false;
+                out->source_mode = (uint8_t)v;
+            } else if (!strcmp(key,"source_pid")) {
+                if (v>65535) return false;
+                out->source_pid=(uint16_t)v;
+            } else if (!strcmp(key,"captured_utc")) {
+                out->captured_utc=v;
+            } else if (!strcmp(key,"mapping_unavailable")) {
+                out->source_mapping_unavailable=v!=0;
             } else if (strcmp(key, "profile_current") == 0) {
+                if (v >= KC_M7_MAX_PROFILES) return false;
                 out->base.profile_current = (v < KC_M7_MAX_PROFILES) ? (uint8_t)v : 0U;
             } else if (strcmp(key, "dpi_active") == 0) {
                 for (size_t w = 0U; w < 3U; ++w) {
@@ -2894,9 +2994,11 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
             } else if (strcmp(key, "sleep_min") == 0) {
                 out->base.sleep_minutes = (v >= 1U && v <= 240U) ? (uint8_t)v : 10U;
             } else if (strcmp(key, "pair_mask") == 0) {
+                if (v > 31) invalid_pair = true;
                 uint8_t pm = (uint8_t)(v & 0x1FU);
-                out->pair_keys.mask = (pm != 0U) ? pm : 0x09U;
+                out->pair_keys.mask = pm;
             } else if (strcmp(key, "pair_hold") == 0) {
+                if (v > 255) invalid_pair = true;
                 out->pair_keys.hold_sec = (uint8_t)(v & 0xFFU);
             }
         }
@@ -2905,6 +3007,26 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
             if (js.p != js.end) {
                 return false;
             }
+            const kc_m7_polling_config_t *rates = &out->base.polling;
+            for (unsigned i = 0; i < out->base.dpi.stage_count; ++i) {
+                if ((low_x & (1u << i)) || ((seen & (1u << 23)) && lengths[23] <= i) ||
+                    (out->base.dpi.xy_independent[i] && (lengths[24] <= i || (low_y & (1u << i)))))
+                    invalid |= 1;
+            }
+            if ((seen & 7u)==7u && lengths[0]>=out->base.dpi.stage_count &&
+                out->base.dpi.active_stage[0]<out->base.dpi.stage_count) out->import_groups |= 1;
+            if (rates->has_separate) {
+                if (((seen>>17)&63u)==63u && lengths[17]>=rates->wired_count &&
+                    lengths[20]>=rates->wireless_count && rates->wired_active<rates->wired_count &&
+                    rates->wireless_active<rates->wireless_count) out->import_groups |= 2;
+            } else if (((seen>>3)&7u)==7u && lengths[3]>=rates->stage_count &&
+                       rates->active_stage[0]<rates->stage_count) out->import_groups |= 2;
+            if (((seen>>6)&63u)==63u) out->import_groups |= 4;
+            out->import_groups |= ((seen>>12)&7u)<<3;
+            out->import_groups &= ~invalid;
+            out->complete_mapping = buttons == ((1u<<KC_M7_BUTTON_COUNT)-1) && !out->source_mapping_unavailable;
+            out->complete_per_key = lengths[25]>=5;
+            out->complete_pair = !invalid_pair && ((seen>>15)&3u)==3u;
             for (size_t w = 0U; w < 3U; ++w) {
                 if (out->base.dpi.active_stage[w] >= out->base.dpi.stage_count) {
                     out->base.dpi.active_stage[w] = 0U;

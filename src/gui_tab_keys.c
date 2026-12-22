@@ -600,10 +600,10 @@ bool kc_gui_keys_create_page(kc_gui_app_t *app) {
     ShowWindow(lv, SW_HIDE);
 
     kc_mk3(p2, hi, app->font_section, L"STATIC", L"No button selected", 0, 0, IDC_KEY_CURRENT);
-    kc_mk3(p2, hi, app->font_small, L"STATIC", L"Click any button on the Keychron M7 8K diagram to view or remap its action.",
+    kc_mk3(p2, hi, app->font_small, L"STATIC", L"Choose a button above or on the mouse to see its current assignment and edit it.",
            SS_NOPREFIX, 0, IDC_KEY_LOCK_HINT);
     kc_mk3(p2, hi, fui, L"STATIC", L"Category:", 0, 0, 952);
-    HWND cb_cat = kc_mk3(p2, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_KEY_CAT_CB);
+    HWND cb_cat = kc_mk3(p2, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_KEY_CAT_CB);
     kc_theme_attach_combo(cb_cat, app);
     kc_t3_fill_categories(cb_cat);
 
@@ -617,10 +617,10 @@ bool kc_gui_keys_create_page(kc_gui_app_t *app) {
     }
 
     kc_mk3(p2, hi, fui, L"STATIC", L"Action:", 0, 0, IDC_KEY_LBL1);
-    HWND cb1 = kc_mk3(p2, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_KEY_OPT1_CB);
+    HWND cb1 = kc_mk3(p2, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_KEY_OPT1_CB);
     kc_theme_attach_combo(cb1, app);
     kc_mk3(p2, hi, fui, L"STATIC", L"Key 2:", 0, 0, IDC_KEY_LBL2);
-    HWND cb2 = kc_mk3(p2, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_KEY_OPT2_CB);
+    HWND cb2 = kc_mk3(p2, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_KEY_OPT2_CB);
     kc_theme_attach_combo(cb2, app);
     kc_mk3(p2, hi, fui, L"STATIC", L"Repeats:", 0, 0, IDC_KEY_LBL3);
     HWND er = kc_mk3(p2, hi, fui, L"EDIT", L"50", ES_NUMBER | ES_CENTER | WS_BORDER | WS_TABSTOP, 0, IDC_KEY_GAME_RATE);
@@ -635,12 +635,12 @@ bool kc_gui_keys_create_page(kc_gui_app_t *app) {
     kc_theme_attach_button(kc_mk3(p2, hi, fui, L"BUTTON", L"Open Macros...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_KEY_EDIT_MAC),
                            app, KC_BTN_SECONDARY);
 
-    kc_theme_attach_toggle(kc_mk3(p2, hi, fui, L"BUTTON", L"Unlock Left-Click configuration",
+    kc_theme_attach_toggle(kc_mk3(p2, hi, fui, L"BUTTON", L"Allow left-click remapping",
                                   BS_AUTOCHECKBOX | WS_TABSTOP, 0, IDC_KEY_UNLOCK_LEFT),
                            app);
     kc_theme_attach_button(kc_mk3(p2, hi, fb, L"BUTTON", L"Apply to Button", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_KEY_APPLY),
                            app, KC_BTN_PRIMARY);
-    kc_theme_attach_button(kc_mk3(p2, hi, fui, L"BUTTON", L"Reset All Keys", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_KEY_RESET_ALL),
+    kc_theme_attach_button(kc_mk3(p2, hi, fui, L"BUTTON", L"Reset all buttons", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_KEY_RESET_ALL),
                            app, KC_BTN_DANGER);
 
     return true;
@@ -650,7 +650,7 @@ void kc_gui_keys_layout(kc_gui_app_t *app, const RECT *rc) {
     int w = rc->right - rc->left;
     int h = rc->bottom - rc->top;
     int m = kc_scale(app, 18);
-    int my = kc_scale(app, 14);
+    int my = kc_sections_layout(app, 2, w);
     int cgap = kc_scale(app, 14);
     int inner_w = w - 2 * m;
     int left_w = (inner_w * 56) / 100;
@@ -667,15 +667,14 @@ void kc_gui_keys_layout(kc_gui_app_t *app, const RECT *rc) {
     }
     int right_x = m + left_w + cgap;
 
-    int box_h = h - 2 * my;
+    int box_h = h - my - kc_scale(app, 14);
     int min_bh = kc_scale(app, 380);
     if (box_h < min_bh) box_h = min_bh;
 
     app->page_card_count[2] = 2;
-    app->page_has_seg_track[2] = false;
     app->page_cards[2][0].rc = (RECT){m, my, m + left_w, my + box_h};
     wcsncpy(app->page_cards[2][0].title, L"Keychron M7 8K", 95);
-    wcsncpy(app->page_cards[2][0].subtitle, L"Click any button to edit", 63);
+    wcsncpy(app->page_cards[2][0].subtitle, L"Select above or on the mouse", 63);
     app->page_cards[2][1].rc = (RECT){right_x, my, right_x + right_w, my + box_h};
     wcsncpy(app->page_cards[2][1].title, L"Button Assignment", 95);
     app->page_cards[2][1].subtitle[0] = L'\0';
@@ -762,6 +761,7 @@ void kc_gui_keys_sync(kc_gui_app_t *app) {
         app->selected_btn_slot = -1;
     }
 
+    kc_sections_keys_sync(app);
     SendMessageW(kc_t3(app, IDC_KEY_UNLOCK_LEFT), BM_SETCHECK,
                  app->library.left_click_lock ? BST_UNCHECKED : BST_CHECKED, 0);
 
@@ -1490,8 +1490,9 @@ bool kc_gui_keys_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
     }
 
     if (id == IDC_KEY_RESET_ALL && code == BN_CLICKED) {
-        if (MessageBoxW(app->hwnd, L"Restore all 8 buttons in the active profile to factory defaults?",
-                        L"Reset All Buttons", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+        if (kc_pop_confirm(app->hwnd, KC_TONE_WARN, L"Reset all buttons?",
+                           L"All 8 buttons in the active profile return to their factory assignments. Other profiles stay as they are.",
+                           L"Reset buttons", L"Cancel")) {
             kc_gui_job_t job;
             memset(&job, 0, sizeof(job));
             job.kind = KC_JOB_RESET;
@@ -1520,8 +1521,8 @@ bool kc_gui_keys_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         if (cat == CAT_MACRO) {
             int mi = (s1 >= 0) ? (int)d1 : -1;
             if (mi < 0 || mi >= (int)app->library.count || app->library.macros[mi].event_count == 0U) {
-                MessageBoxW(app->hwnd, L"Select a non-empty saved macro first (create one in the Macros tab).",
-                            L"Macro Required", MB_OK | MB_ICONWARNING);
+                kc_pop_message(app->hwnd, L"Select a non-empty saved macro first (create one in the Macros tab).",
+                            L"Choose a macro", MB_OK | MB_ICONWARNING);
                 return true;
             }
             if (!kc_gui_confirm_left_click_change(app, btns[slot].hw_index, false)) {
@@ -1530,8 +1531,8 @@ bool kc_gui_keys_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
             kc_gui_job_t job;
             memset(&job, 0, sizeof(job));
             if (!kc_m7_prepare_macro_for_tx(&app->library.macros[mi], &job.macro)) {
-                MessageBoxW(app->hwnd, L"Fixed interval macros require at least one key or mouse action.",
-                            L"Macro Has No Actions", MB_OK | MB_ICONWARNING);
+                kc_pop_message(app->hwnd, L"Fixed interval macros require at least one key or mouse action.",
+                            L"Macro has no actions", MB_OK | MB_ICONWARNING);
                 return true;
             }
             job.kind = KC_JOB_WRITE_MACRO;
@@ -1559,8 +1560,8 @@ bool kc_gui_keys_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
                 next_b.kb_keys[0] = (uint8_t)d1;
                 next_b.kb_keys[1] = (uint8_t)d2;
                 if (next_b.modifiers == 0U && next_b.kb_keys[0] == 0U && next_b.kb_keys[1] == 0U) {
-                    MessageBoxW(app->hwnd, L"Select a key or at least one modifier for Keyboard binding.",
-                                L"Key Required", MB_OK | MB_ICONWARNING);
+                    kc_pop_message(app->hwnd, L"Select a key or at least one modifier for Keyboard binding.",
+                                L"Choose a key", MB_OK | MB_ICONWARNING);
                     return true;
                 }
                 break;
@@ -1610,6 +1611,17 @@ bool kc_gui_keys_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
                 break;
         }
 
+        if (next_b.fun_type==KC_M7_FUN_KEYBOARD) {
+            for (unsigned i=0;i<KC_M7_BUTTON_COUNT;i++) {
+                const kc_m7_key_binding_t *other=&app->dev.snap.keys[i];
+                if (other->button_index!=next_b.button_index && other->fun_type==KC_M7_FUN_KEYBOARD &&
+                    other->modifiers==next_b.modifiers && !memcmp(other->kb_keys,next_b.kb_keys,sizeof(next_b.kb_keys))) {
+                    if (!kc_pop_confirm(app->hwnd, KC_TONE_ASK, L"Use this shortcut twice?",
+                                        L"Another button already sends this shortcut.", L"Assign here too", L"Cancel")) return true;
+                    break;
+                }
+            }
+        }
         bool keeps_lc = kc_slot_provides_left_click(next_b.button_index, &next_b);
         if (!kc_gui_confirm_left_click_change(app, next_b.button_index, keeps_lc)) {
             return true;

@@ -46,6 +46,7 @@ static void kc_t4_populate_steps(kc_gui_app_t *app, int select_row) {
         return;
     }
 
+    unsigned elapsed=0;
     for (uint16_t i = 0U; i < m->event_count; ++i) {
         const kc_m7_macro_event_t *ev = &m->events[i];
         wchar_t num_w[12], type_w[24], act_w[24], det_w[64];
@@ -80,7 +81,14 @@ static void kc_t4_populate_steps(kc_gui_app_t *app, int select_row) {
         ListView_InsertItem(lv, &item);
         ListView_SetItemText(lv, (int)i, 1, type_w);
         ListView_SetItemText(lv, (int)i, 2, act_w);
-        ListView_SetItemText(lv, (int)i, 3, det_w);
+        wchar_t timing[96];
+        if (ev->kind==KC_M7_MEV_DELAY && m->fixed_delay_ms)
+            swprintf(timing,96,L"%ls (skipped)",det_w);
+        else {
+            swprintf(timing,96,L"+%u ms   %ls",elapsed,det_w);
+            elapsed+=ev->kind==KC_M7_MEV_DELAY?ev->value:m->fixed_delay_ms;
+        }
+        ListView_SetItemText(lv, (int)i, 3, timing);
     }
 
     if (select_row >= 0 && select_row < (int)m->event_count) {
@@ -99,7 +107,7 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app) {
                      LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT |
                      LBS_NOTIFY | WS_VSCROLL | WS_BORDER | WS_TABSTOP,
                      0, IDC_MAC_LIST);
-    SendMessageW(lb, LB_SETITEMHEIGHT, 0, (LPARAM)kc_scale(app, 30));
+    SendMessageW(lb, LB_SETITEMHEIGHT, 0, (LPARAM)kc_scale(app, 48));
     kc_theme_attach_edit(lb, app);
 
     HWND name_ed = kc_mk4(p3, hi, fui, L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 0, IDC_MAC_NAME_ED);
@@ -110,7 +118,7 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app) {
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Delete", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_DELETE), app, KC_BTN_DANGER);
 
     kc_mk4(p3, hi, fui, L"STATIC", L"Import from mouse button:", 0, 0, 961);
-    HWND cb_imp = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_MAC_IMP_CB);
+    HWND cb_imp = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_MAC_IMP_CB);
     kc_theme_attach_combo(cb_imp, app);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Read Button", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_IMP_BTN), app, KC_BTN_SECONDARY);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Export...", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_EXP_PACK), app, KC_BTN_SECONDARY);
@@ -129,9 +137,9 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app) {
     col.pszText = (LPWSTR)L"#";      col.cx = kc_scale(app, 42);  ListView_InsertColumn(lv, 0, &col);
     col.pszText = (LPWSTR)L"Type";   col.cx = kc_scale(app, 92);  ListView_InsertColumn(lv, 1, &col);
     col.pszText = (LPWSTR)L"Action"; col.cx = kc_scale(app, 84);  ListView_InsertColumn(lv, 2, &col);
-    col.pszText = (LPWSTR)L"Detail"; col.cx = kc_scale(app, 280); ListView_InsertColumn(lv, 3, &col);
+    col.pszText = (LPWSTR)L"Timeline / detail"; col.cx = kc_scale(app, 280); ListView_InsertColumn(lv, 3, &col);
 
-    HWND cb_key = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_MAC_KEY_CB);
+    HWND cb_key = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_MAC_KEY_CB);
     kc_theme_attach_combo(cb_key, app);
     size_t kn = 0U;
     const kc_m7_hid_key_desc_t *keys = kc_m7_hid_keys(&kn);
@@ -143,15 +151,15 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app) {
     }
     SendMessageW(cb_key, CB_SETCURSEL, 0, 0);
 
-    HWND cb_ka = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, IDC_MAC_KACT_CB);
+    HWND cb_ka = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_TABSTOP, 0, IDC_MAC_KACT_CB);
     kc_theme_attach_combo(cb_ka, app);
-    SendMessageW(cb_ka, CB_ADDSTRING, 0, (LPARAM)L"Tap (Down+Up)");
-    SendMessageW(cb_ka, CB_ADDSTRING, 0, (LPARAM)L"Key Down");
-    SendMessageW(cb_ka, CB_ADDSTRING, 0, (LPARAM)L"Key Up");
+    SendMessageW(cb_ka, CB_ADDSTRING, 0, (LPARAM)L"Tap");
+    SendMessageW(cb_ka, CB_ADDSTRING, 0, (LPARAM)L"Press");
+    SendMessageW(cb_ka, CB_ADDSTRING, 0, (LPARAM)L"Release");
     SendMessageW(cb_ka, CB_SETCURSEL, 0, 0);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"+ Add Key", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_ADD_KEY), app, KC_BTN_SECONDARY);
 
-    HWND cb_mb = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, IDC_MAC_MBTN_CB);
+    HWND cb_mb = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_TABSTOP, 0, IDC_MAC_MBTN_CB);
     kc_theme_attach_combo(cb_mb, app);
     static const struct { uint16_t mask; const wchar_t *txt; } k_mbtns[7] = {
         {1U,     L"Left Click"},
@@ -168,25 +176,26 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app) {
     }
     SendMessageW(cb_mb, CB_SETCURSEL, 0, 0);
 
-    HWND cb_ma = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, IDC_MAC_MACT_CB);
+    HWND cb_ma = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_TABSTOP, 0, IDC_MAC_MACT_CB);
     kc_theme_attach_combo(cb_ma, app);
-    SendMessageW(cb_ma, CB_ADDSTRING, 0, (LPARAM)L"Click (Down+Up)");
-    SendMessageW(cb_ma, CB_ADDSTRING, 0, (LPARAM)L"Mouse Down");
-    SendMessageW(cb_ma, CB_ADDSTRING, 0, (LPARAM)L"Mouse Up");
+    SendMessageW(cb_ma, CB_ADDSTRING, 0, (LPARAM)L"Click");
+    SendMessageW(cb_ma, CB_ADDSTRING, 0, (LPARAM)L"Press");
+    SendMessageW(cb_ma, CB_ADDSTRING, 0, (LPARAM)L"Release");
     SendMessageW(cb_ma, CB_SETCURSEL, 0, 0);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"+ Add Mouse", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_ADD_MOU), app, KC_BTN_SECONDARY);
 
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Set delay (ms)", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_SET_DELAY), app, KC_BTN_SECONDARY);
     HWND ed_dly = kc_mk4(p3, hi, fui, L"EDIT", L"50", ES_NUMBER | ES_CENTER | WS_BORDER | WS_TABSTOP, 0, IDC_MAC_DLY_ED);
     kc_theme_attach_edit(ed_dly, app);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"+ Delay", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_ADD_DLY), app, KC_BTN_SECONDARY);
     kc_theme_attach_button(kc_mk4(p3, hi, fb, L"BUTTON", L"Record Keys", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_RECORD), app, KC_BTN_TONAL);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Up", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_UP), app, KC_BTN_SUBTLE);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Down", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_DOWN), app, KC_BTN_SUBTLE);
-    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Del Step", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_DEL_STEP), app, KC_BTN_DANGER);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Delete", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_DEL_STEP), app, KC_BTN_DANGER);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Clear", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_CLR_STEP), app, KC_BTN_DANGER);
 
-    kc_mk4(p3, hi, fui, L"STATIC", L"Loop Mode:", 0, 0, 963);
-    HWND cb_loop = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, IDC_MAC_LOOP_CB);
+    kc_mk4(p3, hi, fui, L"STATIC", L"Loop mode", 0, 0, 963);
+    HWND cb_loop = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_TABSTOP, 0, IDC_MAC_LOOP_CB);
     kc_theme_attach_combo(cb_loop, app);
     SendMessageW(cb_loop, CB_ADDSTRING, 0, (LPARAM)L"Repeat N times");
     SendMessageW(cb_loop, CB_ADDSTRING, 0, (LPARAM)L"Repeat while held");
@@ -194,20 +203,21 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app) {
     SendMessageW(cb_loop, CB_ADDSTRING, 0, (LPARAM)L"Toggle (double-press)");
     SendMessageW(cb_loop, CB_SETCURSEL, 0, 0);
 
-    kc_mk4(p3, hi, fui, L"STATIC", L"Count:", 0, 0, 964);
+    kc_mk4(p3, hi, fui, L"STATIC", L"Repeat count", 0, 0, 964);
     HWND ed_lcnt = kc_mk4(p3, hi, fui, L"EDIT", L"1", ES_NUMBER | ES_CENTER | WS_BORDER | WS_TABSTOP, 0, IDC_MAC_LCNT_ED);
     kc_theme_attach_edit(ed_lcnt, app);
 
-    HWND cb_dm = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, IDC_MAC_DMODE_CB);
+    kc_mk4(p3, hi, fui, L"STATIC", L"Delay (ms)", 0, 0, 966);
+    HWND cb_dm = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_TABSTOP, 0, IDC_MAC_DMODE_CB);
     kc_theme_attach_combo(cb_dm, app);
     SendMessageW(cb_dm, CB_ADDSTRING, 0, (LPARAM)L"Use step delays");
-    SendMessageW(cb_dm, CB_ADDSTRING, 0, (LPARAM)L"Fixed interval (ms):");
+    SendMessageW(cb_dm, CB_ADDSTRING, 0, (LPARAM)L"Fixed interval");
     SendMessageW(cb_dm, CB_SETCURSEL, 0, 0);
     HWND ed_fdly = kc_mk4(p3, hi, fui, L"EDIT", L"200", ES_NUMBER | ES_CENTER | WS_BORDER | WS_TABSTOP, 0, IDC_MAC_FDLY_ED);
     kc_theme_attach_edit(ed_fdly, app);
 
-    kc_mk4(p3, hi, fui, L"STATIC", L"Bind to button:", 0, 0, 965);
-    HWND cb_tgt = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, IDC_MAC_TGT_CB);
+    kc_mk4(p3, hi, fui, L"STATIC", L"Bind to button", 0, 0, 965);
+    HWND cb_tgt = kc_mk4(p3, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_MAC_TGT_CB);
     kc_theme_attach_combo(cb_tgt, app);
 
     size_t bcnt = 0U;
@@ -223,6 +233,8 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app) {
     SendMessageW(cb_imp, CB_SETCURSEL, 5, 0); /* Default Thumb Button (hw_index 7) */
     SendMessageW(cb_tgt, CB_SETCURSEL, 5, 0);
 
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Undo", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_UNDO), app, KC_BTN_SECONDARY);
+    kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Redo", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_REDO), app, KC_BTN_SECONDARY);
     kc_theme_attach_button(kc_mk4(p3, hi, fui, L"BUTTON", L"Save Library", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_SAVE_LIB), app, KC_BTN_SECONDARY);
     kc_theme_attach_button(kc_mk4(p3, hi, fb, L"BUTTON", L"Write to Mouse", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_MAC_WRITE_DEV), app, KC_BTN_PRIMARY);
 
@@ -233,7 +245,7 @@ void kc_gui_macros_on_dpi_changed(const kc_gui_app_t *app) {
     if (!app || !app->tab_pages[3]) return;
     HWND lb = kc_t4(app, IDC_MAC_LIST);
     if (lb) {
-        SendMessageW(lb, LB_SETITEMHEIGHT, 0, (LPARAM)kc_scale(app, 30));
+        SendMessageW(lb, LB_SETITEMHEIGHT, 0, (LPARAM)kc_scale(app, 48));
     }
 }
 
@@ -280,18 +292,19 @@ bool kc_gui_macros_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis)
         const kc_m7_macro_t *m = &app->library.macros[idx];
         wchar_t name_w[80], cnt_w[24];
         kc_gui_utf8_to_wide(m->name, name_w, 80);
-        _snwprintf(cnt_w, 24, L"%u steps", (unsigned)m->event_count);
+        _snwprintf(cnt_w, 24, L"%u step%ls", (unsigned)m->event_count, m->event_count == 1 ? L"" : L"s");
         cnt_w[23] = L'\0';
 
         SetBkMode(mem, TRANSPARENT);
         HFONT of = (HFONT)SelectObject(mem, app->font_small);
         SetTextColor(mem, sel ? th->accent : th->text_muted);
-        RECT crc = {w - kc_scale(app, 76), 0, w - kc_scale(app, 10), h};
-        DrawTextW(mem, cnt_w, -1, &crc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        int inset = kc_scale(app, 10);
+        RECT crc = {inset, h / 2, w - inset, h - kc_scale(app, 2)};
+        DrawTextW(mem, cnt_w, -1, &crc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
         SelectObject(mem, sel ? app->font_bold : app->font_ui);
         SetTextColor(mem, th->text_primary);
-        RECT nrc = {kc_scale(app, 10), 0, crc.left - kc_scale(app, 6), h};
+        RECT nrc = {inset, kc_scale(app, 2), w - inset, h / 2};
         DrawTextW(mem, name_w, -1, &nrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         SelectObject(mem, of);
     }
@@ -328,12 +341,14 @@ static void kc_t4_apply_subtab_vis(const kc_gui_app_t *app) {
     ShowWindow(kc_t4(app, IDC_MAC_MACT_CB), s0);
     ShowWindow(kc_t4(app, IDC_MAC_ADD_MOU), s0);
     ShowWindow(kc_t4(app, IDC_MAC_DLY_ED), s0);
+    ShowWindow(kc_t4(app, IDC_MAC_SET_DELAY), s0);
     ShowWindow(kc_t4(app, IDC_MAC_ADD_DLY), s0);
 
     ShowWindow(kc_t4(app, 963), s1);
     ShowWindow(kc_t4(app, IDC_MAC_LOOP_CB), s1);
     ShowWindow(kc_t4(app, 964), s1);
     ShowWindow(kc_t4(app, IDC_MAC_LCNT_ED), s1);
+    ShowWindow(kc_t4(app, 966), s1);
     ShowWindow(kc_t4(app, IDC_MAC_DMODE_CB), s1);
     ShowWindow(kc_t4(app, IDC_MAC_FDLY_ED), s1);
     ShowWindow(kc_t4(app, 965), s1);
@@ -344,7 +359,7 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
     int w = rc->right - rc->left;
     int h = rc->bottom - rc->top;
     int m = kc_scale(app, 18);
-    int my = kc_scale(app, 14);
+    int my = kc_sections_layout(app, 3, w);
     int cgap = kc_scale(app, 14);
     int left_w = (w * 27) / 100;
     int min_lw = kc_scale(app, 264);
@@ -355,7 +370,7 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
     int right_w = w - right_x - m;
     int min_rw = kc_scale(app, 420);
     if (right_w < min_rw) right_w = min_rw;
-    int box_h = h - 2 * my;
+    int box_h = h - my - kc_scale(app, 14);
     int min_bh = kc_scale(app, 380);
     if (box_h < min_bh) box_h = min_bh;
 
@@ -395,30 +410,23 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
     MoveWindow(kc_t4(app, IDC_MAC_EXP_PACK), lx, ly, pkw, kc_scale(app, 28), TRUE);
     MoveWindow(kc_t4(app, IDC_MAC_IMP_PACK), lx + lw - pkw, ly, pkw, kc_scale(app, 28), TRUE);
 
-    /* Right card: Segmented Pill Sub-Tab Bar INSIDE card header area */
+    /* Editor controls below the page-wide section row */
     int rx = right_x + kc_scale(app, 18);
     int rw = right_w - kc_scale(app, 36);
-    int seg_y = my + kc_scale(app, 48);
-    int seg_h = kc_scale(app, 34);
-    int seg_pad = kc_scale(app, 3);
-    int sbw = kc_scale(app, 148);
-    int stw = sbw * 2 + seg_pad * 2 + kc_scale(app, 4);
-    app->page_has_seg_track[3] = true;
-    app->page_seg_in_card[3] = true;
-    app->page_seg_track[3] = (RECT){rx, seg_y, rx + stw, seg_y + seg_h};
-    MoveWindow(kc_t4(app, IDC_SEG_T4_STEPS), rx + seg_pad, seg_y + seg_pad, sbw, seg_h - seg_pad * 2, TRUE);
-    MoveWindow(kc_t4(app, IDC_SEG_T4_PLAY), rx + seg_pad + sbw + kc_scale(app, 4), seg_y + seg_pad, sbw, seg_h - seg_pad * 2, TRUE);
-
     int g6 = kc_scale(app, 6);
     int foot_y = my + box_h - kc_scale(app, 46);
     int save_w = kc_scale(app, 114);
-    int write_w = kc_scale(app, 162);
+    int write_w = kc_scale(app, 142);
+    int history_w = (rw - save_w - write_w - 3*g6) / 2;
+    if (history_w > kc_scale(app, 74)) history_w = kc_scale(app, 74);
+    MoveWindow(kc_t4(app, IDC_MAC_UNDO), rx, foot_y, history_w, kc_scale(app, 30), TRUE);
+    MoveWindow(kc_t4(app, IDC_MAC_REDO), rx + history_w + g6, foot_y, history_w, kc_scale(app, 30), TRUE);
     MoveWindow(kc_t4(app, IDC_MAC_SAVE_LIB), rx + rw - save_w - write_w - g6, foot_y, save_w, kc_scale(app, 30), TRUE);
     MoveWindow(kc_t4(app, IDC_MAC_WRITE_DEV), rx + rw - write_w, foot_y, write_w, kc_scale(app, 30), TRUE);
 
     if (app->subtab_macros == 0) {
         /* Steps & Record sub-tab */
-        int tb_y = seg_y + seg_h + kc_scale(app, 12);
+        int tb_y = my + kc_scale(app, 48);
         int rec_w = kc_scale(app, 124);
         int smw = kc_scale(app, 64);
         int del_w = kc_scale(app, 76);
@@ -461,6 +469,8 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
         int c2w = av - c1w;
         MoveWindow(kc_t4(app, IDC_MAC_KEY_CB), rx, ry, c1w, kc_scale(app, 220), TRUE);
         MoveWindow(kc_t4(app, IDC_MAC_KACT_CB), rx + c1w + g6, ry, c2w, kc_scale(app, 120), TRUE);
+        MoveWindow(kc_t4(app, IDC_MAC_SET_DELAY), rx + rw - dly_btn_w - g6 - dly_ed_w, ry - 1,
+                   dly_btn_w + g6 + dly_ed_w, kc_scale(app, 28), TRUE);
         MoveWindow(kc_t4(app, IDC_MAC_ADD_KEY), rx + c1w + c2w + 2 * g6, ry - 1, add_w, kc_scale(app, 28), TRUE);
 
         ry += kc_scale(app, 36);
@@ -471,7 +481,7 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
         MoveWindow(kc_t4(app, IDC_MAC_ADD_DLY), rx + rw - dly_btn_w, ry - 1, dly_btn_w, kc_scale(app, 28), TRUE);
     } else {
         /* Playback & Bind sub-tab: spacious calm form */
-        int fy = seg_y + seg_h + kc_scale(app, 32);
+        int fy = my + kc_scale(app, 58);
         int flw = kc_scale(app, 124);
         int fcb_w = kc_scale(app, 240);
         if (fcb_w > rw - flw - kc_scale(app, 10)) fcb_w = rw - flw - kc_scale(app, 10);
@@ -482,6 +492,7 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
         MoveWindow(kc_t4(app, 964), rx, fy + kc_scale(app, 5), flw, kc_scale(app, 20), TRUE);
         MoveWindow(kc_t4(app, IDC_MAC_LCNT_ED), rx + flw + g6, fy, kc_scale(app, 76), kc_scale(app, 28), TRUE);
         fy += kc_scale(app, 42);
+        MoveWindow(kc_t4(app, 966), rx, fy + kc_scale(app, 5), flw, kc_scale(app, 20), TRUE);
         MoveWindow(kc_t4(app, IDC_MAC_DMODE_CB), rx + flw + g6, fy, kc_scale(app, 180), kc_scale(app, 120), TRUE);
         MoveWindow(kc_t4(app, IDC_MAC_FDLY_ED), rx + flw + g6 + kc_scale(app, 188), fy, kc_scale(app, 76), kc_scale(app, 28), TRUE);
         fy += kc_scale(app, 48);
@@ -502,7 +513,10 @@ static void kc_t4_sync_mouse_action_enable(const kc_gui_app_t *app, bool have_m)
     EnableWindow(kc_t4(app, IDC_MAC_MACT_CB), have_m && !is_scroll);
 }
 
+static void sync_history(kc_gui_app_t *a);
 void kc_gui_macros_sync(kc_gui_app_t *app) {
+    sync_history(app);
+    InvalidateRect(kc_t4(app, IDC_SEG_T4_STEPS), NULL, FALSE);
     HWND lb = kc_t4(app, IDC_MAC_LIST);
     bool prev = app->suppressing_sync;
     app->suppressing_sync = true;
@@ -552,6 +566,7 @@ void kc_gui_macros_sync(kc_gui_app_t *app) {
     kc_t4_sync_mouse_action_enable(app, have_m);
     EnableWindow(kc_t4(app, IDC_MAC_ADD_MOU), have_m);
     EnableWindow(kc_t4(app, IDC_MAC_DLY_ED), have_m);
+    EnableWindow(kc_t4(app, IDC_MAC_SET_DELAY), have_m && !app->recording_macro);
     EnableWindow(kc_t4(app, IDC_MAC_ADD_DLY), have_m);
     EnableWindow(kc_t4(app, IDC_MAC_RECORD), have_m);
     EnableWindow(kc_t4(app, IDC_MAC_UP), have_m);
@@ -608,9 +623,9 @@ static void kc_t4_stop_recording(kc_gui_app_t *app) {
 
 static void kc_t4_save_or_warn(kc_gui_app_t *app) {
     if (!kc_gui_save_library(&app->library)) {
-        MessageBoxW(app ? app->hwnd : NULL,
+        kc_pop_message(app ? app->hwnd : NULL,
                     L"Failed to save macro library to AppData.",
-                    L"Save Error", MB_OK | MB_ICONWARNING);
+                    L"Macros not saved", MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -680,8 +695,8 @@ void kc_gui_macros_on_device_macro_loaded(kc_gui_app_t *app, const kc_m7_macro_t
         return;
     }
     if (app->library.count >= KC_M7_MAX_MACROS) {
-        MessageBoxW(app->hwnd, L"Macro library is full (32 macros max). Delete one first.",
-                    L"Library Full", MB_OK | MB_ICONWARNING);
+        kc_pop_message(app->hwnd, L"Macro library is full (32 macros max). Delete one first.",
+                    L"Macro library is full", MB_OK | MB_ICONWARNING);
         return;
     }
     uint8_t idx = app->library.count++;
@@ -690,7 +705,7 @@ void kc_gui_macros_on_device_macro_loaded(kc_gui_app_t *app, const kc_m7_macro_t
     kc_t4_save_or_warn(app);
 }
 
-bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl) {
+static bool macro_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl) {
     (void)ctrl;
     if (!app || app->suppressing_sync) {
         return false;
@@ -731,7 +746,7 @@ bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
         kc_t4_stop_recording(app);
         kc_t4_read_footer_into_macro(app, kc_cur_macro(app));
         if (app->library.count >= KC_M7_MAX_MACROS) {
-            MessageBoxW(app->hwnd, L"Maximum 32 saved macros reached.", L"Limit Reached", MB_OK | MB_ICONWARNING);
+            kc_pop_message(app->hwnd, L"Maximum 32 saved macros reached.", L"Macro library is full", MB_OK | MB_ICONWARNING);
             return true;
         }
         kc_m7_macro_t *m = &app->library.macros[app->library.count];
@@ -815,8 +830,8 @@ bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
         int act = (int)SendMessageW(kc_t4(app, IDC_MAC_KACT_CB), CB_GETCURSEL, 0, 0);
         uint32_t needed = (act == 0) ? 2U : 1U;
         if ((uint32_t)m->event_count + needed > KC_M7_MAX_MACRO_EVENTS) {
-            MessageBoxW(app->hwnd, L"Not enough space in macro (200-event hardware limit).",
-                        L"Macro Full", MB_OK | MB_ICONWARNING);
+            kc_pop_message(app->hwnd, L"Not enough space in macro (200-event hardware limit).",
+                        L"Macro is full", MB_OK | MB_ICONWARNING);
             return true;
         }
         if (act == 0) {
@@ -844,8 +859,8 @@ bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
         uint16_t val = (uint16_t)SendMessageW(cbm, CB_GETITEMDATA, (WPARAM)sm, 0);
         if ((val & 0x100U) != 0U) {
             if ((uint32_t)m->event_count + 1U > KC_M7_MAX_MACRO_EVENTS) {
-                MessageBoxW(app->hwnd, L"Macro has reached the 200-event hardware limit.",
-                            L"Macro Full", MB_OK | MB_ICONWARNING);
+                kc_pop_message(app->hwnd, L"Macro has reached the 200-event hardware limit.",
+                            L"Macro is full", MB_OK | MB_ICONWARNING);
                 return true;
             }
             kc_t4_append_event(m, KC_M7_MEV_MOUSE_SCROLL, true, (uint16_t)(val & 1U));
@@ -853,8 +868,8 @@ bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
             int act = (int)SendMessageW(kc_t4(app, IDC_MAC_MACT_CB), CB_GETCURSEL, 0, 0);
             uint32_t needed = (act == 0) ? 2U : 1U;
             if ((uint32_t)m->event_count + needed > KC_M7_MAX_MACRO_EVENTS) {
-                MessageBoxW(app->hwnd, L"Not enough space in macro (200-event hardware limit).",
-                            L"Macro Full", MB_OK | MB_ICONWARNING);
+                kc_pop_message(app->hwnd, L"Not enough space in macro (200-event hardware limit).",
+                            L"Macro is full", MB_OK | MB_ICONWARNING);
                 return true;
             }
             if (act == 0) {
@@ -868,13 +883,30 @@ bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
         return true;
     }
 
+    if (id == IDC_MAC_SET_DELAY && code == BN_CLICKED) {
+        kc_m7_macro_t *m = kc_cur_macro(app);
+        int row = kc_t4_selected_step(app);
+        if (!m || row < 0 || row >= m->event_count || m->events[row].kind != KC_M7_MEV_DELAY) {
+            kc_gui_set_status(app, L"Select a delay in the timeline, enter milliseconds, then choose Set delay.");
+            return true;
+        }
+        BOOL ok;
+        UINT ms = GetDlgItemInt(app->tab_pages[3], IDC_MAC_DLY_ED, &ok, FALSE);
+        if (!ok || ms < 1 || ms > 60000) {
+            kc_gui_set_status(app, L"Delay must be between 1 and 60000 ms.");
+            return true;
+        }
+        m->events[row].value = (uint16_t)ms;
+        kc_t4_populate_steps(app, row);
+        return true;
+    }
     if (id == IDC_MAC_ADD_DLY && code == BN_CLICKED) {
         kc_m7_macro_t *m = kc_cur_macro(app);
         if (!m) return true;
         kc_t4_read_footer_into_macro(app, m);
         if ((uint32_t)m->event_count + 1U > KC_M7_MAX_MACRO_EVENTS) {
-            MessageBoxW(app->hwnd, L"Macro has reached the 200-event hardware limit.",
-                        L"Macro Full", MB_OK | MB_ICONWARNING);
+            kc_pop_message(app->hwnd, L"Macro has reached the 200-event hardware limit.",
+                        L"Macro is full", MB_OK | MB_ICONWARNING);
             return true;
         }
         wchar_t dbuf[16] = L"";
@@ -972,8 +1004,8 @@ bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
             kc_gui_set_status(app, L"Macro library saved locally.");
         } else {
             kc_gui_set_status(app, L"Failed to save macro library.");
-            MessageBoxW(app->hwnd, L"Failed to save macro library to AppData.",
-                        L"Save Error", MB_OK | MB_ICONWARNING);
+            kc_pop_message(app->hwnd, L"Failed to save macro library to AppData.",
+                        L"Macros not saved", MB_OK | MB_ICONWARNING);
         }
         return true;
     }
@@ -1023,8 +1055,8 @@ bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
                 msg[95] = L'\0';
                 kc_gui_set_status(app, msg);
             } else {
-                MessageBoxW(app->hwnd, L"Macro library is full (max 32 macros).",
-                            L"Library Full", MB_OK | MB_ICONWARNING);
+                kc_pop_message(app->hwnd, L"Macro library is full (max 32 macros).",
+                            L"Macro library is full", MB_OK | MB_ICONWARNING);
             }
         }
         free(pack);
@@ -1035,8 +1067,8 @@ bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
         kc_t4_stop_recording(app);
         kc_m7_macro_t *m = kc_cur_macro(app);
         if (!m || m->event_count == 0U) {
-            MessageBoxW(app->hwnd, L"Add at least one action to the macro first.",
-                        L"Empty Macro", MB_OK | MB_ICONWARNING);
+            kc_pop_message(app->hwnd, L"Add at least one action to the macro first.",
+                        L"Macro is empty", MB_OK | MB_ICONWARNING);
             return true;
         }
         kc_t4_read_footer_into_macro(app, m);
@@ -1052,8 +1084,8 @@ bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
         kc_gui_job_t job;
         memset(&job, 0, sizeof(job));
         if (!kc_m7_prepare_macro_for_tx(m, &job.macro)) {
-            MessageBoxW(app->hwnd, L"Fixed interval macros require at least one key or mouse action.",
-                        L"Macro Has No Actions", MB_OK | MB_ICONWARNING);
+            kc_pop_message(app->hwnd, L"Fixed interval macros require at least one key or mouse action.",
+                        L"Macro has no actions", MB_OK | MB_ICONWARNING);
             return true;
         }
         job.kind = KC_JOB_WRITE_MACRO;
@@ -1063,4 +1095,120 @@ bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
     }
 
     return false;
+}
+
+/* Snapshot the selected macro. Never roll back other library changes. */
+static kc_m7_macro_t history[33], preview;
+static int cursor, end, owner = -1, preview_row = -1;
+static void sync_history(kc_gui_app_t *a) {
+    bool available = !a->recording_macro && owner >= 0 && owner == a->selected_macro_idx;
+    EnableWindow(kc_t4(a, IDC_MAC_UNDO), available && cursor > 0);
+    EnableWindow(kc_t4(a, IDC_MAC_REDO), available && cursor < end);
+}
+static void checkpoint(int idx, const kc_m7_macro_t *m) {
+    if (!m || owner != idx || memcmp(m, &history[cursor], sizeof(*m))) {
+        owner = idx;
+        end = cursor = 0;
+        if (m) history[0] = *m;
+    }
+}
+static void push_edit(const kc_m7_macro_t *m) {
+    if (!m || !memcmp(m, &history[cursor], sizeof(*m))) return;
+    if (cursor == 32) {
+        memmove(history, history + 1, 32 * sizeof(*m));
+        --cursor;
+    }
+    history[++cursor] = *m;
+    end = cursor;
+}
+bool kc_gui_macros_handle_command(kc_gui_app_t *a, WORD id, WORD code, HWND ctrl) {
+    if (a->suppressing_sync || a->active_tab != 3) return macro_command(a, id, code, ctrl);
+    if ((id == IDC_MAC_UNDO || id == IDC_MAC_REDO) && code == BN_CLICKED) {
+        kc_gui_macro_action(a, id == IDC_MAC_UNDO ? 'Z' : 'Y');
+        return true;
+    }
+    int idx = a->selected_macro_idx;
+    bool recording = a->recording_macro;
+    if (!recording) checkpoint(idx, kc_cur_macro(a));
+    kc_m7_macro_t *before = kc_cur_macro(a);
+    int count = before ? before->event_count : 0;
+    int selected = kc_t4_selected_step(a);
+    bool handled = macro_command(a, id, code, ctrl);
+    if (handled && !recording && before && before == kc_cur_macro(a) &&
+        (id == IDC_MAC_ADD_DLY || id == IDC_MAC_ADD_KEY || id == IDC_MAC_ADD_MOU) &&
+        before->event_count > count) {
+        int insert = selected < 0 || selected >= count ? count : selected + 1;
+        int added = before->event_count - count;
+        if (insert < count && added <= 2) {
+            kc_m7_macro_event_t block[2];
+            memcpy(block, before->events + count, added * sizeof(*block));
+            memmove(before->events + insert + added, before->events + insert, (count - insert) * sizeof(*block));
+            memcpy(before->events + insert, block, added * sizeof(*block));
+        }
+        kc_t4_populate_steps(a, insert + added - 1);
+        kc_gui_set_status(a, L"Step inserted. Select a row to insert after it, or a delay to change its duration.");
+    }
+    if (handled && !a->recording_macro) {
+        if (idx != a->selected_macro_idx || id == IDC_MAC_DELETE || id == IDC_MAC_NEW)
+            owner = -1;
+        else
+            push_edit(kc_cur_macro(a));
+        preview_row = -1;
+        KillTimer(a->hwnd, 4340);
+    }
+    if (handled) sync_history(a);
+    return handled;
+}
+void kc_gui_macro_preview_tick(kc_gui_app_t *a) {
+    KillTimer(a->hwnd, 4340);
+    if (preview_row < 0 || a->active_tab != 3 || a->recording_macro || a->subtab_macros != 0) {
+        preview_row = -1;
+        return;
+    }
+    HWND list = kc_t4(a, IDC_MAC_STEPS);
+    while (preview_row < preview.event_count) {
+        int row = preview_row++;
+        const kc_m7_macro_event_t *ev = &preview.events[row];
+        if (preview.fixed_delay_ms && ev->kind == KC_M7_MEV_DELAY) continue;
+        ListView_SetItemState(list, -1, 0, LVIS_SELECTED);
+        ListView_SetItemState(list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(list, row, FALSE);
+        UINT delay = ev->kind == KC_M7_MEV_DELAY ? ev->value : preview.fixed_delay_ms;
+        SetTimer(a->hwnd, 4340, delay ? delay : 16, NULL);
+        return;
+    }
+    preview_row = -1;
+    kc_gui_set_status(a, L"Preview finished.");
+}
+void kc_gui_macro_action(kc_gui_app_t *a, WPARAM key) {
+    kc_m7_macro_t *m = kc_cur_macro(a);
+    if (!m || a->recording_macro || (key == 'P' && !m->event_count)) {
+        if (key == 'P') kc_gui_set_status(a, L"Finish recording or add a step to preview timing.");
+        return;
+    }
+    if (key == 'P' && a->subtab_macros != 0) {
+        SendMessageW(a->hwnd, WM_COMMAND, IDC_SEG_T4_STEPS, 0);
+        m = kc_cur_macro(a);
+        if (!m) return;
+    }
+    bool playing = preview_row >= 0;
+    KillTimer(a->hwnd, 4340);
+    preview_row = -1;
+    if (key == 'P') {
+        if (playing || a->subtab_macros != 0) {
+            kc_gui_set_status(a, L"Preview stopped.");
+            return;
+        }
+        preview = *m;
+        preview_row = 0;
+        kc_gui_set_status(a, L"Visual preview only. Press Ctrl+P to stop.");
+        kc_gui_macro_preview_tick(a);
+        return;
+    }
+    checkpoint(a->selected_macro_idx, m);
+    if ((key == 'Z' && !cursor) || (key == 'Y' && cursor >= end)) return;
+    cursor += key == 'Z' ? -1 : 1;
+    *m = history[cursor];
+    kc_gui_macros_sync(a);
+    kc_gui_set_status(a, key == 'Z' ? L"Undid macro edit." : L"Redid macro edit.");
 }

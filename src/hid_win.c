@@ -1432,9 +1432,9 @@ const wchar_t *kc_hid_status_text_w(kc_hid_status_t status) {
 
 const wchar_t *kc_hid_link_label_w(kc_hid_link_t link) {
     switch (link) {
-        case KC_LINK_24G: return L"2.4GHz";
+        case KC_LINK_24G: return L"2.4 GHz";
         case KC_LINK_USB: return L"USB";
-        case KC_LINK_BLE: return L"BLE";
+        case KC_LINK_BLE: return L"Bluetooth";
         default:          return L"";
     }
 }

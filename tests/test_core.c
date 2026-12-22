@@ -1,5 +1,7 @@
 #include "aim_calib.h"
+#include "gui_drafts.h"
 #include "cross_proto.h"
+#include "gui_trial.h"
 #include "glyph_blit.h"
 #include "m7_protocol.h"
 #include "protocol.h"
@@ -806,6 +808,31 @@ static void test_m7_macro_chunking_and_json_roundtrip(void) {
     KC_CHECK(snap2.base.polling.wired_count == 6U && snap2.base.polling.wired_codes[5] == 5U);
     KC_CHECK(snap2.base.polling.wireless_count == 6U && snap2.base.polling.wireless_codes[5] == 5U);
 
+    KC_CHECK(snap2.import_groups == POLL_EDIT && !snap2.complete_mapping);
+    const char *bad_profiles[] = {
+        "{\"format\":\"keychron-m7-8k-profile\",\"version\":2}",
+        "{\"format\":\"keychron-m7-8k-profile\",\"sleep_min\":true}",
+        "{\"format\":\"keychron-m7-8k-profile\",\"sleep_min\":1,\"sleep_min\":2}",
+        "{\"format\":\"keychron-m7-8k-profile\",\"dpi_values\":[1,2,3,4,5,6]}",
+        "{\"format\":\"keychron-m7-8k-profile\",\"buttons\":[{\"idx\":0,\"fun\":1},{\"idx\":0,\"fun\":1}]}"
+    };
+    for (unsigned i = 0; i < sizeof(bad_profiles)/sizeof(*bad_profiles); ++i)
+        KC_CHECK(!kc_m7_profile_from_json(bad_profiles[i], strlen(bad_profiles[i]), &snap2));
+    snap.source_pid = 123;
+    snap.source_mode = 2;
+    snap.captured_utc = 789;
+    snap.capability_bytes[2] = 201;
+    snap.has_curve = true;
+    snap.curve.point_count = 1;
+    snap.curve.points[0].speed = 120;
+    snap.curve.points[0].gain = 17;
+    snap.source_mapping_unavailable = true;
+    KC_CHECK(kc_m7_profile_to_json(&snap, json, sizeof(json), &jlen));
+    KC_CHECK(kc_m7_profile_from_json(json, jlen, &snap2));
+    KC_CHECK(strstr(json, "[[120,17]]") != NULL);
+    KC_CHECK(!snap2.complete_mapping && snap2.source_mapping_unavailable && snap2.source_pid == 123 &&
+             snap2.source_mode == 2 && snap2.captured_utc == 789 && snap2.capability_bytes[2] == 201);
+
     /* Button JSON missing required idx must be rejected instead of overwriting Left Click (btn 0) */
     const char *bad_btn_json =
         "{\"format\":\"keychron-m7-8k-profile\",\"version\":1,\"buttons\":[{\"fun\":7}]}";
@@ -1454,6 +1481,14 @@ static void test_v230_features(void) {
         KC_CHECK(fabs(end.buckets[2].full_hours - 25.0) < 0.5);
         /* 8000 Hz bucket should inherit scaled non-zero fallback estimate from measured 4000 Hz */
         KC_CHECK(!end.buckets[3].measured && end.buckets[3].full_hours > 0.0);
+
+        /* The 20K FPS group covers every polling rate, so its label must not name one. */
+        kc_batt_sample_t scan[2] = {{1700000000ULL, 90U, false, 1000U, true, 1U},
+                                    {1700003600ULL, 85U, false, 1000U, true, 1U}};
+        kc_batt_endurance_t fps;
+        kc_batt_history_analyze(scan, 2U, 85U, &fps);
+        KC_CHECK(fps.buckets[4].measured && !fps.buckets[0].measured && !fps.buckets[3].measured);
+        KC_CHECK(strcmp(fps.buckets[4].label, "With 20K FPS") == 0);
 
         /* Ring wrap when cap is full */
         kc_batt_sample_t s4 = {1700010800ULL, 82U, false, 1000U, false, 1U};
@@ -2436,7 +2471,155 @@ static void test_rawaccel_live_parser(void) {
     }
 }
 
+static void test_studio_drafts(void) {
+    kc_studio_settings base = {0};
+    base.dpi.stage_count = 2;
+    base.dpi.values[0] = 800;
+    base.dpi.values[1] = 1600;
+    base.poll.stage_count = 1;
+    base.poll.stage_codes[0] = 1;
+    kc_studio_settings draft = base;
+    draft.dpi.values[0] = 1200;
+    draft.poll.stage_codes[0] = 2;
+    draft.sensor.motion_sync = true;
+    unsigned dirty = kc_draft_difference(&base, &draft, 0);
+    KC_CHECK(dirty == (DPI_EDIT | POLL_EDIT | SENSOR_EDIT));
+
+    /* A polling write finishes while a later DPI edit is pending. */
+    kc_studio_settings fresh = base;
+    fresh.poll = draft.poll;
+    KC_CHECK(!kc_draft_merge(&base, &draft, &fresh, 0, &dirty));
+    KC_CHECK(dirty == (DPI_EDIT | SENSOR_EDIT));
+    fresh.dpi.values[0] = 1000;
+    KC_CHECK(kc_draft_merge(&base, &draft, &fresh, 0, &dirty) == DPI_EDIT);
+    KC_CHECK(dirty == (DPI_EDIT | SENSOR_EDIT));
+    fresh.dpi = draft.dpi;
+    KC_CHECK(!kc_draft_merge(&base, &draft, &fresh, 0, &dirty));
+    KC_CHECK(dirty == SENSOR_EDIT);
+
+    fresh.sensor.scroll_reverse = !base.sensor.scroll_reverse;
+    KC_CHECK(!kc_draft_merge(&base, &draft, &fresh, 0, &dirty));
+    KC_CHECK(draft.sensor.scroll_reverse == fresh.sensor.scroll_reverse && draft.sensor.motion_sync);
+    draft.sensor.lod = 2;
+    base.sensor.lod = 1;
+    fresh.sensor.lod = 3;
+    KC_CHECK(kc_draft_merge(&base, &draft, &fresh, 0, &dirty) == SENSOR_EDIT);
+
+    /* Ignore inactive slots and unrelated calibration fields. */
+    draft = base;
+    draft.dpi.values[4] = 3200;
+    draft.dpi.values_y[0] = 400;
+    draft.dpi.active_stage[1] = 1;
+    draft.sensor.lod_count = 3;
+    KC_CHECK(!kc_draft_difference(&base, &draft, 0));
+    KC_CHECK(kc_draft_difference(&base, &draft, 1) == DPI_EDIT);
+    draft.dpi.xy_independent[0] = true;
+    KC_CHECK(kc_draft_difference(&base, &draft, 0) == DPI_EDIT);
+
+    draft = base;
+    draft.dpi.values[0] = 1600;
+    draft.dpi.values[1] = 800;
+    draft.dpi.active_stage[0] = 1;
+    kc_m7_sort_dpi_stages(&draft.dpi, 0);
+    KC_CHECK(!kc_draft_difference(&base, &draft, 0));
+    draft = base;
+    draft.poll.has_separate = base.poll.has_separate = true;
+    draft.poll.wireless_count = base.poll.wireless_count = 1;
+    draft.poll.wireless_codes[0] = 3;
+    KC_CHECK(kc_draft_difference(&base, &draft, 1) == POLL_EDIT);
+    draft.poll.wireless_count = 255;
+    KC_CHECK(kc_draft_difference(&base, &draft, 1) == POLL_EDIT);
+    KC_CHECK(kc_draft_difference(&base, &draft, 3) == 63);
+    draft = base;
+    draft.sensor.angle = -4;
+    draft.sleep = 25;
+    draft.debounce = 5;
+    KC_CHECK(kc_draft_difference(&base,&draft,0)==(SLEEP_EDIT|ANGLE_EDIT|DEBOUNCE_EDIT));
+}
+
+static void test_trial_recovery(void) {
+    kc_trial_record r = {0};
+    kc_trial_target t = {0};
+    t.vid = 1;
+    t.pid = 2;
+    kc_m7_dpi_config_t original = {0};
+    original.stage_count = 1;
+    original.values[0] = 800;
+    original.max_dpi = 30000;
+    original.step_dpi = 50;
+    kc_m7_dpi_config_t proposed = original;
+    proposed.values[0] = 1600;
+    KC_CHECK(!kc_trial_begin(&r, &t, &original, &proposed));
+    wcscpy(t.serial, L"test-device-1");
+    KC_CHECK(!kc_trial_begin(&r, &t, &original, &original));
+    KC_CHECK(kc_trial_begin(&r, &t, &original, &proposed));
+    KC_CHECK(!kc_trial_begin(&r, &t, &original, &proposed));
+    KC_CHECK(kc_trial_check(&r, &t, &original) == KC_TRIAL_ORIGINAL);
+    kc_trial_reading observed = kc_trial_check(&r, &t, &proposed);
+    KC_CHECK(observed == KC_TRIAL_PROPOSED);
+    KC_CHECK(kc_trial_decide(TRIAL_START, observed) == TRIAL_COUNTDOWN);
+    KC_CHECK(kc_trial_seconds(16000,1000) == 15 && kc_trial_seconds(16000,15999) == 1);
+    KC_CHECK(!kc_trial_seconds(16000,16000) && !kc_trial_seconds(16000,90000));
+    KC_CHECK(kc_trial_decide(TRIAL_KEEP, observed) == TRIAL_ACCEPT);
+    KC_CHECK(kc_trial_decide(TRIAL_REVERT, observed) == TRIAL_PAUSE);
+    KC_CHECK(kc_trial_decide(TRIAL_REVERT, KC_TRIAL_ORIGINAL) == TRIAL_FINISH);
+    /* A restored journal never authorizes unattended writes. */
+    kc_trial_record restored;
+    memcpy(&restored, &r, sizeof(r));
+    KC_CHECK(kc_trial_decide(TRIAL_IDLE, kc_trial_check(&restored,&t,&proposed)) == TRIAL_ASK);
+    KC_CHECK(kc_trial_decide(TRIAL_IDLE, KC_TRIAL_ORIGINAL) == TRIAL_FINISH);
+    for (unsigned i = 0; i < 8; ++i) {
+        kc_trial_target other = t;
+        switch (i) {
+        case 0: other.serial[0] = 0; break;
+        case 1: other.serial[0] = L'X'; break;
+        case 2: other.profile++; break;
+        case 3: other.link++; break;
+        case 4: other.firmware++; break;
+        case 5: other.mode++; break;
+        case 6: other.protocol++; break;
+        default: other.revision[0] = '2'; break;
+        }
+        observed = kc_trial_check(&r, &other, &proposed);
+        KC_CHECK(observed == KC_TRIAL_UNCERTAIN);
+        KC_CHECK(kc_trial_decide(TRIAL_LIVE, observed) == TRIAL_PAUSE);
+        KC_CHECK(kc_trial_decide(TRIAL_IDLE, observed) == TRIAL_PAUSE);
+    }
+    proposed.values[0] = 3200;
+    KC_CHECK(kc_trial_check(&r, &t, &proposed) == KC_TRIAL_UNCERTAIN);
+}
+
 int main(void) {
+    test_trial_recovery();
+    test_studio_drafts();
+    kc_m7_macro_t macro={0};
+    macro.event_count=1;
+    macro.events[0].kind=KC_M7_MEV_KEY;
+    macro.events[0].value=4;
+    macro.events[0].press=true;
+    KC_CHECK(!kc_macro_balanced(&macro));
+    macro.events[1]=macro.events[0];
+    macro.events[1].press=false;
+    macro.event_count=2;
+    KC_CHECK(kc_macro_balanced(&macro));
+    kc_m7_profile_snapshot_t original, observed;
+    kc_m7_profile_snapshot_init(&original);
+    original.keys[2].fun_type = KC_M7_FUN_MACRO;
+    original.has_macro[2] = true;
+    original.macros[2] = macro;
+    observed = original;
+    observed.macros[2].name[0] = 'X';
+    KC_CHECK(kc_profile_bindings_match(&original, &observed));
+    observed.macros[2].events[0].value++;
+    KC_CHECK(!kc_profile_bindings_match(&original, &observed));
+    observed = original;
+    observed.has_macro[2] = false;
+    KC_CHECK(!kc_profile_bindings_match(&original, &observed));
+    observed = original;
+    observed.keys[1].button_index++;
+    KC_CHECK(!kc_profile_bindings_match(&original, &observed));
+    macro.events[1].kind=KC_M7_MEV_MOUSE_BTN;
+    KC_CHECK(!kc_macro_balanced(&macro));
     test_build_and_parse_report();
     test_recv_state_and_model_lookup();
     test_charging_cadence_full_alert_and_drain();

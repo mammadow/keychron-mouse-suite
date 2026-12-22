@@ -2,6 +2,36 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## Unreleased
+
+- Redesigned every popup to match the dashboard, sidebar and pages: Review changes, Compare and import, Workspace settings, Battery history, Dynamic DPI, the polling and click test, Aim Lab history, Device activity, Sensitivity preview, rename prompts, messages, drop-down lists, toasts and the aim arena. They follow the selected theme, accent, display scaling and high contrast.
+- Rebuilt the tray menu in the same style with status rows, sections, icons and current values beside each submenu. It follows the theme and accent set in the configurator. Items have plainer names: **Battery protection**, **Check battery**, **On-screen banner**, **Open configurator** and **Start with Windows**.
+- Fixed the tray dropping pending update, banner and refresh messages each time Auto-Switch changed profile.
+- Fixed battery estimates for 20K FPS use at any polling rate being labelled `8000 Hz + 20K`, and rates below 1000 Hz being labelled `1000 Hz`.
+- Fixed the interrupted trial prompt opening twice, Device activity showing rows that changed while it was open, and out-of-range theme or accent values in saved settings.
+- Fixed the battery chart and DPI comparison using two nearly identical blues with the Ocean accent.
+- Added tests for the shared appearance file and the 20K FPS battery group.
+
+- Aligned dashboard search and actions, improved active sidebar and text contrast, and corrected clipped labels and uneven control spacing. Macro names and step counts now occupy separate lines. Edited DPI stages show Draft.
+
+- Added a gated 15-second DPI trial with readback, local recovery records and a restart prompt. Hardware activation remains disabled pending physical tests.
+- Added USB serial checks where available, guarded profile switches and resets, keyboard focus handling and system high-contrast colors for controls and surfaces.
+
+- Added clean workspace creation, keyboard card sizing, numeric curve editing, timeline delay editing, and Aim Lab comparisons by test type and DPI.
+- Added profile coverage checks, source and capability metadata, optional recovery readings and six-group import review. Guarded device edits check the target and read back changes.
+- Preserved independent sensor edits during refresh. Added stale-reading labels, discharge history filtering and Auto-Switch result reporting.
+
+- Redesigned the sidebar with a workspace menu, device and battery card, profile controls, grouped navigation and an icon toolbar. Ctrl+B toggles a compact layout that persists across restarts.
+
+- Redesigned all eight specialist pages with dashboard-style section cards, device readings, keyboard controls and empty-list guidance.
+- Added a live DPI comparison, eight direct button selectors, macro history buttons, a theme-aware calibration radar and Cross-Screen transfer counters.
+- Extended profile restore verification to supported button mappings, macro events, pairing shortcuts and per-button debounce values.
+
+- Added Overview, searchable settings, saved layouts, optional profile links with Auto-Switch priority and startup preferences.
+- Added persistent performance drafts, group review, selected and batch apply, performance comparison and local recovery snapshots.
+- Added DPI simulation, macro undo and timing preview, button action search, rule reordering and Aim and operation histories.
+- Preserved the original eight page numbers and added `--tab overview` as page 9. The GUI now builds with a C++ rendering bridge alongside the C17 core.
+
 ## [2.9.0] - 2026-12-20
 
 ### Added & Changed
