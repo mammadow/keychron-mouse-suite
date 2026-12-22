@@ -1,42 +1,61 @@
-# Contributing to Keychron Mouse Suite
+# Contributing
 
-Thank you for helping improve Keychron Mouse Suite.
+Thank you for helping. Bug reports, test results from other mouse models and pull requests are all useful.
 
-## Architecture Split
+## Report a problem or test a mouse
 
-Keep platform-independent logic separated from Win32 I/O so `keychron_core_tests` stays fast and portable:
+Open an [issue](https://github.com/mammadow/keychron-mouse-suite/issues/new/choose) and add the output of **Copy diagnostics** from the tray menu. For a mouse that is not recognized, add the output of these commands too:
 
-- `keychron_pure` (`src/protocol.c`, `src/m7_protocol.c`, `src/glyph_blit.c`, `src/aim_calib.c`, `src/cross_proto.c`): pure C17 packet encoders/decoders, Cross-Screen v2 crypto/framing, JSON serializers, glyph blitter, and Aim Lab / polling math. No `<windows.h>`.
-- `keychron_win` (`src/hid_win.c`, `src/m7_hid_win.c`, `src/aim_rawaccel_win.c`, `src/settings_win.c`, `src/updater_win.c`, `src/icon_render.c`): Win32 HID overlapped I/O, RawAccel deployment, Registry/AppData config, self-updater, and GDI tray icons. Do not link `comdlg32.dll` here so tray and CLI stay minimal.
-- Applications (`src/tray_main.c`, `src/cli_main.c`, `src/gui_*.c`): thin UI and CLI entrypoints sharing `Local\KeychronVendorHidIoMutex`.
+```powershell
+.\keychron-battery.exe --list
+.\keychron-battery.exe --json --debug
+```
 
-## Build & Test
+They only read from the mouse. Security problems go through [SECURITY.md](SECURITY.md).
 
-From an MSYS2 UCRT64 shell or with `mingw-w64-ucrt-x86_64-{gcc,cmake,ninja}` on `PATH`:
+## Build and test
+
+You need CMake, Ninja, and a C and C++ compiler with the Windows headers. CI uses MSYS2 UCRT64 with `mingw-w64-ucrt-x86_64-{gcc,cmake,ninja}`, and Visual Studio.
 
 ```powershell
 cmake --preset release
 cmake --build --preset release --parallel
-ctest --preset release --output-on-failure --verbose
-
-cmake --preset debug
-cmake --build --preset debug --parallel
-ctest --preset debug --output-on-failure --verbose
+ctest --preset release --output-on-failure
 ```
 
-For MSVC x64 Release (inside a Visual Studio Developer Shell):
+Use `debug` instead of `release` for a debug build. In a Visual Studio x64 Developer Shell, use `msvc-release`.
 
-```powershell
-cmake --preset msvc-release
-cmake --build --preset msvc-release --parallel
-ctest --preset msvc-release --output-on-failure --verbose
-```
+Close a running tray and configurator from the same folder first, because Windows locks programs that are in use.
 
-All builds compile with strict warnings (`-Wall -Wextra -Wpedantic -Wshadow -Wundef -Wstrict-prototypes -Wformat -Wformat-security -Wnull-dereference -Winit-self -Wold-style-definition -Wvla -Werror` on GCC; `/W4 /WX` on MSVC). Fix every warning rather than suppressing it.
+`tests/gui_smoke.ps1` opens every page of the built configurator with a separate settings folder. Close other copies of the configurator before you run it.
 
-## Binary & Security Constraints
+## Source layout
 
-- Zero non-Windows runtime DLLs (`libgcc`, `libssp`, `libwinpthread`, `libstdc++`, etc.).
-- Keep PE exploit mitigations intact (`DllCharacteristics` `0x8160` on MinGW / `0xC160` on MSVC: `DYNAMICBASE`, `NXCOMPAT`, `HIGHENTROPYVA`, `TSAWARE`, plus `GUARD_CF` on MSVC).
-- Maintain safe DLL search paths (`SetSearchPathMode` + `SetDllDirectoryW(L"")`) in every executable entrypoint.
-- Avoid adding firmware DFU flashing (`0xB2`) without official bootloader recovery safeguards.
+| Path | Contents |
+| --- | --- |
+| `src/` | The three programs and their libraries, see below |
+| `tests/` | `test_core.c` (logic), `test_win.c` (Windows code) and the interface test |
+| `assets/` | Icons, manifests, version information and the mouse picture |
+| `packaging/` | Scoop and WinGet manifests |
+| `docs/` | Guides and screenshots |
+| `legacy/` | The original Python scripts |
+
+| Part | Files | Rules |
+| --- | --- | --- |
+| `keychron_pure` | `protocol`, `m7_protocol`, `cross_proto`, `aim_calib`, `glyph_blit`, `gui_drafts`, `gui_trial`, `macro_edit`, `key_board` | Plain C17 without `<windows.h>`. New logic belongs here with a test in `test_core.c`. |
+| `keychron_win` | `hid_win`, `m7_hid_win`, `aim_rawaccel_win`, `settings_win`, `updater_win`, `icon_render` | Windows access. Do not link `comdlg32.dll`, so that the tray and command line stay small. |
+| `keychron_ui` | `theme_core`, `popup_win` | Theme, menus, messages and dialogs shared by the tray and the configurator |
+| Programs | `tray_main`, `osd_win`, `cli_main`, `gui_*`, `cross_win` | `gui_render_win.cpp` is the only C++ file. It draws with Direct2D and DirectWrite. |
+
+## Rules for code
+
+- All builds must finish without warnings. They use strict warning levels and treat warnings as errors. Fix a warning instead of hiding it.
+- Use only libraries that are part of Windows. A release must not need `libgcc`, `libstdc++`, `libwinpthread` or a similar DLL.
+- Keep the protection flags of the programs (`DllCharacteristics` is `0x8160` with MinGW and `0xC160` with MSVC) and the locked DLL search path in every program.
+- Take the mutex `Local\KeychronVendorHidIoMutex` for every exchange with the mouse, and read a value back after writing it.
+- Do not add firmware updates (`0xB2`).
+- Give new controls a name for screen readers and check them with the keyboard, in both themes and in high contrast.
+
+## Pull requests
+
+Keep one topic per pull request. Describe what you tested, and say if you could not test on a real mouse. Add a line to [CHANGELOG.md](CHANGELOG.md) for anything a user would notice, and update the matching page in `docs/`. Screenshots must not show computer names, network addresses or personal paths.

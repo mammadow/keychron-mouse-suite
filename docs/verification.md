@@ -1,4 +1,6 @@
-# Keychron Mouse Suite 2.10.0 verification
+# Verification of version 2.10.0
+
+This page lists what was tested before the release, how, and what is still open. The open items are under [Still to verify on hardware](#still-to-verify-on-hardware).
 
 No changes were applied to a physical mouse during these checks.
 
@@ -35,7 +37,6 @@ These checks cover the restore, Last apply, macro, Aim Lab, Cross-Screen and acc
 - In a separate app data folder, opened Macros, collapsed the sidebar and used the workspace menu to switch from Everyday to Gaming. Verified the same page stayed visible, Gaming and compact mode survived a restart, and expanding the sidebar restored the five individual slot buttons. The test used unlinked workspaces and did not change onboard profiles.
 - Selected the second button and confirmed that Right Click appeared in the editor. Created a test macro, added a delay and checked zero, one, zero and one steps across creation, editing, Undo and Redo. Starting preview from Playback returned to the steps list.
 - Ran core checks for mismatched bindings, changed macro events, missing payloads and local macro names. These use synthetic profile data.
-- The screenshot gallery remains local because the Cross-Screen captures can show computer names, network addresses and folder paths.
 
 - The macro GUI check changed a selected delay from 50 to 245 ms. Undo and Redo each retained one timeline step. In the Dynamic DPI editor, gain 99 displayed a validation warning and gain 19 displayed 1.19×. The connected firmware lacked hardware Dynamic DPI support.
 - Automated tests cover legacy polling-only imports, duplicate or mistyped fields, future versions, oversized arrays, metadata, partial mappings, curve reference output and changes to unrelated sensor fields.
@@ -73,7 +74,7 @@ The separate runs showed a 14.5% startup increase, prompting the alternating tes
 - The GUI writes a versioned local recovery record before submitting a trial. Its 15-second countdown starts after readback. A fresh read verifies Keep. Revert requires the same wired target and proposed settings, and restart recovery requires a new explicit choice. No model or firmware is currently qualified. No hardware trial has been run.
 - The Windows check in `tests/gui_smoke.ps1` reads accessibility names, checks enabled state and actual keyboard focus, invokes all nine navigation buttons and verifies page visibility in both sidebar layouts. It sends simulated DPI changes of 96, 120, 144 and 192, then returns to 96. It checks that a hardware trial cannot start on an unqualified device and that Escape closes the preview. It uses isolated application data and does not apply settings.
 - The final GUI passed after closing the older instance. Repeated the run using Space key messages on each focused navigation control. All 90 page activations passed across five DPI passes and two sidebar layouts. The preview gate and Escape checks passed on both runs. Both automated suites passed again in all three builds.
-- Captured all 88 views again from the final executable at native 150% scaling. The dark views measured 1620 × 1080 physical pixels and the light views measured 2070 × 1320. The latest visual review gallery is local in `build-suite/review-gallery`. The review used a synthetic macro name and a staged DPI value.
+- Captured all 88 views again from the final executable at native 150% scaling. The dark views measured 1620 × 1080 physical pixels and the light views measured 2070 × 1320. The review used a synthetic macro name and a staged DPI value.
 - Tested the final GUI, the baseline build and the final GUI again on the same isolated synthetic library containing 32 macros with 200 delays each. The macro counts, event counts, last delay and custom profile name survived. Both launches of the final GUI displayed the 400 DPI draft and one pending change. Its file hash remained unchanged throughout rollback. Compact mode persisted.
 - A separate final minimized run measured 6,392 KiB private memory and 20,292 KiB working set after 60 seconds, with no measurable CPU increase. After 10 and 110 page switches, both samples had 255 handles, 89 GDI objects and 371 USER objects. This run started hidden and was minimized directly, so memory figures can differ from earlier runs with initialized graphics resources.
 - The simulation exercises layout code at scaled window sizes. It cannot verify actual monitor transitions, visual clipping in every control, spoken screen reader output or system high contrast. The earlier startup measurements predate the trial controls and accessibility fixes.

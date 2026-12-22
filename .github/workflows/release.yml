@@ -66,7 +66,12 @@ jobs:
           Copy-Item build/keychron-battery-tray.exe dist/stage/
           Copy-Item build/keychron-battery.exe dist/stage/
           Copy-Item build/keychron-mouse-gui.exe dist/stage/
-          Copy-Item README.md dist/stage/
+          # Links in the README point to files that are not in the ZIP
+          $ref = if ("${{ github.ref_type }}" -eq "tag") { $tag } else { "main" }
+          $repo = "https://github.com/$($env:GITHUB_REPOSITORY)"
+          $readme = (Get-Content -Raw README.md) -replace '(\]\(|src="|srcset=")(?=docs/images/)', "`$1$repo/raw/$ref/"
+          $readme = $readme -replace '(\]\()(?=docs/|[A-Z]+\.md|LICENSE)', "`$1$repo/blob/$ref/"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "dist/stage/README.md"), $readme, [System.Text.UTF8Encoding]::new($false))
           Copy-Item LICENSE dist/stage/
           $zip = "dist/keychron-mouse-suite-win64-$tag.zip"
           Compress-Archive -Path dist/stage/* -DestinationPath $zip -Force

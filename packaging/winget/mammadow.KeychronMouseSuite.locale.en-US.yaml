@@ -9,7 +9,7 @@ PackageName: Keychron Mouse Suite
 PackageUrl: https://github.com/mammadow/keychron-mouse-suite
 License: MIT
 LicenseUrl: https://github.com/mammadow/keychron-mouse-suite/blob/main/LICENSE
-ShortDescription: Lightweight native C17/Win32 Windows tray monitor, configurator, Auto-Switch assistant, Aim Lab, and CLI for Keychron wireless mice.
+ShortDescription: Battery tray, configurator and command line for Keychron wireless mice.
 Tags:
   - keychron
   - mouse

@@ -27,7 +27,8 @@ body:
     id: suite_version
     attributes:
       label: Keychron Mouse Suite version
-      placeholder: "2.6.0"
+      description: It is the last heading in the tray menu.
+      placeholder: "2.10.0"
     validations:
       required: true
 
@@ -51,5 +52,5 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostics output (optional)
-      description: Paste output from tray "Copy diagnostics", "keychron-battery.exe --json --debug", or "keychron-mouse-gui.exe --dump-json"
+      description: Paste the output of "Copy diagnostics" in the tray menu, or of "keychron-battery.exe --json --debug". Remove anything you do not want to be public.
       render: json

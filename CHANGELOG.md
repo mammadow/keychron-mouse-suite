@@ -37,7 +37,7 @@ All notable changes to **Keychron Mouse Suite** are documented in this file.
 ### Verified
 - MinGW Release, MinGW Debug and MSVC Release (`/W4 /WX`) built without warnings, and both test suites passed in each.
 - The interface was tested on a hidden desktop with a simulated mouse. Compare and restore, batch apply and the new macro editor have not been exercised on a physical mouse yet. Restore saves a backup of the mouse before it writes.
-- The timed DPI trial stays disabled until it has passed physical recovery tests. Cross-Screen was not tested with a second PC. Details are in `PREVIEW-CHECKS.md`.
+- The timed DPI trial stays disabled until it has passed physical recovery tests. Cross-Screen was not tested with a second PC. Details are in the [verification notes](docs/verification.md).
 
 ## [2.9.0] - 2026-12-20
 
