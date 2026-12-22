@@ -1053,6 +1053,35 @@ int main(void) {
         KC_CHECK(hloaded[0].pct == 88U && hloaded[1].pct == 85U && hloaded[1].polling_hz == 2000U);
         KC_CHECK(kc_batt_history_clear_win());
         KC_CHECK(kc_batt_history_load_win(hloaded, 8U) == 0U);
+        /* A full history can be written, read back and extended. */
+        wchar_t hist_path[MAX_PATH];
+        kc_batt_sample_t *all = (kc_batt_sample_t *)calloc(KC_BATT_HIST_MAX, sizeof(kc_batt_sample_t));
+        size_t text_cap = 64U + KC_BATT_HIST_MAX * KC_BATT_HIST_ROW_MAX, text_len = 0U;
+        char *text = (char *)malloc(text_cap);
+        KC_CHECK(all && text && kc_batt_history_get_path_win(hist_path, MAX_PATH, true));
+        if (all && text) {
+            for (size_t i = 0U; i < KC_BATT_HIST_MAX; ++i) {
+                all[i] = s1;
+                all[i].unix_sec = 200000000000ULL + i * 1800ULL;
+                all[i].pct = 100U;
+                all[i].polling_hz = 16000U;
+                all[i].link = 255U;
+            }
+            KC_CHECK(kc_batt_history_format_csv(all, KC_BATT_HIST_MAX, text, text_cap, &text_len));
+            HANDLE hist = CreateFileW(hist_path, GENERIC_WRITE, 0U, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            DWORD put = 0U;
+            KC_CHECK(hist != INVALID_HANDLE_VALUE && WriteFile(hist, text, (DWORD)text_len, &put, NULL) && put == text_len);
+            if (hist != INVALID_HANDLE_VALUE) CloseHandle(hist);
+            kc_batt_sample_t newest = all[KC_BATT_HIST_MAX - 1U];
+            newest.unix_sec += 1800ULL;
+            newest.pct = 99U;
+            KC_CHECK(kc_batt_history_record_win(&newest));
+            KC_CHECK(kc_batt_history_load_win(all, KC_BATT_HIST_MAX) == KC_BATT_HIST_MAX);
+            KC_CHECK(all[0].unix_sec == 200000001800ULL && all[KC_BATT_HIST_MAX - 1U].pct == 99U);
+        }
+        free(all);
+        free(text);
+        KC_CHECK(kc_batt_history_clear_win());
 
         /* The GUI saves its theme here so the tray menu can match it. */
         kc_appearance_t look = {9U, 9U};

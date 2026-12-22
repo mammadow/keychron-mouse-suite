@@ -400,7 +400,10 @@ bool kc_validate_release_url(const char *url);
 /** Parse unsolicited hardware push notification report (DPI/profile/battery live updates). */
 bool kc_parse_monitor_packet(const uint8_t *buf, size_t len, kc_mouse_proto_t proto, kc_monitor_event_t *out);
 
-#define KC_BATT_HIST_MAX     512U
+#define KC_BATT_HIST_MAX     4096U
+#define KC_BATT_HIST_ROW_MAX 40U    /* longest line that kc_batt_history_format_csv writes */
+#define KC_BATT_HIST_MERGE_S 300U   /* rate changes within this time share one reading */
+#define KC_BATT_HIST_GAP_S   5400U  /* longer pauses count as not recorded */
 #define KC_ENDURANCE_BUCKETS 5U
 
 typedef struct kc_batt_sample {
@@ -437,10 +440,15 @@ typedef struct kc_batt_endurance {
 } kc_batt_endurance_t;
 
 bool kc_batt_history_should_record(const kc_batt_sample_t *last, const kc_batt_sample_t *cur);
+/** Add a reading and return the new count. A full list drops its oldest one. When only the polling rate or scan mode
+ *  changed within KC_BATT_HIST_MERGE_S, the last reading takes the new values, so stepping through the rates with the
+ *  mouse button does not push out older readings. */
 size_t kc_batt_history_append(kc_batt_sample_t *ring, size_t count, size_t cap, const kc_batt_sample_t *sample);
 size_t kc_batt_history_parse_csv(const char *csv, size_t len, kc_batt_sample_t *out, size_t cap);
 bool kc_batt_history_format_csv(const kc_batt_sample_t *samples, size_t count, char *out, size_t cap, size_t *out_len);
 void kc_batt_history_analyze(const kc_batt_sample_t *samples, size_t count, uint8_t current_pct, kc_batt_endurance_t *out);
+/** Seconds between time labels, a round step that fits at most max_ticks steps into span_sec. */
+uint64_t kc_batt_history_tick_step(uint64_t span_sec, uint32_t max_ticks);
 
 typedef enum kc_ipc_cmd_kind {
     KC_IPC_INVALID = 0,

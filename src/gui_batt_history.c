@@ -4,8 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-enum { IDC_BH_EXPORT = 1101, IDC_BH_CLEAR = 1102 };
+enum { IDC_BH_EXPORT = 1101, IDC_BH_CLEAR = 1102, IDC_BH_RANGE = 1103 };
 
 /* Layout in 96-DPI units. */
 enum {
@@ -14,6 +15,7 @@ enum {
     BH_TILE_H = 78,
     BH_CHART_Y = KC_POP_HEADER + BH_TILE_H + 12,
     BH_CHART_H = 192,
+    BH_RANGE_W = 136,
     BH_RATE_Y = BH_CHART_Y + BH_CHART_H + 12,
     BH_ROW = 23,
     BH_RATE_H = 44 + (int)KC_ENDURANCE_BUCKETS * BH_ROW + 9,
@@ -26,14 +28,23 @@ typedef struct kc_bh_state {
     kc_batt_sample_t *samples;
     size_t sample_count;
     kc_batt_endurance_t stats;
+    uint64_t now;
     kc_gui_card_t card[2];
 } kc_bh_state_t;
+
+static const struct {
+    const wchar_t *text;
+    uint32_t days; /* 0 = everything */
+} kc_bh_ranges[] = {{L"All readings", 0U}, {L"Last 6 months", 183U}, {L"Last 90 days", 90U}, {L"Last 30 days", 30U},
+                    {L"Last 14 days", 14U}, {L"Last 7 days", 7U},    {L"Last 3 days", 3U},   {L"Last 24 hours", 1U}};
+static int kc_bh_range; /* Kept while the app runs. */
 
 static void kc_bh_reload(kc_bh_state_t *st) {
     if (!st || !st->samples) {
         return;
     }
     st->sample_count = kc_batt_history_load_win(st->samples, KC_BATT_HIST_MAX);
+    st->now = (uint64_t)time(NULL);
     uint8_t cur_pct = st->app->dev.online ? st->app->dev.snap.base.battery_pct
                     : ((st->sample_count > 0U) ? st->samples[st->sample_count - 1U].pct : 0U);
     kc_batt_history_analyze(st->samples, st->sample_count, cur_pct, &st->stats);
@@ -42,29 +53,35 @@ static void kc_bh_reload(kc_bh_state_t *st) {
     }
 }
 
-static void kc_bh_format_unix_local(uint64_t unix_sec, wchar_t *out, size_t cap) {
-    if (!out || cap == 0U) {
-        return;
+/* Seconds since 1970 between UTC and local wall time, with the clock change that applied on that date. */
+static uint64_t kc_bh_shift(uint64_t sec, bool to_local) {
+    ULARGE_INTEGER v;
+    v.QuadPart = sec * 10000000ULL + 116444736000000000ULL;
+    FILETIME ft = {v.LowPart, v.HighPart};
+    SYSTEMTIME from, to;
+    if (!FileTimeToSystemTime(&ft, &from) ||
+        !(to_local ? SystemTimeToTzSpecificLocalTime(NULL, &from, &to) : TzSpecificLocalTimeToSystemTime(NULL, &from, &to)) ||
+        !SystemTimeToFileTime(&to, &ft))
+        return sec;
+    v.LowPart = ft.dwLowDateTime;
+    v.HighPart = ft.dwHighDateTime;
+    return (v.QuadPart - 116444736000000000ULL) / 10000000ULL;
+}
+
+/* First and last second on the time axis. */
+static void kc_bh_window(const kc_bh_state_t *st, uint64_t *from, uint64_t *to) {
+    uint64_t length = kc_bh_ranges[kc_bh_range].days * 86400ULL;
+    *to = st->now;
+    *from = st->now > length ? st->now - length : 0ULL;
+    if (length || !st->sample_count) return;
+    *from = *to = st->samples[0].unix_sec;
+    for (size_t i = 1U; i < st->sample_count; ++i) {
+        uint64_t t = st->samples[i].unix_sec;
+        if (t < *from) *from = t;
+        if (t > *to) *to = t;
     }
-    if (unix_sec == 0ULL) {
-        wcsncpy(out, L"-", cap - 1U);
-        out[cap - 1U] = L'\0';
-        return;
-    }
-    ULARGE_INTEGER uli;
-    uli.QuadPart = unix_sec * 10000000ULL + 116444736000000000ULL;
-    FILETIME ft_utc, ft_loc;
-    ft_utc.dwLowDateTime = uli.LowPart;
-    ft_utc.dwHighDateTime = uli.HighPart;
-    SYSTEMTIME st;
-    if (FileTimeToLocalFileTime(&ft_utc, &ft_loc) && FileTimeToSystemTime(&ft_loc, &st)) {
-        _snwprintf(out, cap, L"%02u/%02u %02u:%02u",
-                   (unsigned)st.wMonth, (unsigned)st.wDay,
-                   (unsigned)st.wHour, (unsigned)st.wMinute);
-    } else {
-        wcsncpy(out, L"-", cap - 1U);
-    }
-    out[cap - 1U] = L'\0';
+    if (*to < 3600ULL) *to = 3600ULL;
+    if (*to - *from < 3600ULL) *from = *to - 3600ULL; /* Readings a few minutes apart should not fill the chart. */
 }
 
 static void kc_bh_draw_tiles(const kc_gui_app_t *app, HDC dc, const kc_bh_state_t *st) {
@@ -81,7 +98,10 @@ static void kc_bh_draw_tiles(const kc_gui_app_t *app, HDC dc, const kc_bh_state_
     }
     if (s->has_overall_rate) {
         swprintf(value[1], 32, L"%.1f%%/h", s->overall_pct_per_hr);
-        swprintf(detail[1], 48, L"Over %u active min", (unsigned)s->total_active_mins);
+        if (s->total_active_mins >= 600U)
+            swprintf(detail[1], 48, L"Over %u active hours", (unsigned)((s->total_active_mins + 30U) / 60U));
+        else
+            swprintf(detail[1], 48, L"Over %u active min", (unsigned)s->total_active_mins);
     } else {
         wcscpy(detail[1], L"Needs time on battery");
     }
@@ -100,7 +120,7 @@ static void kc_bh_draw_tiles(const kc_gui_app_t *app, HDC dc, const kc_bh_state_
         unsigned long long mins =
             (unsigned long long)((st->samples[st->sample_count - 1U].unix_sec - st->samples[0].unix_sec) / 60ULL);
         if (mins >= 2880ULL)
-            swprintf(detail[3], 48, L"Over %llu days", mins / 1440ULL);
+            swprintf(detail[3], 48, L"Over %llu days", (mins + 720ULL) / 1440ULL);
         else if (mins >= 60ULL)
             swprintf(detail[3], 48, L"Over %llu h %llu min", mins / 60ULL, mins % 60ULL);
         else
@@ -112,8 +132,13 @@ static void kc_bh_draw_tiles(const kc_gui_app_t *app, HDC dc, const kc_bh_state_
                          detail[i], color[i]);
 }
 
-/* Colored dot plus label, laid out from the right edge. Returns the new right edge. */
-static int kc_bh_legend(const kc_gui_app_t *app, HDC dc, int right, int y, const wchar_t *text, COLORREF color) {
+static void kc_bh_fill(HDC dc, const RECT *rc, COLORREF color) {
+    SetDCBrushColor(dc, color);
+    FillRect(dc, rc, (HBRUSH)GetStockObject(DC_BRUSH));
+}
+
+/* Colored dot or dash plus label, laid out from the right edge. Returns the new right edge. */
+static int kc_bh_legend(const kc_gui_app_t *app, HDC dc, int right, int y, const wchar_t *text, COLORREF color, bool dash) {
     HGDIOBJ old = SelectObject(dc, kc_pop_font(app->dpi, KC_FONT_SMALL));
     SIZE size = {0, 0};
     GetTextExtentPoint32W(dc, text, (int)wcslen(text), &size);
@@ -123,16 +148,57 @@ static int kc_bh_legend(const kc_gui_app_t *app, HDC dc, int right, int y, const
     DrawTextW(dc, text, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
     SelectObject(dc, old);
     RECT d = {r.left - kc_scale(app, 6) - dot, y + (line - dot) / 2, r.left - kc_scale(app, 6), y + (line + dot) / 2};
-    kc_pop_fill_round(dc, &d, dot / 2, app->theme.bg_card, color, color);
+    if (dash) {
+        d.left -= dot;
+        int part = (d.right - d.left) / 3;
+        RECT bar = {d.left, y + line / 2 - kc_scale(app, 1), d.left + part, y + line / 2 + kc_scale(app, 1)};
+        kc_bh_fill(dc, &bar, color);
+        OffsetRect(&bar, d.right - bar.right, 0);
+        kc_bh_fill(dc, &bar, color);
+    } else {
+        kc_pop_fill_round(dc, &d, dot / 2, app->theme.bg_card, color, color);
+    }
     return d.left - kc_scale(app, 14);
+}
+
+/* Time labels at round local times. */
+static void kc_bh_draw_axis(const kc_gui_app_t *app, HDC dc, const RECT *plot, uint64_t t0, uint64_t t1) {
+    static const wchar_t *const month[12] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun",
+                                             L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
+    uint64_t step = kc_batt_history_tick_step(t1 - t0, 8U), end = kc_bh_shift(t1, true);
+    HPEN pen = CreatePen(PS_SOLID, 1, app->theme.border_card);
+    HGDIOBJ old = SelectObject(dc, pen);
+    for (uint64_t at = (kc_bh_shift(t0, true) + step - 1ULL) / step * step; at <= end; at += step) {
+        uint64_t t = kc_bh_shift(at, false);
+        if (t < t0 || t > t1) continue; /* Around a clock change. */
+        int x = plot->left + (int)((double)(t - t0) / (double)(t1 - t0) * (plot->right - plot->left));
+        MoveToEx(dc, x, plot->top, NULL);
+        LineTo(dc, x, plot->bottom + kc_scale(app, 4));
+        ULARGE_INTEGER v;
+        v.QuadPart = at * 10000000ULL + 116444736000000000ULL;
+        FILETIME ft = {v.LowPart, v.HighPart};
+        SYSTEMTIME wall;
+        wchar_t label[16];
+        if (!FileTimeToSystemTime(&ft, &wall)) continue;
+        if (at % 86400ULL)
+            swprintf(label, 16, L"%02u:%02u", (unsigned)wall.wHour, (unsigned)wall.wMinute);
+        else
+            swprintf(label, 16, L"%ls %u", month[(wall.wMonth - 1U) % 12U], (unsigned)wall.wDay);
+        RECT r = {x - kc_scale(app, 36), plot->bottom + kc_scale(app, 6), x + kc_scale(app, 36), plot->bottom + kc_scale(app, 24)};
+        DrawTextW(dc, label, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
+    }
+    SelectObject(dc, old);
+    DeleteObject(pen);
 }
 
 static void kc_bh_draw_chart(const kc_gui_app_t *app, HDC dc, const kc_bh_state_t *st) {
     const kc_gui_theme_t *th = &app->theme;
     const RECT card = st->card[0].rc;
     COLORREF charge = kc_theme_second_accent(th);
-    int right = kc_bh_legend(app, dc, card.right - kc_scale(app, 18), card.top + kc_scale(app, 12), L"Charging", charge);
-    (void)kc_bh_legend(app, dc, right, card.top + kc_scale(app, 12), L"On battery", th->accent);
+    int right = card.right - kc_scale(app, 18 + BH_RANGE_W + 16), row = card.top + kc_scale(app, 12);
+    right = kc_bh_legend(app, dc, right, row, L"No readings", th->text_muted, true);
+    right = kc_bh_legend(app, dc, right, row, L"Charging", charge, false);
+    (void)kc_bh_legend(app, dc, right, row, L"On battery", th->accent, false);
 
     RECT plot = {card.left + kc_scale(app, 54), card.top + kc_scale(app, 46), card.right - kc_scale(app, 20),
                  card.bottom - kc_scale(app, 30)};
@@ -153,15 +219,22 @@ static void kc_bh_draw_chart(const kc_gui_app_t *app, HDC dc, const kc_bh_state_
     SelectObject(dc, old_pen);
     DeleteObject(grid);
 
-    if (st->sample_count < 2U) {
-        RECT hint = {plot.left, plot.top + ph / 4, plot.right, plot.top + ph / 2}; /* Between two grid lines. */
-        DrawTextW(dc, L"Keep the tray app running to record battery history.", -1, &hint,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    uint64_t t0, t1;
+    kc_bh_window(st, &t0, &t1);
+    size_t inside = 0U;
+    for (size_t i = 0U; i < st->sample_count; ++i)
+        inside += st->samples[i].unix_sec >= t0 && st->samples[i].unix_sec <= t1;
+    if (st->sample_count >= 2U) kc_bh_draw_axis(app, dc, &plot, t0, t1);
+    if (st->sample_count < 2U || !inside) {
+        RECT hint = {plot.left, plot.top + ph / 4 + 1, plot.right, plot.top + ph / 2}; /* Between two grid lines. */
+        kc_bh_fill(dc, &hint, th->bg_card);
+        DrawTextW(dc, st->sample_count < 2U ? L"Keep the tray app running to record battery history."
+                                            : L"No readings in this period.",
+                  -1, &hint, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(dc, old_font);
         return;
     }
-    uint64_t t0 = st->samples[0].unix_sec, t1 = st->samples[st->sample_count - 1U].unix_sec;
-    double span = t1 > t0 ? (double)(t1 - t0) : 1.0;
+    double scale = (double)pw / (double)(t1 - t0);
     /* Draw at twice the size over the grid, then shrink for smooth lines. */
     int s = 2, dot = kc_scale(app, 3) * s;
     HDC big = CreateCompatibleDC(dc);
@@ -171,40 +244,55 @@ static void kc_bh_draw_chart(const kc_gui_app_t *app, HDC dc, const kc_bh_state_
         HGDIOBJ old = SelectObject(big, bitmap);
         SetStretchBltMode(big, COLORONCOLOR);
         StretchBlt(big, 0, 0, w * s, h * s, dc, plot.left - pad, plot.top - pad, w, h, SRCCOPY);
+        SetBkMode(big, TRANSPARENT);
         HGDIOBJ none = GetStockObject(NULL_PEN);
-        HPEN pen[2] = {CreatePen(PS_SOLID, kc_scale(app, 2) * s, th->accent),
-                       CreatePen(PS_SOLID, kc_scale(app, 2) * s, charge)};
-        HBRUSH fill[2] = {CreateSolidBrush(kc_theme_blend(th->accent, th->bg_card, 16)),
-                          CreateSolidBrush(kc_theme_blend(charge, th->bg_card, 16))};
+        LOGBRUSH gap = {BS_SOLID, th->text_muted, 0};
+        HPEN pen[3] = {CreatePen(PS_SOLID, kc_scale(app, 2) * s, th->accent),
+                       CreatePen(PS_SOLID, kc_scale(app, 2) * s, charge),
+                       ExtCreatePen(PS_GEOMETRIC | PS_DASH | PS_ENDCAP_FLAT, (DWORD)(kc_scale(app, 1) * s), &gap, 0, NULL)};
+        HBRUSH fill[3] = {CreateSolidBrush(kc_theme_blend(th->accent, th->bg_card, 16)),
+                          CreateSolidBrush(kc_theme_blend(charge, th->bg_card, 16)),
+                          CreateSolidBrush(kc_theme_blend(th->text_muted, th->bg_card, 7))};
         HBRUSH mark[2] = {CreateSolidBrush(th->accent), CreateSolidBrush(charge)};
         HGDIOBJ keep_pen = SelectObject(big, none), keep_brush = SelectObject(big, fill[0]);
         for (int pass = 0; pass < 3; pass++) {
-            if (pass == 2 && st->sample_count > 48U) break;
-            POINT prev = {0, 0};
+            if (pass == 2 && inside > 48U) break;
             for (size_t i = 0U; i < st->sample_count; ++i) {
-                const kc_batt_sample_t *v = &st->samples[i];
-                double part = t1 > t0 ? (v->unix_sec > t0 ? (double)(v->unix_sec - t0) / span : 0.0)
-                                      : (double)i / (double)(st->sample_count - 1U);
-                int pct = v->pct > 100U ? 100 : v->pct, kind = v->charging ? 1 : 0;
-                POINT p = {(pad + (int)(part * pw)) * s, (pad + ph - pct * ph / 100) * s};
-                if (pass == 0 && i) {
-                    POINT quad[4] = {prev, p, {p.x, (pad + ph) * s}, {prev.x, (pad + ph) * s}};
-                    SelectObject(big, fill[kind]);
-                    Polygon(big, quad, 4);
-                } else if (pass == 1 && i) {
-                    SelectObject(big, pen[kind]);
-                    MoveToEx(big, prev.x, prev.y, NULL);
-                    LineTo(big, p.x, p.y);
-                } else if (pass == 2) {
+                const kc_batt_sample_t *v = &st->samples[i], *u = i ? v - 1 : v;
+                int kind = v->charging ? 1 : 0;
+                if (pass == 2) {
+                    if (v->unix_sec < t0 || v->unix_sec > t1) continue;
+                    int x = (pad + (int)((double)(v->unix_sec - t0) * scale)) * s, y = (pad + ph - v->pct * ph / 100) * s;
                     SelectObject(big, none);
                     SelectObject(big, mark[kind]);
-                    Ellipse(big, p.x - dot, p.y - dot, p.x + dot + 1, p.y + dot + 1);
+                    Ellipse(big, x - dot, y - dot, x + dot + 1, y + dot + 1);
+                    continue;
                 }
-                prev = p;
+                if (v->unix_sec < u->unix_sec || v->unix_sec < t0 || u->unix_sec > t1 || u == v) continue;
+                /* Cut the line where it leaves the chart. */
+                double a = u->unix_sec < t0 ? (double)(t0 - u->unix_sec) : 0.0, full = (double)(v->unix_sec - u->unix_sec);
+                double b = v->unix_sec > t1 ? (double)(t1 - u->unix_sec) : full, rise = full > 0.0 ? (v->pct - u->pct) / full : 0.0;
+                double start = u->unix_sec < t0 ? 0.0 : (double)(u->unix_sec - t0);
+                POINT p = {(pad + (int)(start * scale)) * s, (int)((pad + ph - (u->pct + rise * a) * ph / 100.0) * s)};
+                POINT q = {(pad + (int)((start + b - a) * scale)) * s,
+                           (int)((pad + ph - (full > 0.0 ? u->pct + rise * b : v->pct) * ph / 100.0) * s)};
+                /* A pause too narrow for dashes looks like the rest of the line. */
+                bool missing = full > (double)KC_BATT_HIST_GAP_S && full * scale >= kc_scale(app, 12);
+                if (pass == 0) {
+                    POINT quad[4] = {p, q, {q.x, (pad + ph) * s}, {p.x, (pad + ph) * s}};
+                    SelectObject(big, fill[missing ? 2 : kind]);
+                    Polygon(big, quad, 4);
+                } else {
+                    SelectObject(big, pen[missing ? 2 : kind]);
+                    MoveToEx(big, p.x, p.y, NULL);
+                    LineTo(big, q.x, q.y);
+                }
             }
         }
         SelectObject(big, keep_pen);
         SelectObject(big, keep_brush);
+        DeleteObject(pen[2]);
+        DeleteObject(fill[2]);
         for (int i = 0; i < 2; i++) {
             DeleteObject(pen[i]);
             DeleteObject(fill[i]);
@@ -217,13 +305,6 @@ static void kc_bh_draw_chart(const kc_gui_app_t *app, HDC dc, const kc_bh_state_
     }
     if (bitmap) DeleteObject(bitmap);
     if (big) DeleteDC(big);
-
-    wchar_t from[32], to[32];
-    kc_bh_format_unix_local(t0, from, 32);
-    kc_bh_format_unix_local(t1, to, 32);
-    RECT axis = {plot.left, plot.bottom + kc_scale(app, 6), plot.right, card.bottom - kc_scale(app, 6)};
-    DrawTextW(dc, from, -1, &axis, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    DrawTextW(dc, to, -1, &axis, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(dc, old_font);
 }
 
@@ -292,6 +373,12 @@ static INT_PTR CALLBACK kc_bh_proc(HWND dlg, UINT msg, WPARAM wparam, LPARAM lpa
         st->card[0] = kc_dialog_card(app, KC_POP_PAD, BH_CHART_Y, BH_IN, BH_CHART_H, L"Charge over time", NULL);
         st->card[1] = kc_dialog_card(app, KC_POP_PAD, BH_RATE_Y, BH_IN, BH_RATE_H, L"Full charge lasts",
                                      L"Gray bars are estimates");
+        HWND range = kc_dialog_add(app, dlg, L"COMBOBOX", L"", WS_TABSTOP | KC_COMBO_STYLE,
+                                   BH_W - KC_POP_PAD - 18 - BH_RANGE_W, BH_CHART_Y + 8, BH_RANGE_W, 320, IDC_BH_RANGE, true);
+        for (size_t i = 0U; i < ARRAYSIZE(kc_bh_ranges); ++i)
+            SendMessageW(range, CB_ADDSTRING, 0, (LPARAM)kc_bh_ranges[i].text);
+        SendMessageW(range, CB_SETCURSEL, (WPARAM)kc_bh_range, 0);
+        kc_name_control(range, L"Time range");
         kc_dialog_button(app, dlg, L"Export CSV...", KC_POP_PAD, BH_BTN_Y, 128, 32, IDC_BH_EXPORT, KC_BTN_SECONDARY);
         kc_dialog_button(app, dlg, L"Clear history...", KC_POP_PAD + 136, BH_BTN_Y, 136, 32, IDC_BH_CLEAR, KC_BTN_DANGER);
         HWND close = kc_dialog_button(app, dlg, L"Close", BH_W - KC_POP_PAD - 108, BH_BTN_Y, 108, 32, IDCANCEL,
@@ -311,6 +398,15 @@ static INT_PTR CALLBACK kc_bh_proc(HWND dlg, UINT msg, WPARAM wparam, LPARAM lpa
     }
     if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
         EndDialog(dlg, 0);
+        return TRUE;
+    }
+    if (msg == WM_COMMAND && LOWORD(wparam) == IDC_BH_RANGE) {
+        LRESULT picked = HIWORD(wparam) == CBN_SELCHANGE ? SendMessageW((HWND)lparam, CB_GETCURSEL, 0, 0) : CB_ERR;
+        if (picked >= 0 && picked < (LRESULT)ARRAYSIZE(kc_bh_ranges)) {
+            kc_bh_range = (int)picked;
+            st->now = (uint64_t)time(NULL);
+            InvalidateRect(dlg, &st->card[0].rc, FALSE);
+        }
         return TRUE;
     }
     if (msg != WM_COMMAND || HIWORD(wparam) != BN_CLICKED) return FALSE;

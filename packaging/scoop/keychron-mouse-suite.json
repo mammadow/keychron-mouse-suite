@@ -1,11 +1,11 @@
 {
-  "version": "2.10.1",
+  "version": "2.10.2",
   "description": "Battery tray, configurator and command line for Keychron wireless mice",
   "homepage": "https://github.com/mammadow/keychron-mouse-suite",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/mammadow/keychron-mouse-suite/releases/download/v2.10.1/keychron-mouse-suite-win64-v2.10.1.zip",
+      "url": "https://github.com/mammadow/keychron-mouse-suite/releases/download/v2.10.2/keychron-mouse-suite-win64-v2.10.2.zip",
       "hash": "REPLACE_WITH_RELEASE_ZIP_SHA256"
     }
   },

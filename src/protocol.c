@@ -1628,6 +1628,15 @@ size_t kc_batt_history_append(kc_batt_sample_t *ring, size_t count, size_t cap, 
     if (!ring || cap == 0U || !sample || sample->pct > 100U) {
         return count;
     }
+    if (count > 0U && count <= cap) {
+        kc_batt_sample_t *last = &ring[count - 1U];
+        if (sample->pct == last->pct && sample->charging == last->charging && sample->link == last->link &&
+            sample->unix_sec >= last->unix_sec && sample->unix_sec - last->unix_sec < KC_BATT_HIST_MERGE_S) {
+            last->polling_hz = sample->polling_hz;
+            last->fps20k = sample->fps20k;
+            return count;
+        }
+    }
     if (count < cap) {
         ring[count] = *sample;
         return count + 1U;
@@ -1686,7 +1695,8 @@ size_t kc_batt_history_parse_csv(const char *csv, size_t len, kc_batt_sample_t *
                                 q++;
                                 if (kc_csv_parse_u64(&q, &f20) && *q == ',') {
                                     q++;
-                                    if (kc_csv_parse_u64(&q, &lnk) && *q == '\0' && pct <= 100ULL && hz <= 16000ULL) {
+                                    if (kc_csv_parse_u64(&q, &lnk) && *q == '\0' && pct <= 100ULL && hz <= 16000ULL &&
+                                        ux <= 253402300799ULL) { /* year 9999 */
                                         kc_batt_sample_t smp;
                                         smp.unix_sec = ux;
                                         smp.pct = (uint8_t)pct;
@@ -1788,7 +1798,7 @@ void kc_batt_history_analyze(const kc_batt_sample_t *samples, size_t count, uint
                 continue;
             }
             uint64_t dt = b->unix_sec - a->unix_sec;
-            if (dt > 5400ULL) {
+            if (dt > KC_BATT_HIST_GAP_S) {
                 continue;
             }
             double dsec = (double)dt;
@@ -1844,6 +1854,25 @@ void kc_batt_history_analyze(const kc_batt_sample_t *samples, size_t count, uint
             out->buckets[i].rem_hours = (double)out->latest_pct / out->buckets[i].drain_pct_per_hr;
         }
     }
+}
+
+uint64_t kc_batt_history_tick_step(uint64_t span_sec, uint32_t max_ticks) {
+    static const uint32_t k_minutes[] = {5U, 10U, 15U, 30U, 60U, 120U, 180U, 360U, 720U,
+                                         1440U, 2880U, 5760U, 10080U, 20160U, 40320U};
+    if (max_ticks == 0U) {
+        max_ticks = 1U;
+    }
+    uint64_t step = 0ULL;
+    for (size_t i = 0U; i < sizeof(k_minutes) / sizeof(k_minutes[0]); ++i) {
+        step = (uint64_t)k_minutes[i] * 60ULL;
+        if (span_sec / step <= max_ticks) {
+            return step;
+        }
+    }
+    while (span_sec / step > max_ticks) {
+        step *= 2ULL;
+    }
+    return step;
 }
 
 static bool kc_ipc_ieq_n(const char *a, const char *b, size_t n) {

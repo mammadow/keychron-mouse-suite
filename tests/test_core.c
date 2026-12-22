@@ -1529,6 +1529,55 @@ static void test_v230_features(void) {
         cnt = kc_batt_history_append(ring, cnt, 4U, &s4);
         cnt = kc_batt_history_append(ring, cnt, 4U, &s5);
         KC_CHECK(cnt == 4U && ring[0].unix_sec == s2.unix_sec && ring[3].pct == 80U);
+
+        /* Stepping through the polling rates keeps one reading, with the rate that is in use at the end. */
+        static const uint16_t steps[] = {4000U, 8000U, 125U, 500U, 1000U, 2000U};
+        kc_batt_sample_t few[4] = {{1700000000ULL, 60U, false, 2000U, false, 1U}};
+        size_t kept = 1U;
+        for (size_t i = 0U; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+            kc_batt_sample_t next = {1700000600ULL + i, 60U, false, steps[i], i == 5U, 1U};
+            KC_CHECK(kc_batt_history_should_record(&few[kept - 1U], &next));
+            kept = kc_batt_history_append(few, kept, 4U, &next);
+        }
+        KC_CHECK(kept == 2U && few[0].polling_hz == 2000U && !few[0].fps20k);
+        KC_CHECK(few[1].unix_sec == 1700000600ULL && few[1].polling_hz == 2000U && few[1].fps20k);
+        /* The level, the charger, the connection, the time limit and a clock set back each start a new reading. */
+        const kc_batt_sample_t base = {1700000000ULL, 60U, false, 2000U, false, 1U};
+        kc_batt_sample_t other[5] = {base, base, base, base, base};
+        other[0].pct = 59U;
+        other[1].charging = true;
+        other[2].link = 0U;
+        other[3].unix_sec += KC_BATT_HIST_MERGE_S;
+        other[4].unix_sec -= 1ULL;
+        for (size_t i = 0U; i < 5U; ++i) {
+            kc_batt_sample_t pair[2] = {base};
+            other[i].polling_hz = 4000U;
+            KC_CHECK(kc_batt_history_append(pair, 1U, 2U, &other[i]) == 2U && pair[0].polling_hz == 2000U);
+        }
+        /* The same applies to a file written by an older version, and a full list does not lose its oldest reading. */
+        static const char old_csv[] = "unix_sec,pct,charging,polling_hz,fps20k,link\n"
+                                      "1700000000,62,0,2000,0,1\n1700001000,61,0,2000,0,1\n1700002000,60,0,2000,0,1\n"
+                                      "1700002001,60,0,4000,0,1\n1700002002,60,0,8000,0,1\n1700002003,60,0,125,0,1\n"
+                                      "253402300800,60,0,125,0,1\n";
+        kc_batt_sample_t old_rows[3];
+        KC_CHECK(kc_batt_history_parse_csv(old_csv, sizeof(old_csv) - 1U, old_rows, 3U) == 3U);
+        KC_CHECK(old_rows[0].pct == 62U && old_rows[2].unix_sec == 1700002000ULL && old_rows[2].polling_hz == 125U);
+
+        /* The longest possible line fits the size that the file limit is based on. */
+        kc_batt_sample_t wide = {UINT64_MAX, 100U, true, 65535U, true, 255U};
+        KC_CHECK(kc_batt_history_format_csv(&wide, 1U, csv, sizeof(csv), &csv_len));
+        KC_CHECK(csv_len - strlen("unix_sec,pct,charging,polling_hz,fps20k,link\n") <= KC_BATT_HIST_ROW_MAX);
+
+        /* Time labels */
+        KC_CHECK(kc_batt_history_tick_step(3600ULL, 8U) == 600ULL);
+        KC_CHECK(kc_batt_history_tick_step(86400ULL, 8U) == 10800ULL);
+        KC_CHECK(kc_batt_history_tick_step(7ULL * 86400ULL, 8U) == 86400ULL);
+        KC_CHECK(kc_batt_history_tick_step(30ULL * 86400ULL, 8U) == 4ULL * 86400ULL);
+        KC_CHECK(kc_batt_history_tick_step(90ULL * 86400ULL, 8U) == 14ULL * 86400ULL);
+        KC_CHECK(kc_batt_history_tick_step(183ULL * 86400ULL, 8U) == 28ULL * 86400ULL);
+        KC_CHECK(kc_batt_history_tick_step(0ULL, 0U) == 300ULL);
+        const uint64_t ages = 253402300799ULL;
+        KC_CHECK(ages / kc_batt_history_tick_step(ages, 8U) <= 8ULL);
     }
 
     /* 4. Named Pipe IPC command parser */

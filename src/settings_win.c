@@ -951,7 +951,9 @@ bool kc_batt_history_record_win(const kc_batt_sample_t *sample) {
         return false;
     }
     kc_batt_sample_t *ring = (kc_batt_sample_t *)calloc(KC_BATT_HIST_MAX, sizeof(kc_batt_sample_t));
-    size_t csv_cap = 65536U;
+    enum { KC_BATT_CSV_CAP = 64U + KC_BATT_HIST_MAX * KC_BATT_HIST_ROW_MAX };
+    _Static_assert(KC_BATT_CSV_CAP <= KC_CFG_MAX_JSON_BYTES, "a full battery history must stay readable");
+    size_t csv_cap = KC_BATT_CSV_CAP;
     char *csv_out = (char *)malloc(csv_cap);
     if (!ring || !csv_out) {
         free(ring);
