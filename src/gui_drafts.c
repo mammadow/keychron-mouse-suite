@@ -1,4 +1,5 @@
 #include "gui_drafts.h"
+#include "macro_edit.h"
 #include <string.h>
 
 /* Steps are written in ascending order, so the order they are listed in is not a difference. */
@@ -100,59 +101,6 @@ bool kc_profile_bindings_match(const kc_m7_profile_snapshot_t *expected,
                                const kc_m7_profile_snapshot_t *actual) {
     for (unsigned i = 0; i < KC_M7_BUTTON_COUNT; ++i)
         if (!same_button(expected, actual, i)) return false;
-    return true;
-}
-
-bool kc_macro_balanced(const kc_m7_macro_t *m) {
-    if (!m || !m->event_count || m->event_count>KC_M7_MAX_MACRO_EVENTS) return false;
-    bool down[2][256]={{false}};
-    unsigned count=0;
-    for (unsigned i=0;i<m->event_count;++i) {
-        const kc_m7_macro_event_t *e=&m->events[i];
-        if (e->kind==KC_M7_MEV_DELAY || e->kind==KC_M7_MEV_MOUSE_SCROLL) continue;
-        if ((e->kind!=KC_M7_MEV_KEY && e->kind!=KC_M7_MEV_MOUSE_BTN) || e->value>255) return false;
-        bool *state=&down[e->kind==KC_M7_MEV_KEY?0:1][e->value];
-        if (*state==e->press) return false;
-        *state=e->press;
-        if (e->press) ++count;
-        else --count;
-    }
-    return count==0;
-}
-
-unsigned kc_macro_unpaired(const kc_m7_macro_t *m, uint8_t why[KC_M7_MAX_MACRO_EVENTS]) {
-    int held[2][256];
-    unsigned bad = 0;
-    memset(held, 0xFF, sizeof(held));
-    memset(why, 0, KC_M7_MAX_MACRO_EVENTS);
-    if (!m || m->event_count > KC_M7_MAX_MACRO_EVENTS) return 0;
-    for (int i = 0; i < m->event_count; ++i) {
-        const kc_m7_macro_event_t *e = &m->events[i];
-        if (e->kind != KC_M7_MEV_KEY && e->kind != KC_M7_MEV_MOUSE_BTN) continue;
-        int *down = &held[e->kind == KC_M7_MEV_KEY ? 0 : 1][e->value & 255U];
-        if (e->press && *down >= 0) why[i] = KC_STEP_REPEATED;
-        if (!e->press && *down < 0) why[i] = KC_STEP_NOT_PRESSED;
-        if (why[i]) ++bad;
-        else *down = e->press ? i : -1;
-    }
-    for (int k = 0; k < 512; ++k) {
-        int i = held[k / 256][k % 256];
-        if (i < 0) continue;
-        why[i] = KC_STEP_NOT_RELEASED;
-        ++bad;
-    }
-    return bad;
-}
-
-bool kc_macro_move(kc_m7_macro_t *m, unsigned from, unsigned to) {
-    if (!m || m->event_count > KC_M7_MAX_MACRO_EVENTS || from >= m->event_count || to >= m->event_count || from == to)
-        return false;
-    kc_m7_macro_event_t held = m->events[from];
-    if (from < to)
-        memmove(&m->events[from], &m->events[from + 1], (to - from) * sizeof(held));
-    else
-        memmove(&m->events[to + 1], &m->events[to], (from - to) * sizeof(held));
-    m->events[to] = held;
     return true;
 }
 

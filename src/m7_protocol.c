@@ -175,6 +175,7 @@ static const kc_m7_hid_key_desc_t k_hid_keys[] = {
     {97U,  "KC_P9",   "Numpad 9"},
     {98U,  "KC_P0",   "Numpad 0"},
     {99U,  "KC_PDOT", "Numpad ."},
+    {100U, "KC_NUBS", "Key by Left Shift"},
     {101U, "KC_APP",  "Menu / App"},
     {104U, "KC_F13",  "F13"},
     {105U, "KC_F14",  "F14"},

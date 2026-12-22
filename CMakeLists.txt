@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_mouse_suite VERSION 2.9.0 LANGUAGES C CXX)
+project(keychron_mouse_suite VERSION 2.10.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -84,6 +84,8 @@ endif()
 
 add_library(keychron_pure STATIC
     src/gui_drafts.c
+    src/macro_edit.c
+    src/key_board.c
     src/gui_trial.c
     src/protocol.c
     src/m7_protocol.c
@@ -153,6 +155,9 @@ add_executable(keychron-mouse-gui WIN32
     src/gui_tab_perf.c
     src/gui_tab_keys.c
     src/gui_tab_macros.c
+    src/gui_macro_timeline.c
+    src/gui_macro_dialogs.c
+    src/gui_key_picker.c
     src/gui_tab_aim.c
     src/gui_aim_history.c
     src/gui_tab_assist.c

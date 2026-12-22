@@ -5,12 +5,6 @@
 
 bool kc_profile_bindings_match(const kc_m7_profile_snapshot_t *expected,
                                const kc_m7_profile_snapshot_t *actual);
-bool kc_macro_balanced(const kc_m7_macro_t *m);
-/** Move one event so that it ends up at index to. Returns false when nothing changes. */
-bool kc_macro_move(kc_m7_macro_t *m, unsigned from, unsigned to);
-enum { KC_STEP_NOT_RELEASED = 1, KC_STEP_NOT_PRESSED, KC_STEP_REPEATED };
-/** Find presses and releases without a partner. Returns how many, with the reason per step (0 = fine). */
-unsigned kc_macro_unpaired(const kc_m7_macro_t *m, uint8_t why[KC_M7_MAX_MACRO_EVENTS]);
 
 /* ---- Drafts ---- */
 

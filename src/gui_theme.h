@@ -126,6 +126,8 @@ void kc_theme_draw_card(HDC hdc, const struct kc_gui_app *app, const kc_gui_card
 
 /** Switch button to owner-draw and install hover-tracking subclass with role styling. */
 void kc_theme_attach_button(HWND btn, struct kc_gui_app *app, kc_btn_role_t role);
+/** Show an icon (a kc_glyph_t) in place of the text, which stays as the name for screen readers. */
+void kc_theme_set_button_glyph(HWND btn, unsigned glyph);
 
 typedef struct kc_btn_paint {
     kc_btn_role_t role;

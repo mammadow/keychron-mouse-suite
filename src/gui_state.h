@@ -126,6 +126,8 @@
 #define IDC_KEY_LOAD_MAC  421
 #define IDC_KEY_EDIT_MAC  422
 #define IDC_KEY_CURRENT   423
+#define IDC_KEY_PICK1     424 /* choose the first or second key on a keyboard */
+#define IDC_KEY_PICK2     425
 #define IDC_KEY_LOCK_HINT   430
 #define IDC_KEY_UNLOCK_LEFT 431
 
@@ -158,15 +160,29 @@
 #define IDC_MAC_DMODE_CB  527
 #define IDC_MAC_FDLY_ED   528
 #define IDC_MAC_TGT_CB    529
-#define IDC_MAC_SAVE_LIB  530
 #define IDC_MAC_WRITE_DEV 531
 #define IDC_MAC_EXP_PACK  532
 #define IDC_MAC_IMP_PACK  533
 #define IDC_MAC_UNDO      534
 #define IDC_MAC_REDO      535
-#define IDC_MAC_SET_DELAY 536
+#define IDC_MAC_DUP       536
+#define IDC_MAC_MORE      537
+#define IDC_MAC_TIMELINE  538
+#define IDC_MAC_SUMMARY   539
 #define IDC_SEG_T4_STEPS  540
 #define IDC_SEG_T4_PLAY   541
+#define IDC_MAC_EDIT      542
+#define IDC_MAC_CUT       543
+#define IDC_MAC_COPY      544
+#define IDC_MAC_PASTE     545
+#define IDC_MAC_DUP_STEP  546
+#define IDC_MAC_ALL       547
+#define IDC_MAC_TEXT      548
+#define IDC_MAC_DELAYS    549
+#define IDC_MAC_FIX       550
+#define IDC_MAC_PICK      551 /* choose the key on a keyboard */
+#define IDC_MAC_LAST      IDC_MAC_PICK
+#define IDC_MAC_PREVIEW   4401 /* the Preview timing tile */
 
 /* Tab 5: Aim Lab (Calibration, Polar Bias Analyzer & RawAccel) */
 #define IDC_AIM_POLAR_CHART 600
@@ -437,7 +453,6 @@ typedef struct kc_gui_app {
     kc_m7_macro_library_t library;
     int selected_macro_idx;
     bool recording_macro;
-    ULONGLONG last_rec_tick;
 
     /* Tab 5 (Aim Lab) state */
     kc_aim_persist_t aim;
@@ -516,12 +531,18 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app);
 void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *page_rc);
 void kc_gui_macros_sync(kc_gui_app_t *app);
 bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
-bool kc_gui_macros_handle_notify(kc_gui_app_t *app, const NMHDR *nm);
+bool kc_gui_macros_handle_notify(kc_gui_app_t *app, NMHDR *nm);
 bool kc_gui_macros_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
 void kc_gui_macros_on_dpi_changed(const kc_gui_app_t *app);
 bool kc_gui_macros_handle_record_key(kc_gui_app_t *app, UINT msg, WPARAM vk, LPARAM lparam);
 void kc_gui_macros_on_device_macro_loaded(kc_gui_app_t *app, const kc_m7_macro_t *macro);
-void kc_gui_macro_preview_tick(kc_gui_app_t *app);
+/** Preview, autosave and redraw timers of this page (4340 to 4342). */
+void kc_gui_macros_timer(kc_gui_app_t *app, WPARAM id);
+/** End a recording and release keys that are still down. NULL reports how many steps were recorded. */
+void kc_gui_macros_stop_recording(kc_gui_app_t *app, const wchar_t *status);
+/** Second line of the tiles at the top of the page. */
+void kc_gui_macros_caption(const kc_gui_app_t *app, int id, wchar_t detail[64]);
+COLORREF kc_gui_macro_step_color(const kc_gui_app_t *app, int row, int column);
 void kc_gui_macro_action(kc_gui_app_t *app, WPARAM key);
 void kc_gui_macros_flush_footer(kc_gui_app_t *app);
 

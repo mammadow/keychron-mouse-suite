@@ -1,3 +1,4 @@
+#include "gui_key_picker.h"
 #include "gui_state.h"
 
 #include <math.h>
@@ -68,6 +69,20 @@ static int kc_cat_from_binding(const kc_m7_key_binding_t *b) {
     }
 }
 
+static int option_x, option_w, option_y[2];
+
+static bool shown(HWND h) { return (GetWindowLongPtrW(h, GWL_STYLE) & WS_VISIBLE) != 0; }
+
+/* Lists of keys share their row with a keyboard button. Every other list takes the whole row. */
+static void fit_option(const kc_gui_app_t *app, int list, int button, bool pick) {
+    int y = option_y[list == IDC_KEY_OPT2_CB], wide = kc_scale(app, 34), gap = kc_scale(app, 6);
+    RECT closed;
+    MoveWindow(kc_t3(app, list), option_x, y, pick ? option_w - wide - gap : option_w, kc_scale(app, 260), TRUE);
+    GetWindowRect(kc_t3(app, list), &closed);
+    MoveWindow(kc_t3(app, button), option_x + option_w - wide, y, wide, closed.bottom - closed.top, TRUE);
+    ShowWindow(kc_t3(app, button), pick ? SW_SHOW : SW_HIDE);
+}
+
 static void kc_t3_populate_for_category(kc_gui_app_t *app, int cat, const kc_m7_key_binding_t *cur) {
     HWND lbl1 = kc_t3(app, IDC_KEY_LBL1);
     HWND lbl2 = kc_t3(app, IDC_KEY_LBL2);
@@ -94,6 +109,8 @@ static void kc_t3_populate_for_category(kc_gui_app_t *app, int cat, const kc_m7_
     ShowWindow(gcnt, SW_HIDE);
     ShowWindow(load_m, SW_HIDE);
     ShowWindow(edit_m, SW_HIDE);
+    fit_option(app, IDC_KEY_OPT1_CB, IDC_KEY_PICK1, cat == CAT_KEYBOARD || cat == CAT_GAME);
+    fit_option(app, IDC_KEY_OPT2_CB, IDC_KEY_PICK2, cat == CAT_KEYBOARD);
 
     if (cat == CAT_MOUSE) {
         ShowWindow(lbl1, SW_SHOW);
@@ -138,7 +155,7 @@ static void kc_t3_populate_for_category(kc_gui_app_t *app, int cat, const kc_m7_
                 continue;
             }
             wchar_t w[48];
-            kc_gui_utf8_to_wide(keys[i].label, w, 48);
+            kc_key_name(keys[i].hid_code, w, 48);
             int r1 = (int)SendMessageW(cb1, CB_ADDSTRING, 0, (LPARAM)w);
             SendMessageW(cb1, CB_SETITEMDATA, (WPARAM)r1, (LPARAM)keys[i].hid_code);
             int r2 = (int)SendMessageW(cb2, CB_ADDSTRING, 0, (LPARAM)w);
@@ -233,7 +250,7 @@ static void kc_t3_populate_for_category(kc_gui_app_t *app, int cat, const kc_m7_
         const kc_m7_hid_key_desc_t *karr = kc_m7_hid_keys(&kn);
         for (size_t i = 0; i < kn; ++i) {
             wchar_t w[48], full[64];
-            kc_gui_utf8_to_wide(karr[i].label, w, 48);
+            kc_key_name(karr[i].hid_code, w, 48);
             _snwprintf(full, 64, L"Key: %ls", w);
             int row = (int)SendMessageW(cb1, CB_ADDSTRING, 0, (LPARAM)full);
             SendMessageW(cb1, CB_SETITEMDATA, (WPARAM)row, (LPARAM)(0x200U | karr[i].hid_code));
@@ -619,9 +636,11 @@ bool kc_gui_keys_create_page(kc_gui_app_t *app) {
     kc_mk3(p2, hi, fui, L"STATIC", L"Action:", 0, 0, IDC_KEY_LBL1);
     HWND cb1 = kc_mk3(p2, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_KEY_OPT1_CB);
     kc_theme_attach_combo(cb1, app);
+    kc_pick_key_button(app, p2, IDC_KEY_PICK1);
     kc_mk3(p2, hi, fui, L"STATIC", L"Key 2:", 0, 0, IDC_KEY_LBL2);
     HWND cb2 = kc_mk3(p2, hi, fui, L"COMBOBOX", L"", KC_COMBO_STYLE | WS_VSCROLL | WS_TABSTOP, 0, IDC_KEY_OPT2_CB);
     kc_theme_attach_combo(cb2, app);
+    kc_pick_key_button(app, p2, IDC_KEY_PICK2);
     kc_mk3(p2, hi, fui, L"STATIC", L"Repeats:", 0, 0, IDC_KEY_LBL3);
     HWND er = kc_mk3(p2, hi, fui, L"EDIT", L"50", ES_NUMBER | ES_CENTER | WS_BORDER | WS_TABSTOP, 0, IDC_KEY_GAME_RATE);
     HWND ec = kc_mk3(p2, hi, fui, L"EDIT", L"3", ES_NUMBER | ES_CENTER | WS_BORDER | WS_TABSTOP, 0, IDC_KEY_GAME_CNT);
@@ -711,7 +730,12 @@ void kc_gui_keys_layout(kc_gui_app_t *app, const RECT *rc) {
     int opt_w = rw - lbl_w - kc_scale(app, 6);
     if (opt_w < kc_scale(app, 100)) opt_w = kc_scale(app, 100);
     MoveWindow(kc_t3(app, IDC_KEY_LBL1), rx, ry + kc_scale(app, 4), lbl_w, kc_scale(app, 20), TRUE);
-    MoveWindow(kc_t3(app, IDC_KEY_OPT1_CB), opt_x, ry, opt_w, kc_scale(app, 260), TRUE);
+    option_x = opt_x;
+    option_w = opt_w;
+    option_y[0] = ry;
+    option_y[1] = ry + kc_scale(app, 38);
+    fit_option(app, IDC_KEY_OPT1_CB, IDC_KEY_PICK1, shown(kc_t3(app, IDC_KEY_PICK1)));
+    fit_option(app, IDC_KEY_OPT2_CB, IDC_KEY_PICK2, shown(kc_t3(app, IDC_KEY_PICK2)));
     int mgap = kc_scale(app, 10);
     int mac_b1 = (rw - mgap) / 2;
     int mac_b2 = rw - mgap - mac_b1;
@@ -722,7 +746,6 @@ void kc_gui_keys_layout(kc_gui_app_t *app, const RECT *rc) {
 
     ry += kc_scale(app, 38);
     MoveWindow(kc_t3(app, IDC_KEY_LBL2), rx, ry + kc_scale(app, 4), lbl_w, kc_scale(app, 20), TRUE);
-    MoveWindow(kc_t3(app, IDC_KEY_OPT2_CB), opt_x, ry, opt_w, kc_scale(app, 260), TRUE);
     MoveWindow(kc_t3(app, IDC_KEY_GAME_RATE), opt_x, ry + kc_scale(app, 1), kc_scale(app, 96), kc_scale(app, 26), TRUE);
 
     ry += kc_scale(app, 38);
@@ -776,6 +799,8 @@ void kc_gui_keys_sync(kc_gui_app_t *app) {
         ShowWindow(kc_t3(app, IDC_KEY_LBL3), SW_HIDE);
         ShowWindow(kc_t3(app, IDC_KEY_OPT1_CB), SW_HIDE);
         ShowWindow(kc_t3(app, IDC_KEY_OPT2_CB), SW_HIDE);
+        ShowWindow(kc_t3(app, IDC_KEY_PICK1), SW_HIDE);
+        ShowWindow(kc_t3(app, IDC_KEY_PICK2), SW_HIDE);
         ShowWindow(kc_t3(app, IDC_KEY_CAPTURE), SW_HIDE);
         ShowWindow(kc_t3(app, IDC_KEY_GAME_RATE), SW_HIDE);
         ShowWindow(kc_t3(app, IDC_KEY_GAME_CNT), SW_HIDE);
@@ -812,6 +837,8 @@ void kc_gui_keys_sync(kc_gui_app_t *app) {
     EnableWindow(kc_t3(app, IDC_KEY_CAT_CB), on);
     EnableWindow(kc_t3(app, IDC_KEY_OPT1_CB), on);
     EnableWindow(kc_t3(app, IDC_KEY_OPT2_CB), on);
+    EnableWindow(kc_t3(app, IDC_KEY_PICK1), on);
+    EnableWindow(kc_t3(app, IDC_KEY_PICK2), on);
     EnableWindow(kc_t3(app, IDC_KEY_CAPTURE), on);
     EnableWindow(kc_t3(app, IDC_KEY_GAME_RATE), on);
     EnableWindow(kc_t3(app, IDC_KEY_GAME_CNT), on);
@@ -1314,9 +1341,7 @@ bool kc_gui_keys_handle_keycapture(kc_gui_app_t *app, UINT vk, LPARAM lparam) {
     if (!app || !app->capturing_key) {
         return false;
     }
-    bool ext = (lparam & (1 << 24)) != 0;
-    UINT rvk = kc_gui_resolve_vk((WPARAM)vk, lparam);
-    uint8_t hid = kc_m7_vk_to_hid((uint32_t)rvk, ext);
+    uint8_t hid = kc_key_of_message((WPARAM)vk, lparam);
     if (hid == 0U) {
         return false;
     }
@@ -1461,6 +1486,19 @@ bool kc_gui_keys_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
             }
         }
         kc_t3_populate_for_category(app, cat, cur);
+        return true;
+    }
+
+    if ((id == IDC_KEY_PICK1 || id == IDC_KEY_PICK2) && code == BN_CLICKED) {
+        HWND box = kc_t3(app, id == IDC_KEY_PICK1 ? IDC_KEY_OPT1_CB : IDC_KEY_OPT2_CB);
+        bool fire = SendMessageW(kc_t3(app, IDC_KEY_CAT_CB), CB_GETCURSEL, 0, 0) == CAT_GAME; /* its list has mouse buttons too */
+        LRESULT row = SendMessageW(box, CB_GETCURSEL, 0, 0), count = SendMessageW(box, CB_GETCOUNT, 0, 0);
+        LRESULT kind = fire ? 0x200 : 0, value = row < 0 ? 0 : SendMessageW(box, CB_GETITEMDATA, (WPARAM)row, 0);
+        uint8_t hid = (value & 0x300) == kind ? (uint8_t)value : 0U;
+        if (!kc_pick_key(app, L"Choose a key", fire ? NULL : L"Ctrl, Shift, Alt and Win have their own boxes.",
+                         fire ? 0U : KC_PICK_PLAIN | KC_PICK_NONE, &hid)) return true;
+        for (row = 0; row < count; ++row)
+            if (SendMessageW(box, CB_GETITEMDATA, (WPARAM)row, 0) == (kind | hid)) SendMessageW(box, CB_SETCURSEL, (WPARAM)row, 0);
         return true;
     }
 

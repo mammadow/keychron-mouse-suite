@@ -3,6 +3,7 @@
 #include "gui_studio.h"
 #include "gui_sidebar.h"
 #include "gui_drafts.h"
+#include "macro_edit.h"
 #include "settings_win.h"
 #include "version.h"
 
@@ -729,7 +730,7 @@ static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int cl
         ver_tag=pending;
         SetTextColor(sb_dc,th->accent);
     } else if (app->active_tab==2) ver_tag=L"Ctrl+F Find button action";
-    else if (app->active_tab==3) ver_tag=L"Ctrl+Up/Down Move   Ctrl+Z Undo   Ctrl+Y Redo   Ctrl+P Preview";
+    else if (app->active_tab==3) ver_tag=L"Ctrl+Up/Down Move   Ctrl+C Copy   Ctrl+V Paste   Ctrl+Z Undo   Ctrl+P Preview";
     else if (app->active_tab==0) ver_tag=L"Ctrl+P Preview DPI   /   Ctrl+K Search";
     else if (app->active_tab==4) ver_tag=L"Ctrl+P Aim history";
     else if (app->active_tab==5) ver_tag=L"Ctrl+Up / Down   Move selected rule";
@@ -826,15 +827,6 @@ void kc_gui_switch_tab(kc_gui_app_t *app, int tab_idx) {
         kc_gui_set_status(app, L"Key capture cancelled.");
     }
     if (app->active_tab == 3 && tab_idx != 3) {
-        if (app->recording_macro) {
-            app->recording_macro = false;
-            HWND rec_btn = app->tab_pages[3] ? GetDlgItem(app->tab_pages[3], IDC_MAC_RECORD) : NULL;
-            if (rec_btn) {
-                SetWindowTextW(rec_btn, L"Record Keys");
-            }
-            kc_gui_macros_sync(app);
-            kc_gui_set_status(app, L"Macro recording stopped.");
-        }
         kc_gui_macros_flush_footer(app);
     }
     if (tab_idx == 4) {
@@ -1613,7 +1605,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 }
             }
             if (kc_gui_keys_handle_notify(app, nm) ||
-                kc_gui_macros_handle_notify(app, nm) ||
+                kc_gui_macros_handle_notify(app, (NMHDR *)lparam) ||
                 kc_gui_assist_handle_notify(app, nm) ||
                 kc_gui_cross_handle_notify(app, nm)) {
                 return 0;
@@ -1836,7 +1828,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
 
         case WM_TIMER:
             if (wparam == KC_TRIAL_TIMER) { kc_trial_tick(app); return 0; }
-            if (wparam == 4340) { kc_gui_macro_preview_tick(app); return 0; }
+            if (wparam >= 4340 && wparam <= 4342) { kc_gui_macros_timer(app, wparam); return 0; }
             if (wparam == KC_FLUSH) {
                 KillTimer(hwnd, KC_FLUSH);
                 kc_studio_capture(app);
@@ -1883,6 +1875,11 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 }
             }
             return 0;
+
+        case WM_ACTIVATEAPP:
+            /* Another window gets the keys now, so their releases would be missed. */
+            if (!wparam) kc_gui_macros_stop_recording(app, L"Recording stopped because you switched to another app.");
+            break;
 
         case WM_ACTIVATE:
             if (LOWORD(wparam) == WA_INACTIVE && app->toast_visible) {
@@ -2009,9 +2006,6 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 app->cross_hotkeys_on = false;
             }
             kc_gui_tools_stop_sound();
-            if (app->recording_macro) {
-                app->recording_macro = false;
-            }
             kc_gui_macros_flush_footer(app);
             kc_gui_save_library(&app->library);
             kc_aim_save_persist(&app->aim);
@@ -2115,6 +2109,8 @@ static void kc_gui_name_controls(kc_gui_app_t *app) {
         {3, IDC_MAC_MBTN_CB, L"Mouse button"},
         {3, IDC_MAC_MACT_CB, L"Mouse button action"},
         {3, IDC_MAC_DLY_ED, L"Delay in milliseconds"},
+        {3, IDC_MAC_FDLY_ED, L"Fixed interval in milliseconds"},
+        {3, IDC_MAC_TGT_CB, L"Mouse button to write to"},
         {4, IDC_AIM_AB_LBL, L"Blind A/B result"},
         {5, IDC_AST_LIST, L"App rules, first match wins"},
         {5, IDC_AST_QL_LIST, L"Shortcuts"},

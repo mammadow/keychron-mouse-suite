@@ -1,5 +1,7 @@
 #include "aim_calib.h"
 #include "gui_drafts.h"
+#include "key_board.h"
+#include "macro_edit.h"
 #include "cross_proto.h"
 #include "gui_trial.h"
 #include "glyph_blit.h"
@@ -2914,30 +2916,221 @@ static void test_recovery(void) {
     KC_CHECK(kc_m7_profile_from_json(json, len, &file) && !file.has_scroll && !file.has_curve && file.import_groups);
 }
 
-static void test_macro_move(void) {
-    kc_m7_macro_t m = {0};
-    m.event_count = 5;
-    for (unsigned i = 0; i < 5; ++i) m.events[i].value = (uint16_t)i;
-    KC_CHECK(kc_macro_move(&m, 0, 3));
-    const unsigned after[] = {1, 2, 3, 0, 4};
-    for (unsigned i = 0; i < 5; ++i) KC_CHECK(m.events[i].value == after[i]);
-    KC_CHECK(kc_macro_move(&m, 3, 0));
-    for (unsigned i = 0; i < 5; ++i) KC_CHECK(m.events[i].value == i);
-    KC_CHECK(!kc_macro_move(&m, 2, 2) && !kc_macro_move(&m, 5, 0) && !kc_macro_move(&m, 0, 5));
+static kc_m7_macro_event_t key_step(uint16_t hid, bool press) {
+    return (kc_m7_macro_event_t){KC_M7_MEV_KEY, press, hid};
+}
+static kc_m7_macro_event_t wait_step(uint16_t ms) {
+    return (kc_m7_macro_event_t){KC_M7_MEV_DELAY, false, ms};
+}
+static bool step_order(const kc_m7_macro_t *m, const char *order) {
+    if (m->event_count != strlen(order)) return false;
+    for (unsigned i = 0; i < m->event_count; ++i)
+        if (m->events[i].value != (uint16_t)(order[i] - '0')) return false;
+    return true;
+}
 
-    /* Moving a release in front of its press names both steps. */
-    uint8_t why[KC_M7_MAX_MACRO_EVENTS];
-    m = (kc_m7_macro_t){0};
+static void test_key_board(void) {
+    size_t names = 0, keys = 0;
+    const kc_m7_hid_key_desc_t *name = kc_m7_hid_keys(&names);
+    const kc_board_key *key = kc_board_keys(&keys);
+    KC_CHECK(names == keys);
+    for (size_t i = 0; i < names; ++i) KC_CHECK(kc_board_find(name[i].hid_code) >= 0); /* every key can be chosen */
+    KC_CHECK(kc_board_find(0) == -1 && kc_board_find(50) == -1);
+    for (size_t i = 0; i < keys; ++i) {
+        KC_CHECK(key[i].x + key[i].w <= KC_BOARD_WIDE && key[i].y + key[i].h <= KC_BOARD_TALL);
+        for (size_t k = i + 1U; k < keys; ++k)
+            KC_CHECK(key[i].hid != key[k].hid && (key[i].x + key[i].w <= key[k].x || key[k].x + key[k].w <= key[i].x ||
+                                              key[i].y + key[i].h <= key[k].y || key[k].y + key[k].h <= key[i].y));
+    }
+    static const int way[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+    for (size_t start = 0; start < keys; ++start) { /* arrows lead from every key to every other one */
+        bool seen[256] = {false};
+        int queue[256], head = 0, tail = 0;
+        queue[tail++] = (int)start;
+        seen[start] = true;
+        while (head < tail) {
+            int at = queue[head++];
+            for (int w = 0; w < 4; ++w) {
+                int to = kc_board_next(at, way[w][0], way[w][1]);
+                KC_CHECK(to >= 0 && to < (int)keys);
+                if (to < 0 || seen[to]) continue;
+                seen[to] = true;
+                queue[tail++] = to;
+            }
+        }
+        KC_CHECK(tail == (int)keys);
+    }
+    static const struct {
+        uint8_t from, to;
+        int dx, dy;
+    } step[] = {{4, 22, 1, 0},   {22, 4, -1, 0},  {4, 57, -1, 0}, {57, 57, -1, 0}, {40, 92, 1, 0},  {82, 77, 0, -1},
+                {82, 81, 0, 1},  {44, 230, 1, 0}, {58, 104, 0, -1}, {41, 53, 0, 1}, {53, 41, 0, -1}, {99, 88, 1, 0}};
+    for (size_t i = 0; i < sizeof(step) / sizeof(step[0]); ++i)
+        KC_CHECK(key[kc_board_next(kc_board_find(step[i].from), step[i].dx, step[i].dy)].hid == step[i].to);
+    KC_CHECK(kc_board_next(-1, 1, 0) == -1);
+}
+
+static void test_macro_edits(void) {
+    static kc_m7_macro_t m, full;
+    bool picked[KC_STEPS] = {false};
+    m.event_count = 5;
+    for (unsigned i = 0; i < 5; ++i) m.events[i] = wait_step((uint16_t)i);
+
+    /* Any group moves as one block and keeps its order. */
+    picked[0] = true;
+    KC_CHECK(kc_macro_move(&m, picked, 4) == 3 && step_order(&m, "12304"));
+    picked[0] = false;
+    picked[3] = true;
+    KC_CHECK(kc_macro_move(&m, picked, 0) == 0 && step_order(&m, "01234"));
+    KC_CHECK(kc_macro_move(&m, picked, 3) == -1 && kc_macro_move(&m, picked, 4) == -1 && kc_macro_move(&m, picked, 6) == -1);
+    picked[1] = true;
+    KC_CHECK(kc_macro_move(&m, picked, 5) == 3 && step_order(&m, "02413"));
+    picked[1] = false;
+    picked[4] = true;
+    KC_CHECK(kc_macro_move(&m, picked, 1) == 1 && step_order(&m, "01324"));
+    memset(picked, 0, sizeof(picked));
+    KC_CHECK(kc_macro_move(&m, picked, 0) == -1);
+    m.events[2] = wait_step(2);
+    m.events[3] = wait_step(3);
+
+    kc_m7_macro_event_t two[] = {wait_step(8), wait_step(9)};
+    KC_CHECK(kc_macro_insert(&m, 1, two, 2) && step_order(&m, "0891234"));
+    KC_CHECK(kc_macro_insert(&m, 7, two, 1) && step_order(&m, "08912348"));
+    KC_CHECK(!kc_macro_insert(&m, 9, two, 1) && !kc_macro_insert(&m, 0, two, 0));
+    picked[0] = picked[2] = picked[7] = true;
+    KC_CHECK(kc_macro_remove(&m, picked) == 3 && step_order(&m, "81234"));
+    full.event_count = KC_STEPS - 1;
+    KC_CHECK(!kc_macro_insert(&full, 0, two, 2) && full.event_count == KC_STEPS - 1);
+    KC_CHECK(kc_macro_insert(&full, KC_STEPS - 1, two, 1) && full.event_count == KC_STEPS);
+
+    /* Moving by one keeps the distance between steps, and a step at the end stays put. */
+    memset(picked, 0, sizeof(picked));
+    picked[0] = picked[2] = picked[3] = true;
+    KC_CHECK(kc_macro_nudge(&m, picked, true) && step_order(&m, "82314") && picked[0] && picked[1] && picked[2] && !picked[3]);
+    KC_CHECK(!kc_macro_nudge(&m, picked, true) && step_order(&m, "82314"));
+    KC_CHECK(kc_macro_nudge(&m, picked, false) && step_order(&m, "18234") && !picked[0] && picked[3]);
+    KC_CHECK(kc_macro_nudge(&m, picked, false) && !kc_macro_nudge(&m, picked, false) && step_order(&m, "14823"));
+    static const unsigned back[] = {8, 1, 2, 3, 4};
+    for (unsigned i = 0; i < 5; ++i) m.events[i] = wait_step((uint16_t)back[i]);
+
+    /* What an undo changed, as one range. */
+    static kc_m7_macro_t was;
+    unsigned first = 99;
+    was = m;
+    KC_CHECK(kc_macro_changed(&was, &m, &first) == 0 && first == 5);
+    KC_CHECK(kc_macro_insert(&m, 2, two, 2) && kc_macro_changed(&was, &m, &first) == 2 && first == 2);
+    KC_CHECK(kc_macro_changed(&m, &was, &first) == 0 && first == 2);
+}
+
+static void test_macro_pairs(void) {
+    static kc_m7_macro_t m;
+    uint8_t why[KC_STEPS];
+    int16_t mate[KC_STEPS];
+    bool picked[KC_STEPS] = {false, false, true};
     m.event_count = 4;
-    m.events[0] = (kc_m7_macro_event_t){KC_M7_MEV_KEY, true, 4};
-    m.events[1] = (kc_m7_macro_event_t){KC_M7_MEV_DELAY, false, 50};
-    m.events[2] = (kc_m7_macro_event_t){KC_M7_MEV_KEY, false, 4};
+    m.events[0] = key_step(4, true);
+    m.events[1] = wait_step(50);
+    m.events[2] = key_step(4, false);
     m.events[3] = (kc_m7_macro_event_t){KC_M7_MEV_MOUSE_SCROLL, false, 1};
-    KC_CHECK(!kc_macro_unpaired(&m, why) && kc_macro_balanced(&m));
-    KC_CHECK(kc_macro_move(&m, 2, 0) && !kc_macro_balanced(&m));
-    KC_CHECK(kc_macro_unpaired(&m, why) == 2 && why[0] == KC_STEP_NOT_PRESSED && why[1] == KC_STEP_NOT_RELEASED);
+    KC_CHECK(!kc_macro_pairs(&m, mate, why) && kc_macro_balanced(&m) && !kc_macro_repair(&m));
+    KC_CHECK(mate[0] == 2 && mate[2] == 0 && mate[1] == -1 && mate[3] == -1);
+
+    /* Moving a release in front of its press names both steps, and repair puts one release back. */
+    KC_CHECK(kc_macro_move(&m, picked, 0) == 0 && !kc_macro_balanced(&m));
+    KC_CHECK(kc_macro_pairs(&m, mate, why) == 2 && why[0] == KC_STEP_NOT_PRESSED && why[1] == KC_STEP_NOT_RELEASED);
     m.events[3] = m.events[1];
-    KC_CHECK(kc_macro_unpaired(&m, why) == 3 && why[3] == KC_STEP_REPEATED);
+    KC_CHECK(kc_macro_pairs(&m, mate, why) == 3 && why[3] == KC_STEP_REPEATED && mate[1] == -1);
+    KC_CHECK(kc_macro_repair(&m) == 3 && m.event_count == 3 && kc_macro_balanced(&m));
+    KC_CHECK(m.events[0].press && m.events[1].value == 50 && !m.events[2].press && m.events[2].value == 4);
+
+    /* Held keys are let go in reverse order. The same code on a key and a button are two things. */
+    m.event_count = 3;
+    m.events[0] = key_step(224, true);
+    m.events[1] = key_step(1, true);
+    m.events[2] = (kc_m7_macro_event_t){KC_M7_MEV_MOUSE_BTN, true, 1};
+    KC_CHECK(kc_macro_repair(&m) == 3 && m.event_count == 6 && kc_macro_balanced(&m));
+    KC_CHECK(m.events[3].kind == KC_M7_MEV_MOUSE_BTN && m.events[4].value == 1 && m.events[5].value == 224);
+
+    static kc_m7_macro_t full;
+    full.event_count = KC_STEPS;
+    for (unsigned i = 0; i < KC_STEPS; ++i) full.events[i] = wait_step(1);
+    full.events[7] = key_step(5, true);
+    KC_CHECK(kc_macro_repair(&full) == -1 && full.event_count == KC_STEPS && full.events[KC_STEPS - 1].kind == KC_M7_MEV_DELAY);
+    KC_CHECK(!kc_macro_balanced(NULL) && !kc_macro_repair(NULL));
+}
+
+static void test_macro_timing(void) {
+    static kc_m7_macro_t m, other;
+    uint32_t at[KC_STEPS + 1];
+    m.loop_count = 1;
+    m.event_count = 6;
+    m.events[0] = key_step(224, true);
+    m.events[1] = wait_step(30);
+    m.events[2] = key_step(6, true);
+    m.events[3] = wait_step(400);
+    m.events[4] = key_step(6, false);
+    m.events[5] = key_step(224, false);
+    KC_CHECK(kc_macro_times(&m, at) == 430 && at[2] == 30 && at[3] == 30 && at[4] == 430 && at[6] == 430);
+    m.fixed_delay_ms = 10;
+    KC_CHECK(kc_macro_times(&m, at) == 40 && at[1] == 10 && at[2] == 10 && at[4] == 20 && at[6] == 40);
+
+    /* Only what the mouse stores counts. A fixed interval drops the delays. */
+    other = m;
+    strcpy(other.name, "Other name");
+    KC_CHECK(kc_macro_retime(&other, NULL, KC_DELAY_REMOVE, 0) == 2 && other.event_count == 4 && kc_macro_same(&m, &other));
+    m.fixed_delay_ms = other.fixed_delay_ms = 0;
+    KC_CHECK(!kc_macro_same(&m, &other) && !kc_macro_same(&m, NULL));
+    other = m;
+    other.loop_mode = 1;
+    KC_CHECK(!kc_macro_same(&m, &other));
+
+    other = m;
+    KC_CHECK(kc_macro_retime(&other, NULL, KC_DELAY_SCALE, 50) == 2 && other.events[1].value == 15 && other.events[3].value == 200);
+    KC_CHECK(kc_macro_retime(&other, NULL, KC_DELAY_LIMIT, 100) == 1 && other.events[1].value == 15 && other.events[3].value == 100);
+    KC_CHECK(kc_macro_retime(&other, NULL, KC_DELAY_SCALE, 0) == 2 && other.events[1].value == 1);
+    KC_CHECK(kc_macro_retime(&other, NULL, KC_DELAY_SET, 90000) == 2 && other.events[3].value == KC_DELAY_MOST);
+    KC_CHECK(kc_macro_retime(&other, NULL, KC_DELAY_SCALE, 1000) == 0);
+    bool picked[KC_STEPS] = {false};
+    picked[0] = picked[3] = true;
+    KC_CHECK(kc_macro_retime(&other, picked, KC_DELAY_SET, 20) == 1 && other.events[1].value == KC_DELAY_MOST && other.events[3].value == 20);
+    KC_CHECK(kc_macro_retime(&other, picked, KC_DELAY_REMOVE, 0) == 1 && other.event_count == 5 && other.events[0].press);
+
+    /* Ctrl spans the C tap, so the two need separate lanes. A later key can reuse the first one. */
+    kc_macro_bar bars[KC_STEPS];
+    unsigned lanes = 0;
+    KC_CHECK(kc_macro_bars(&m, bars, &lanes) == 2 && lanes == 2);
+    KC_CHECK(bars[0].first == 0 && bars[0].last == 5 && bars[0].lane == 0 && bars[1].first == 2 && bars[1].last == 4 && bars[1].lane == 1);
+    kc_m7_macro_event_t more[] = {{KC_M7_MEV_MOUSE_SCROLL, true, 1}, key_step(7, true), wait_step(5), key_step(9, false)};
+    KC_CHECK(kc_macro_insert(&m, 6, more, 4) && kc_macro_bars(&m, bars, &lanes) == 5 && lanes == 2);
+    KC_CHECK(bars[2].first == 6 && bars[2].last == 6 && bars[2].lane == 0 && bars[3].last == 9 && bars[4].first == 9 && bars[4].lane == 1);
+}
+
+static void test_macro_typing(void) {
+    const kc_macro_char text[] = {{4, true, false}, {5, true, false}, {6, false, false}, {8, false, true}, {8, true, false}};
+    const kc_m7_macro_event_t want[] = {
+        key_step(225, true),  key_step(4, true),    key_step(4, false),  wait_step(10),       key_step(5, true),
+        key_step(5, false),   wait_step(10),        key_step(225, false), key_step(6, true),  key_step(6, false),
+        wait_step(10),        key_step(230, true),  key_step(8, true),   key_step(8, false),  wait_step(10),
+        key_step(230, false), key_step(225, true),  key_step(8, true),   key_step(8, false),  key_step(225, false)};
+    enum { N = sizeof(want) / sizeof(want[0]) };
+    kc_m7_macro_event_t out[KC_STEPS];
+    KC_CHECK(kc_macro_type(text, 5, 10, out, KC_STEPS) == N);
+    for (unsigned i = 0; i < N; ++i)
+        KC_CHECK(out[i].kind == want[i].kind && out[i].press == want[i].press && out[i].value == want[i].value);
+    KC_CHECK(kc_macro_type(text, 5, 0, out, KC_STEPS) == N - 4 && kc_macro_type(text, 0, 10, out, KC_STEPS) == 0);
+    for (unsigned cap = 0; cap < N; ++cap) KC_CHECK(kc_macro_type(text, 5, 10, out, cap) == -1);
+    KC_CHECK(kc_macro_type(text, 5, 10, out, N) == N);
+
+    /* Every key in the list maps to a scan code and back, so a recording names the key that was pressed. */
+    size_t count = 0;
+    const kc_m7_hid_key_desc_t *keys = kc_m7_hid_keys(&count);
+    for (size_t i = 0; i < count; ++i) {
+        unsigned scan = kc_hid_to_scan(keys[i].hid_code);
+        KC_CHECK(scan && kc_scan_to_hid(scan & 0xFFU, scan > 0xFFU) == keys[i].hid_code);
+    }
+    KC_CHECK(kc_scan_to_hid(0x15, false) == 28 && kc_scan_to_hid(0x2C, false) == 29); /* Y and Z by position */
+    KC_CHECK(kc_scan_to_hid(0x1C, true) == 88 && kc_scan_to_hid(0x47, false) == 95 && kc_scan_to_hid(0x47, true) == 74);
+    KC_CHECK(!kc_scan_to_hid(0, false) && !kc_scan_to_hid(0xFF, false) && !kc_scan_to_hid(0x01, true) && !kc_hid_to_scan(0));
 }
 
 static void test_aim_history(void) {
@@ -3024,7 +3217,11 @@ int main(void) {
     test_batch_apply();
     test_workspaces();
     test_recovery();
-    test_macro_move();
+    test_key_board();
+    test_macro_edits();
+    test_macro_pairs();
+    test_macro_timing();
+    test_macro_typing();
     test_aim_history();
     test_screen_layout();
     test_trial_recovery();

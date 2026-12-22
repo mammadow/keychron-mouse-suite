@@ -143,6 +143,7 @@ void kc_theme_draw_card(HDC hdc, const kc_gui_app_t *app, const kc_gui_card_t *c
 
 #define KC_BTN_SUBCLASS_ID 0x4B434254ULL
 #define KC_BTN_STATE_PROP  L"kc_btn_st"
+#define KC_BTN_GLYPH_PROP  L"kc_btn_glyph"
 #define KC_SEG_ACTIVE_PROP L"kc_seg_act"
 #define KC_TOG_SUBCLASS_ID 0x4B435447ULL
 #define KC_TOG_STATE_PROP  L"kc_tog_st"
@@ -274,6 +275,7 @@ static LRESULT CALLBACK kc_btn_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam,
             return 0;
         case WM_NCDESTROY:
             RemovePropW(hwnd, KC_BTN_STATE_PROP);
+            RemovePropW(hwnd, KC_BTN_GLYPH_PROP);
             RemovePropW(hwnd, KC_SEG_ACTIVE_PROP);
             RemovePropW(hwnd, KC_ON_CARD_PROP);
             RemoveWindowSubclass(hwnd, kc_btn_subclass_proc, KC_BTN_SUBCLASS_ID);
@@ -282,6 +284,10 @@ static LRESULT CALLBACK kc_btn_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam,
             break;
     }
     return DefSubclassProc(hwnd, msg, wparam, lparam);
+}
+
+void kc_theme_set_button_glyph(HWND btn, unsigned glyph) {
+    SetPropW(btn, KC_BTN_GLYPH_PROP, (HANDLE)(uintptr_t)glyph);
 }
 
 void kc_theme_attach_button(HWND btn, kc_gui_app_t *app, kc_btn_role_t role) {
@@ -566,9 +572,9 @@ static bool kc_draw_combo_row(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis
         FillRect(mem, &all, th->br_card);
         if (dis->itemID != (UINT)-1) {
             bool hot = (dis->itemState & ODS_SELECTED) != 0U;
-            COLORREF back = th->bg_card, ink = th->text_primary, mark = th->accent;
+            COLORREF ink = th->text_primary, mark = th->accent;
             if (hot) {
-                back = th->high_contrast ? GetSysColor(COLOR_HIGHLIGHT) : th->bg_card_alt;
+                COLORREF back = th->high_contrast ? GetSysColor(COLOR_HIGHLIGHT) : th->bg_card_alt;
                 if (th->high_contrast) ink = mark = GetSysColor(COLOR_HIGHLIGHTTEXT);
                 RECT pill = {kc_scale(app, 3), kc_scale(app, 1), w - kc_scale(app, 3), h - kc_scale(app, 1)};
                 kc_pop_fill_round(mem, &pill, kc_scale(app, 6), th->bg_card, back, back);
@@ -700,7 +706,8 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     }
 
     wchar_t txt[128] = L"";
-    GetWindowTextW(dis->hwndItem, txt, 128);
+    kc_glyph_t icon = (kc_glyph_t)(uintptr_t)GetPropW(dis->hwndItem, KC_BTN_GLYPH_PROP);
+    if (!icon) GetWindowTextW(dis->hwndItem, txt, 128);
     const kc_btn_paint_t paint = {
         .role = role,
         .hover = hover,
@@ -715,6 +722,7 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         .text = txt
     };
     kc_theme_paint_button(th, mem, &lrc, &paint);
+    if (icon) kc_pop_draw_glyph(mem, &lrc, icon, kc_pop_font(app->dpi, KC_FONT_GLYPH), disabled ? th->text_disabled : th->text_primary);
 
     BitBlt(dis->hDC, rc->left, rc->top, w, h, mem, 0, 0, SRCCOPY);
     SelectObject(mem, obmp);
@@ -1652,8 +1660,10 @@ bool kc_theme_handle_listview_customdraw(const kc_gui_app_t *app,
             const wchar_t *title, *hint;
             switch (cd->nmcd.hdr.idFrom) {
                 case IDC_MAC_STEPS:
-                    title = app->library.count ? L"No steps yet" : L"Create your first macro";
-                    hint = app->library.count ? L"Record keys or add a step below." : L"Choose New in Saved Macros to start recording.";
+                    title = app->recording_macro ? L"Recording" : app->library.count ? L"No steps yet" : L"Create your first macro";
+                    hint = app->recording_macro   ? L"Press keys, or click and scroll in here. Esc stops."
+                           : app->library.count ? L"Record keys and clicks, or add a step below."
+                                                : L"Choose New in Saved Macros to start.";
                     break;
                 case IDC_AST_LIST:
                     title = L"No profile rules";
@@ -1705,9 +1715,13 @@ bool kc_theme_handle_listview_customdraw(const kc_gui_app_t *app,
             NMLVCUSTOMDRAW *mut = (NMLVCUSTOMDRAW *)(uintptr_t)cd;
             mut->clrText = th->text_primary;
             mut->clrTextBk = ((cd->nmcd.dwItemSpec & 1U) != 0U) ? th->bg_card_alt : th->bg_input;
-            *out_res = CDRF_NEWFONT;
+            *out_res = CDRF_NEWFONT | (cd->nmcd.hdr.idFrom == IDC_MAC_STEPS ? CDRF_NOTIFYSUBITEMDRAW : 0);
             return true;
         }
+        case CDDS_ITEMPREPAINT | CDDS_SUBITEM:
+            ((NMLVCUSTOMDRAW *)(uintptr_t)cd)->clrText = kc_gui_macro_step_color(app, (int)cd->nmcd.dwItemSpec, cd->iSubItem);
+            *out_res = CDRF_NEWFONT;
+            return true;
         default:
             *out_res = CDRF_DODEFAULT;
             return true;

@@ -1,6 +1,6 @@
-# Keychron Mouse Suite preview verification
+# Keychron Mouse Suite 2.10.0 verification
 
-This build is for evaluation. No changes were applied to a physical mouse during these checks.
+No changes were applied to a physical mouse during these checks.
 
 | Build | core_tests | win_icon_tests |
 | --- | --- | --- |
@@ -14,12 +14,13 @@ The MinGW release UI was launched twice with a separate application data folder.
 
 These checks cover the restore, Last apply, macro, Aim Lab, Cross-Screen and accessibility work. The interface tests used a hidden desktop and separate copies of the settings folder. Every test that wrote settings used a simulated mouse, so nothing was written to a real one.
 
-- All three builds finished without warnings and passed both suites. Static analysis of the ten changed C files reported nothing.
+- All three builds finished without warnings and passed both suites. Static analysis of the changed C files found nothing that needs fixing.
 - The package was built from a clean folder. Each file in the extracted ZIP matched its source by SHA-256. The programs have the same hardening flags as a release and need no extra runtime files.
 - `tests/gui_smoke.ps1` passed against the extracted copy, with only its paths changed. It covered 90 page activations at 100, 125, 150 and 200% scaling.
 - The simulated mouse lost its connection, ignored a write, reported a wrong value and changed profile during a batch. Each time the batch stopped, and the report listed the right settings as confirmed, not confirmed and not tried. Drafts stayed until a later read confirmed them.
 - A restore of 13 sections was stopped at the fifth write. Importing the file again wrote only the nine that were left.
-- Macro steps were dragged up and down. Each drop was one undo, and Esc changed nothing.
+- The macro editor was tested with about 120 checks: adding, dragging, copying, typing, recording keys and clicks, undo in each macro, a deleted macro coming back, saving without a button, preview timing, and writing to and reading from the simulated mouse.
+- The on-screen keyboard was tested in Macros and Buttons with the mouse, the keyboard and a screen reader press. A core test confirms that it holds every key the mouse can send and that the arrow keys reach all of them. A keyboard layout with other characters was simulated.
 - The monitor layout was tested with one and three displays and with a simulated second computer. All four sides and Off worked from the keyboard. Dragging and canceling worked with the mouse. No second PC was involved.
 - Windows accessibility names were read from every control that Tab can reach on all pages and dialogs. None were missing. Tab reached every control in the dialogs, and Esc closed them.
 - All pages were reviewed in the dark and light themes, in a simulated black high contrast theme, and at 100, 150 and 200% scaling.
@@ -77,7 +78,7 @@ The separate runs showed a 14.5% startup increase, prompting the alternating tes
 - A separate final minimized run measured 6,392 KiB private memory and 20,292 KiB working set after 60 seconds, with no measurable CPU increase. After 10 and 110 page switches, both samples had 255 handles, 89 GDI objects and 371 USER objects. This run started hidden and was minimized directly, so memory figures can differ from earlier runs with initialized graphics resources.
 - The simulation exercises layout code at scaled window sizes. It cannot verify actual monitor transitions, visual clipping in every control, spoken screen reader output or system high contrast. The earlier startup measurements predate the trial controls and accessibility fixes.
 
-## Before release
+## Still to verify on hardware
 
 - Verify individual and batch writes against a recorded baseline. Compare every group, button and macro after restore. Interrupt between groups, reconnect and check that no stale edit is applied automatically.
 - Exercise profile changes during edits and writes, overlapping Auto-Switch rules, old tray compatibility, sleep, wake, wired and receiver links, two identical devices and re-pairing.
@@ -86,7 +87,7 @@ The separate runs showed a 14.5% startup increase, prompting the alternating tes
 - Repeat migration with additional real user libraries and measure true cold starts on lower-powered systems.
 - Block release on wrong-target writes, silent loss of drafts, inaccessible core actions or failure of left-click protection.
 
-## Scope of the preview
+## Scope
 
 Overview uses a card grid and saved layouts. All eight specialist pages use the new section cards and native Win32 controls. Persistent review covers six performance groups. Compare and restore covers every section that the profile file and the mouse both support, and it writes only the sections you tick. The latest backup for each slot and work mode is replaceable. Keep an independent profile export before testing writes.
 

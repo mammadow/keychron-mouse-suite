@@ -683,7 +683,7 @@ uint32_t kc_studio_polling_hz(const kc_gui_app_t *a) {
     return a->dev.online ? polling(&b->polling, b->active_work_mode, a->dev.features.report_rate_separate_support) : 0;
 }
 /* Native buttons keep the existing keyboard, automation and command paths. */
-enum { DPI_TRIAL_VIEW = 4400, MAC_PREVIEW, AIM_HISTORY, OPS_HISTORY, SENSOR_GUIDE, KEY_PICK = 4410 };
+enum { DPI_TRIAL_VIEW = 4400, MAC_PREVIEW = IDC_MAC_PREVIEW, AIM_HISTORY, OPS_HISTORY, SENSOR_GUIDE, KEY_PICK = 4410 };
 typedef struct {
     int first, count, action;
     const wchar_t *label;
@@ -801,14 +801,10 @@ int kc_section_caption(const kc_gui_app_t *a, int id, wchar_t detail[64]) {
         wcscpy(detail, L"Receiver");
         return 6;
     case IDC_SEG_T4_STEPS:
-        swprintf(detail, 64, L"%u saved", (unsigned)a->library.count);
-        return 3;
     case IDC_SEG_T4_PLAY:
-        wcscpy(detail, L"Mouse buttons");
-        return 2;
     case MAC_PREVIEW:
-        wcscpy(detail, L"Sequence");
-        return 7;
+        kc_gui_macros_caption(a, id, detail);
+        return id == IDC_SEG_T4_STEPS ? 3 : id == IDC_SEG_T4_PLAY ? 2 : 7;
     case IDC_SEG_T5_CALIB:
         wcscpy(detail, L"360° radar");
         return 4;

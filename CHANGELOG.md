@@ -2,45 +2,42 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
-## Unreleased
+## [2.10.0] - 2026-12-22
 
-- Added a monitor layout to Cross-Screen. It draws this PC's displays to scale. Drag the other computer to a side, or use the arrow keys, a menu or the Edge list. The page also shows the connection, what is shared and the last event. A remote screen that has not reported its size is drawn with a dashed outline and marked **Size unknown** instead of 1920 × 1080.
-- Replaced Compare and import with **Compare and restore**. Pick sections, and each one is written and read back on its own. It now covers Dynamic DPI curves, scroll guard, wireless enhancement, the battery light, pairing buttons, per-button debounce, buttons and macros. An interrupted restore can continue from the same file.
-- Added **Last apply**, a record of every setting as confirmed, not confirmed or not tried. It survives a crash or disconnect during a batch. Drafts carry revisions, so an edit made during a write is kept.
-- Added drag and drop for macro steps, with one undo for each drop, and Ctrl+Up/Down for the keyboard. Steps that lose their press or release are marked.
-- Rebuilt Aim Lab history with an accuracy chart, averages for the same setup, and the DPI, polling rate, sensor, connection and RawAccel settings of each run.
-- Saved workspaces now have fixed IDs and keep cards that this version does not know. Overview scrolls when the window is small. Earlier workspace, draft and aim files are read once and left in place. A damaged file is renamed and kept.
-- Auto-Switch marks a rule that never runs because an earlier rule matches the same app.
-- Named every field, list and slider for screen readers. High contrast now outlines all buttons and cards, uses the system color for disabled controls and separates chart lines. Selected rows use the accent color.
-- Fixed the Aim Lab radar being hard to read in the light theme, and polling rates listed in another order being reported as different.
+### Added
+- **On-screen keyboard** for choosing keys, in Macros and Buttons. Click a key, or press it and then Enter. It covers every key the mouse can send, including F13 to F24, and shows what a key types on your layout when that differs.
+- **New macro editor**: select several steps to cut, copy, paste, duplicate, drag or delete them, and double-click a step to change it. A timeline shows how long each key and button is held. **Type text** turns a sentence into steps, and delays can be set, scaled, limited or removed together. Ctrl+Up/Down moves steps from the keyboard.
+- **Compare and restore** for profile files. Pick sections, and each one is written and read back on its own. It covers performance settings, Dynamic DPI curves, scroll guard, wireless enhancement, the battery light, pairing buttons, per-button debounce, buttons and macros. An interrupted restore can continue from the same file.
+- **Review changes**: performance edits stay as drafts across restarts until you apply or discard them. **Last apply** records every setting as confirmed, not confirmed or not tried, and survives a crash or disconnect.
+- **Overview** dashboard with searchable settings, saved workspaces, optional profile links with Auto-Switch priority and startup preferences. It scrolls when the window is small. `--tab overview` opens it, and the original eight page numbers stay the same.
+- **Monitor layout** in Cross-Screen, drawn to scale. Drag the other computer to a side, or use the arrow keys, a menu or the Edge list. The page also shows the connection, what is shared and the last event. A screen that has not reported its size is marked **Size unknown**.
+- **Aim Lab history** with an accuracy chart, averages for the same setup, comparisons by test type and DPI, and the mouse and RawAccel settings of each run.
+- DPI simulation, a live DPI comparison, numeric Dynamic DPI curve editing, button action search, rule reordering in Auto-Switch, and a history of device operations.
 
-- Redesigned every popup to match the dashboard, sidebar and pages: Review changes, Compare and import, Workspace settings, Battery history, Dynamic DPI, the polling and click test, Aim Lab history, Device activity, Sensitivity preview, rename prompts, messages, drop-down lists, toasts and the aim arena. They follow the selected theme, accent, display scaling and high contrast.
-- Rebuilt the tray menu in the same style with status rows, sections, icons and current values beside each submenu. It follows the theme and accent set in the configurator. Items have plainer names: **Battery protection**, **Check battery**, **On-screen banner**, **Open configurator** and **Start with Windows**.
-- Fixed the tray dropping pending update, banner and refresh messages each time Auto-Switch changed profile.
-- Fixed battery estimates for 20K FPS use at any polling rate being labelled `8000 Hz + 20K`, and rates below 1000 Hz being labelled `1000 Hz`.
-- Fixed the interrupted trial prompt opening twice, Device activity showing rows that changed while it was open, and out-of-range theme or accent values in saved settings.
-- Fixed the battery chart and DPI comparison using two nearly identical blues with the Ocean accent.
-- Added tests for the shared appearance file and the 20K FPS battery group.
+### Changed
+- Redesigned the sidebar, all eight pages, every popup, message and drop-down list, and the tray menu in one style. They follow the theme, accent, display scaling and high contrast. Ctrl+B toggles a compact sidebar.
+- The tray menu shows current values beside each submenu and uses plainer names: **Battery protection**, **Check battery**, **On-screen banner**, **Open configurator** and **Start with Windows**.
+- Macros save themselves, so the Save Library button is gone. Every macro has its own undo history, and a deleted macro can be brought back. Playback & Bind says in words what the button will do and what it replaces.
+- Macro recording includes mouse clicks and the wheel inside the step list, starts after the selected step and releases held keys when it stops. Keys without a pair are marked and can be repaired in one step.
+- Auto-Switch marks a rule that never runs because an earlier rule matches the same app, and reports the result of each switch.
+- Named every field, list and slider for screen readers. High contrast outlines all buttons and cards.
+- Device writes check the target and read the values back, with USB serial checks where available.
+- The configurator now builds with a C++ rendering bridge beside the C17 core.
 
-- Aligned dashboard search and actions, improved active sidebar and text contrast, and corrected clipped labels and uneven control spacing. Macro names and step counts now occupy separate lines. Edited DPI stages show Draft.
+### Fixed
+- Macro recording and Capture Key choosing the wrong key on keyboard layouts other than US.
+- A refresh from the mouse clearing the selected macro steps, a half-typed macro name and unsaved sensor edits.
+- Reading a button making a second copy of a macro that is already saved.
+- The tray dropping pending update, banner and refresh messages each time Auto-Switch changed profile.
+- Battery estimates for 20K FPS use at any polling rate being labelled `8000 Hz + 20K`, and rates below 1000 Hz being labelled `1000 Hz`.
+- Polling rates listed in another order being reported as different.
+- The Aim Lab radar being hard to read in the light theme, and the battery chart and DPI comparison using two nearly identical blues with the Ocean accent.
+- Out-of-range theme or accent values in saved settings, clipped labels and uneven spacing.
 
-- Added a gated 15-second DPI trial with readback, local recovery records and a restart prompt. Hardware activation remains disabled pending physical tests.
-- Added USB serial checks where available, guarded profile switches and resets, keyboard focus handling and system high-contrast colors for controls and surfaces.
-
-- Added clean workspace creation, keyboard card sizing, numeric curve editing, timeline delay editing, and Aim Lab comparisons by test type and DPI.
-- Added profile coverage checks, source and capability metadata, optional recovery readings and six-group import review. Guarded device edits check the target and read back changes.
-- Preserved independent sensor edits during refresh. Added stale-reading labels, discharge history filtering and Auto-Switch result reporting.
-
-- Redesigned the sidebar with a workspace menu, device and battery card, profile controls, grouped navigation and an icon toolbar. Ctrl+B toggles a compact layout that persists across restarts.
-
-- Redesigned all eight specialist pages with dashboard-style section cards, device readings, keyboard controls and empty-list guidance.
-- Added a live DPI comparison, eight direct button selectors, macro history buttons, a theme-aware calibration radar and Cross-Screen transfer counters.
-- Extended profile restore verification to supported button mappings, macro events, pairing shortcuts and per-button debounce values.
-
-- Added Overview, searchable settings, saved layouts, optional profile links with Auto-Switch priority and startup preferences.
-- Added persistent performance drafts, group review, selected and batch apply, performance comparison and local recovery snapshots.
-- Added DPI simulation, macro undo and timing preview, button action search, rule reordering and Aim and operation histories.
-- Preserved the original eight page numbers and added `--tab overview` as page 9. The GUI now builds with a C++ rendering bridge alongside the C17 core.
+### Verified
+- MinGW Release, MinGW Debug and MSVC Release (`/W4 /WX`) built without warnings, and both test suites passed in each.
+- The interface was tested on a hidden desktop with a simulated mouse. Compare and restore, batch apply and the new macro editor have not been exercised on a physical mouse yet. Restore saves a backup of the mouse before it writes.
+- The timed DPI trial stays disabled until it has passed physical recovery tests. Cross-Screen was not tested with a second PC. Details are in `PREVIEW-CHECKS.md`.
 
 ## [2.9.0] - 2026-12-20
 
