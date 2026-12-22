@@ -117,6 +117,9 @@ int kc_pop_message(HWND owner, const wchar_t *text, const wchar_t *title, UINT f
 /** Ask with verb labels. Warning and danger tones default to the safe choice. */
 bool kc_pop_confirm(HWND owner, kc_pop_tone_t tone, const wchar_t *title, const wchar_t *text,
                     const wchar_t *yes, const wchar_t *no);
+/** Offer three ways forward. Returns 1 for the first, 2 for the second, 0 for the last one, Esc or the X. */
+int kc_pop_choose(HWND owner, kc_pop_tone_t tone, const wchar_t *title, const wchar_t *text, const wchar_t *first,
+                  const wchar_t *second, const wchar_t *stay);
 
 /* ---- Menus ------------------------------------------------------------- */
 

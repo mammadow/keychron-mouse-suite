@@ -1,3 +1,4 @@
+#include "gui_drafts.h"
 #include "gui_state.h"
 
 #include <stdio.h>
@@ -40,12 +41,16 @@ static int kc_t4_selected_step(const kc_gui_app_t *app) {
 
 static void kc_t4_populate_steps(kc_gui_app_t *app, int select_row) {
     HWND lv = kc_t4(app, IDC_MAC_STEPS);
+    if (GetCapture() == lv) ReleaseCapture(); /* The rows change, so a drag in progress ends. */
     ListView_DeleteAllItems(lv);
     const kc_m7_macro_t *m = kc_cur_macro(app);
     if (!m) {
         return;
     }
 
+    static const wchar_t *const problem[] = {L"", L"   (never released)", L"   (not pressed yet)", L"   (already pressed)"};
+    uint8_t why[KC_M7_MAX_MACRO_EVENTS];
+    (void)kc_macro_unpaired(m, why);
     unsigned elapsed=0;
     for (uint16_t i = 0U; i < m->event_count; ++i) {
         const kc_m7_macro_event_t *ev = &m->events[i];
@@ -85,7 +90,7 @@ static void kc_t4_populate_steps(kc_gui_app_t *app, int select_row) {
         if (ev->kind==KC_M7_MEV_DELAY && m->fixed_delay_ms)
             swprintf(timing,96,L"%ls (skipped)",det_w);
         else {
-            swprintf(timing,96,L"+%u ms   %ls",elapsed,det_w);
+            swprintf(timing,96,L"+%u ms   %ls%ls",elapsed,det_w,problem[why[i] & 3U]);
             elapsed+=ev->kind==KC_M7_MEV_DELAY?ev->value:m->fixed_delay_ms;
         }
         ListView_SetItemText(lv, (int)i, 3, timing);
@@ -95,6 +100,153 @@ static void kc_t4_populate_steps(kc_gui_app_t *app, int select_row) {
         ListView_SetItemState(lv, select_row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         ListView_EnsureVisible(lv, select_row, FALSE);
     }
+}
+
+/* ---- Moving steps ---- */
+
+/* One drag: the step that was picked up and the gap it would drop into (0 = above the first step). */
+static struct {
+    bool on;
+    int from, gap;
+} drag;
+enum { DRAG_SCROLL = 1 };
+
+static void report_move(kc_gui_app_t *app, const kc_m7_macro_t *m, int row) {
+    wchar_t text[160];
+    swprintf(text, 160, kc_macro_balanced(m)
+                 ? L"Step moved to position %d. Press Ctrl+Z to undo."
+                 : L"Step moved to position %d. A key or button is now released before it is pressed, or never "
+                   L"released. Fix that before writing.", row + 1);
+    kc_gui_set_status(app, text);
+}
+static void gap_mark(HWND list, RECT *r) {
+    int count = ListView_GetItemCount(list);
+    RECT row = {0};
+    GetClientRect(list, r);
+    if (drag.gap < count) ListView_GetItemRect(list, drag.gap, &row, LVIR_BOUNDS);
+    else ListView_GetItemRect(list, count - 1, &row, LVIR_BOUNDS);
+    r->top = r->bottom = drag.gap < count ? row.top : row.bottom;
+}
+static void draw_gap(HWND list, const kc_gui_app_t *app) {
+    RECT r;
+    gap_mark(list, &r);
+    int half = kc_scale(app, 2) / 2 + 1, dot = kc_scale(app, 4);
+    HDC dc = GetDC(list);
+    HBRUSH fill = CreateSolidBrush(app->theme.accent);
+    RECT line = {r.left + dot, r.top - half, r.right - dot, r.top + half};
+    FillRect(dc, &line, fill);
+    HGDIOBJ brush = SelectObject(dc, fill), pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    Ellipse(dc, r.left + 1, r.top - dot, r.left + 2 * dot + 2, r.top + dot + 1);
+    SelectObject(dc, brush);
+    SelectObject(dc, pen);
+    DeleteObject(fill);
+    ReleaseDC(list, dc);
+}
+static void refresh_gap(HWND list, const kc_gui_app_t *app) {
+    RECT r;
+    gap_mark(list, &r);
+    InflateRect(&r, 0, kc_scale(app, 6));
+    InvalidateRect(list, &r, FALSE);
+}
+static void drag_to(HWND list, const kc_gui_app_t *app, int y) {
+    int first = ListView_GetTopIndex(list), count = ListView_GetItemCount(list), gap = count;
+    for (int i = first; i < count; i++) {
+        RECT r;
+        if (!ListView_GetItemRect(list, i, &r, LVIR_BOUNDS)) break;
+        if (y < (r.top + r.bottom) / 2) {
+            gap = i;
+            break;
+        }
+    }
+    if (gap == drag.gap) return;
+    refresh_gap(list, app);
+    drag.gap = gap;
+    refresh_gap(list, app);
+}
+static void end_drag(HWND list) {
+    if (!drag.on) return;
+    drag.on = false;
+    KillTimer(list, DRAG_SCROLL);
+    if (GetCapture() == list) ReleaseCapture();
+    InvalidateRect(list, NULL, FALSE);
+}
+static void drop_step(kc_gui_app_t *app, int from, int to);
+
+static LRESULT CALLBACK steps_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    kc_gui_app_t *app = (kc_gui_app_t *)data;
+    bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (drag.on) {
+        switch (msg) {
+        case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
+        case WM_MOUSEMOVE:
+            drag_to(h, app, (int)(short)HIWORD(lp));
+            SetCursor(LoadCursorW(NULL, IDC_SIZENS));
+            return 0;
+        case WM_TIMER:
+            if (wp == DRAG_SCROLL) {
+                POINT pt;
+                RECT r, row = {0};
+                GetCursorPos(&pt);
+                ScreenToClient(h, &pt);
+                GetClientRect(h, &r);
+                int first = ListView_GetTopIndex(h), last = first + ListView_GetCountPerPage(h);
+                ListView_GetItemRect(h, first, &row, LVIR_BOUNDS);
+                int tall = row.bottom - row.top, way = pt.y < row.top + tall / 2 && first > 0 ? -1
+                                                 : pt.y > r.bottom - tall / 2 && last < ListView_GetItemCount(h) ? 1 : 0;
+                if (way) {
+                    refresh_gap(h, app);
+                    ListView_Scroll(h, 0, way * tall);
+                    drag_to(h, app, pt.y);
+                }
+                return 0;
+            }
+            break;
+        case WM_LBUTTONUP: {
+            int from = drag.from, to = drag.gap > from ? drag.gap - 1 : drag.gap;
+            end_drag(h);
+            if (to != from) drop_step(app, from, to);
+            return 0;
+        }
+        case WM_KEYDOWN:
+        case WM_RBUTTONDOWN:
+            if (msg == WM_KEYDOWN && wp != VK_ESCAPE) return 0;
+            end_drag(h);
+            kc_gui_set_status(app, L"Move canceled. The steps are unchanged.");
+            return 0;
+        case WM_CAPTURECHANGED:
+            end_drag(h);
+            break;
+        case WM_PAINT: {
+            LRESULT out = DefSubclassProc(h, msg, wp, lp);
+            draw_gap(h, app);
+            return out;
+        }
+        default: break;
+        }
+    } else if (((msg == WM_KEYDOWN && ctrl) || msg == WM_SYSKEYDOWN) && (wp == VK_UP || wp == VK_DOWN)) {
+        SendMessageW(app->hwnd, WM_COMMAND, wp == VK_UP ? IDC_MAC_UP : IDC_MAC_DOWN, 0);
+        return 0;
+    } else if (msg == WM_KEYDOWN && wp == VK_DELETE) {
+        SendMessageW(app->hwnd, WM_COMMAND, IDC_MAC_DEL_STEP, 0);
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(h, steps_proc, id);
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
+bool kc_gui_macros_handle_notify(kc_gui_app_t *app, const NMHDR *nm) {
+    if (nm->idFrom != IDC_MAC_STEPS || nm->code != LVN_BEGINDRAG) return false;
+    const kc_m7_macro_t *m = kc_cur_macro(app);
+    int row = ((const NMLISTVIEW *)(const void *)nm)->iItem;
+    if (!m || app->recording_macro || row < 0 || row >= (int)m->event_count || m->event_count < 2) return true;
+    drag.on = true;
+    drag.from = drag.gap = row;
+    ListView_SetItemState(nm->hwndFrom, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    SetCapture(nm->hwndFrom);
+    SetTimer(nm->hwndFrom, DRAG_SCROLL, 90, NULL);
+    SetCursor(LoadCursorW(NULL, IDC_SIZENS));
+    kc_gui_set_status(app, L"Drop the step where it belongs, or press Esc to cancel.");
+    return true;
 }
 
 bool kc_gui_macros_create_page(kc_gui_app_t *app) {
@@ -131,6 +283,7 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app) {
                      LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
                      0, IDC_MAC_STEPS);
     kc_theme_style_listview(lv, app);
+    SetWindowSubclass(lv, steps_proc, 0x4D43, (DWORD_PTR)app);
     LVCOLUMNW col;
     memset(&col, 0, sizeof(col));
     col.mask = LVCF_TEXT | LVCF_WIDTH;
@@ -380,7 +533,7 @@ void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *rc) {
     wcsncpy(app->page_cards[3][0].subtitle, L"Up to 32", 63);
     app->page_cards[3][1].rc = (RECT){right_x, my, right_x + right_w, my + box_h};
     wcsncpy(app->page_cards[3][1].title, L"Macro Editor", 95);
-    wcsncpy(app->page_cards[3][1].subtitle, L"Max 200 events", 63);
+    wcsncpy(app->page_cards[3][1].subtitle, L"Drag a step to move it. 200 at most.", 63);
 
     int lx = m + kc_scale(app, 16);
     int lw = left_w - kc_scale(app, 32);
@@ -940,10 +1093,10 @@ static bool macro_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl) {
         kc_t4_read_footer_into_macro(app, m);
         int target = (id == IDC_MAC_UP) ? (row - 1) : (row + 1);
         if (target < 0 || target >= (int)m->event_count) return true;
-        kc_m7_macro_event_t tmp = m->events[row];
-        m->events[row] = m->events[target];
-        m->events[target] = tmp;
-        kc_t4_populate_steps(app, target);
+        if (kc_macro_move(m, (unsigned)row, (unsigned)target)) {
+            kc_t4_populate_steps(app, target);
+            report_move(app, m, target);
+        }
         return true;
     }
 
@@ -1120,6 +1273,20 @@ static void push_edit(const kc_m7_macro_t *m) {
     }
     history[++cursor] = *m;
     end = cursor;
+}
+/* However far a step is dragged, the drop is one edit with one undo. */
+static void drop_step(kc_gui_app_t *app, int from, int to) {
+    kc_m7_macro_t *m = kc_cur_macro(app);
+    if (!m || app->recording_macro || from < 0 || to < 0) return;
+    checkpoint(app->selected_macro_idx, m);
+    kc_t4_read_footer_into_macro(app, m);
+    if (!kc_macro_move(m, (unsigned)from, (unsigned)to)) return;
+    push_edit(m);
+    preview_row = -1;
+    KillTimer(app->hwnd, 4340);
+    kc_t4_populate_steps(app, to);
+    sync_history(app);
+    report_move(app, m, to);
 }
 bool kc_gui_macros_handle_command(kc_gui_app_t *a, WORD id, WORD code, HWND ctrl) {
     if (a->suppressing_sync || a->active_tab != 3) return macro_command(a, id, code, ctrl);

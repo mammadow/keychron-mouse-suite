@@ -1993,6 +1993,18 @@ bool kc_m7_assist_is_ignored_exe(const char *exe_name) {
     return false;
 }
 
+int kc_m7_assist_covered_by(const kc_m7_assist_config_t *cfg, int index) {
+    int n = !cfg ? 0 : cfg->rule_count <= KC_M7_MAX_APP_RULES ? cfg->rule_count : (int)KC_M7_MAX_APP_RULES;
+    if (index < 0 || index >= n) return -1;
+    char own[KC_M7_APP_EXE_CAP], other[KC_M7_APP_EXE_CAP];
+    kc_m7_assist_normalize_exe(cfg->rules[index].exe_name, own, sizeof(own));
+    for (int i = 0; own[0] && i < index; ++i) {
+        kc_m7_assist_normalize_exe(cfg->rules[i].exe_name, other, sizeof(other));
+        if (cfg->rules[i].enabled && kc_ascii_ieq(own, other)) return i;
+    }
+    return -1;
+}
+
 bool kc_m7_assist_match_exe(const kc_m7_assist_config_t *cfg, const char *exe_name, uint8_t *out_profile) {
     if (!cfg || !cfg->enabled || !out_profile) {
         return false;
@@ -2769,6 +2781,66 @@ static bool kc_js_parse_button_obj(kc_jscan_t *js,
     }
 }
 
+/* Optional settings live in their own object. A damaged value drops that one setting, not the whole file. */
+static bool kc_js_parse_reference(kc_jscan_t *js, kc_m7_profile_snapshot_t *out) {
+    bool known = false, bad_scroll = false, bad_curve = false;
+    unsigned seen = 0U;
+    if (!kc_js_consume(js, '{')) return false;
+    if (kc_js_consume(js, '}')) return true;
+    static const char *const names[] = {"version", "scroll_guard", "window_ms", "wireless_enhance",
+                                        "battery_led", "dynamic_dpi", "mode", "points"};
+    for (;;) {
+        char key[32];
+        if (!kc_js_string(js, key, sizeof(key)) || !kc_js_consume(js, ':')) return false;
+        unsigned field = 0U;
+        while (field < sizeof(names) / sizeof(names[0]) && strcmp(names[field], key) != 0) ++field;
+        if (field < sizeof(names) / sizeof(names[0])) {
+            if (seen & (1U << field)) return false;
+            seen |= 1U << field;
+        }
+        uint32_t v = 0U;
+        if (field == 7U) {
+            if (!kc_js_consume(js, '[')) return false;
+            if (!kc_js_consume(js, ']')) {
+                for (;;) {
+                    uint32_t pair[2];
+                    size_t n = 0U;
+                    if (!kc_js_read_u32_array(js, pair, 2U, &n) || n != 2U) return false;
+                    if (out->curve.point_count >= KC_M7_DYN_DPI_POINTS || pair[0] > 200U || pair[1] > 56U) {
+                        bad_curve = true;
+                    } else {
+                        kc_m7_dyn_point_t *p = &out->curve.points[out->curve.point_count++];
+                        p->speed = (uint16_t)pair[0];
+                        p->gain = (uint8_t)pair[1];
+                    }
+                    if (kc_js_consume(js, ']')) break;
+                    if (!kc_js_consume(js, ',')) return false;
+                }
+            }
+        } else if (field > 7U) {
+            if (!kc_js_skip_value(js, 1)) return false;
+        } else {
+            if (!kc_js_u32(js, &v)) return false;
+            switch (field) {
+                case 0: known = v == 1U; break;
+                case 1: out->scroll.enabled = v != 0U; bad_scroll |= v > 1U; break;
+                case 2: out->scroll.window_ms = (uint16_t)v; bad_scroll |= v > 65535U; break;
+                case 3: out->wireless_enhance = v != 0U; break;
+                case 4: out->led = v != 0U; break;
+                case 5: out->curve.enabled = v != 0U; break;
+                default: out->curve.mode = (uint8_t)v; bad_curve |= v > 255U; break;
+            }
+        }
+        if (kc_js_consume(js, '}')) break;
+        if (!kc_js_consume(js, ',')) return false;
+    }
+    out->has_scroll = known && (seen & 6U) == 6U && !bad_scroll;
+    out->has_enhance = known && (seen & 8U) != 0U;
+    out->has_led = known && (seen & 16U) != 0U;
+    out->has_curve = known && (seen & 0xA0U) == 0xA0U && out->curve.point_count > 0U && !bad_curve;
+    return true;
+}
+
 bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapshot_t *out) {
     if (!json || !out || len < 2U) {
         return false;
@@ -2792,7 +2864,7 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
         "poll_wireless_codes", "poll_wireless_active", "poll_wireless_count",
         "dpi_xy", "dpi_values_y", "key_debounce_ms", "version", "buttons", "format",
         "profile_current", "poll_has_separate", "source_pid", "source_mode", "captured_utc",
-        "mapping_unavailable", "capability_bytes"
+        "mapping_unavailable", "capability_bytes", "reference"
     };
     uint64_t seen = 0;
     uint32_t buttons = 0;
@@ -2826,6 +2898,8 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
             if (!kc_js_string(&js, out->meta_desc, sizeof(out->meta_desc))) return false;
         } else if (strcmp(key, "tags") == 0) {
             if (!kc_js_string(&js, out->meta_tags, sizeof(out->meta_tags))) return false;
+        } else if (!strcmp(key, "reference")) {
+            if (!kc_js_parse_reference(&js, out)) return false;
         } else if (!strcmp(key, "capability_bytes")) {
             uint32_t values[3];
             size_t count;

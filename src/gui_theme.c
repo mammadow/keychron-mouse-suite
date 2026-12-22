@@ -648,13 +648,16 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         bool focus_ring = focused && !disabled && !(dis->itemState & ODS_NOFOCUSRECT);
         COLORREF fill = active ? th->accent_soft : hover ? th->bg_card_alt : th->bg_card;
         if (pressed) fill = th->bg_btn_press;
-        COLORREF edge = focus_ring ? th->border_focus : active ? th->accent : fill;
+        /* Every surface is the same color in high contrast, so the outline says that this is a control. */
+        COLORREF edge = focus_ring ? th->border_focus : active ? th->accent
+                        : !th->high_contrast ? fill : disabled ? th->text_disabled : th->border_card;
+        int thick = focus_ring ? 2 : active && th->high_contrast ? 3 : 1;
         kc_aa2x_t aa;
         bool smooth = kc_theme_aa2x_begin(&aa, mem, w, h, th->bg_canvas);
         HDC out = smooth ? aa.dc : mem;
         int s = smooth ? 2 : 1, rad = kc_scale(app, 24) * s;
         HBRUSH br = CreateSolidBrush(fill);
-        HPEN pen = CreatePen(PS_SOLID, (focus_ring ? 2 : 1) * s, edge);
+        HPEN pen = CreatePen(PS_SOLID, thick * s, edge);
         HGDIOBJ old_br = SelectObject(out, br), old_pen = SelectObject(out, pen);
         RoundRect(out, s, s, (w-1)*s, (h-1)*s, rad, rad);
         SelectObject(out, old_br);
@@ -677,10 +680,10 @@ bool kc_theme_draw_button(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         UINT flags = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | DT_VCENTER | (key ? DT_CENTER : DT_LEFT);
         SetBkMode(mem, TRANSPARENT);
         HFONT old_font = (HFONT)SelectObject(mem, app->font_small);
-        SetTextColor(mem, disabled ? th->text_muted : active ? th->text_primary : th->text_secondary);
+        SetTextColor(mem, disabled ? th->text_disabled : active ? th->text_primary : th->text_secondary);
         DrawTextW(mem, key ? value : title, -1, &label, flags);
         SelectObject(mem, key ? app->font_bold : app->font_section);
-        SetTextColor(mem, disabled ? th->text_muted : th->text_primary);
+        SetTextColor(mem, disabled ? th->text_disabled : th->text_primary);
         DrawTextW(mem, key ? title : value, -1, &metric, flags);
         SelectObject(mem, old_font);
         if (show_icon) kc_draw_nav_icon(app, mem, w-inset-glyph, label.top+kc_scale(app, 2),
@@ -962,10 +965,11 @@ static LRESULT CALLBACK kc_toggle_subclass_proc(HWND hwnd, UINT msg, WPARAM wpar
 
             COLORREF ind_fill = checked
                 ? (enabled ? (pressed_vis ? th->accent_press : (hover ? th->accent_hover : th->accent))
-                           : th->text_muted)
+                           : th->text_disabled)
                 : (pressed_vis && enabled ? th->bg_card_alt : th->bg_input);
             COLORREF ind_bd = checked ? ind_fill
-                            : ((hover || focus) && enabled ? th->accent : th->border_ctrl);
+                            : (hover || focus) && enabled ? th->accent
+                            : !enabled && th->high_contrast ? th->text_disabled : th->border_ctrl;
 
             int isz = box + 4;
             int iw = isz;
@@ -1057,7 +1061,7 @@ static LRESULT CALLBACK kc_toggle_subclass_proc(HWND hwnd, UINT msg, WPARAM wpar
             if (!fnt) fnt = app->font_ui;
             SetBkMode(mem, TRANSPARENT);
             HFONT of = (HFONT)SelectObject(mem, fnt);
-            SetTextColor(mem, enabled ? th->text_primary : th->text_muted);
+            SetTextColor(mem, enabled ? th->text_primary : th->text_disabled);
             RECT trc = {box_rc.right + kc_scale(app, 7), 0, w - 2, h};
             DrawTextW(mem, txt, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             SelectObject(mem, of);
@@ -1242,7 +1246,7 @@ static LRESULT CALLBACK kc_combo_subclass_proc(HWND hwnd, UINT msg, WPARAM wpara
             DeleteObject(pbg);
 
             COLORREF fill = enabled ? th->bg_input : th->bg_btn_disabled;
-            COLORREF bd = !enabled ? th->border_card : (focus ? th->border_focus
+            COLORREF bd = !enabled ? (th->high_contrast ? th->text_disabled : th->border_card) : (focus ? th->border_focus
                             : (hover ? kc_theme_blend(th->text_secondary, th->border_ctrl, 45) : th->border_ctrl));
             int rad = kc_scale(app, 6);
             int arrow_area = kc_scale(app, 22);
@@ -1264,7 +1268,7 @@ static LRESULT CALLBACK kc_combo_subclass_proc(HWND hwnd, UINT msg, WPARAM wpara
                 int ah = kc_scale(app, 4) * 2;
                 HPEN cpen = CreatePen(PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
                                       kc_scale(app, 3) > 3 ? kc_scale(app, 3) : 3,
-                                      enabled ? (hover || focus ? th->accent : th->text_secondary) : th->text_muted);
+                                      enabled ? (hover || focus ? th->accent : th->text_secondary) : th->text_disabled);
                 op = SelectObject(aa_cb.dc, cpen);
                 POINT chev[3] = {{ax - aw, ay}, {ax, ay + ah}, {ax + aw, ay}};
                 Polyline(aa_cb.dc, chev, 3);
@@ -1297,7 +1301,7 @@ static LRESULT CALLBACK kc_combo_subclass_proc(HWND hwnd, UINT msg, WPARAM wpara
             if (!fnt) fnt = app->font_ui;
             SetBkMode(mem, TRANSPARENT);
             HFONT of = (HFONT)SelectObject(mem, fnt);
-            SetTextColor(mem, enabled ? th->text_primary : th->text_muted);
+            SetTextColor(mem, enabled ? th->text_primary : th->text_disabled);
             RECT trc = {kc_scale(app, 8), 0, w - arrow_area, h};
             DrawTextW(mem, txt, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
             SelectObject(mem, of);
@@ -1595,6 +1599,41 @@ void kc_theme_style_listview(HWND lv, kc_gui_app_t *app) {
     }
 }
 
+static void kc_lv_draw_selected(const kc_gui_app_t *app, HWND list, HDC dc, int row) {
+    const kc_gui_theme_t *th = &app->theme;
+    RECT all;
+    if (!ListView_GetItemRect(list, row, &all, LVIR_BOUNDS)) return;
+    int saved = SaveDC(dc);
+    HBRUSH fill = CreateSolidBrush(th->accent_soft), mark = CreateSolidBrush(th->accent);
+    FillRect(dc, &all, fill);
+    RECT bar = all;
+    bar.right = bar.left + kc_scale(app, 3);
+    FillRect(dc, &bar, mark);
+    HIMAGELIST boxes = ListView_GetImageList(list, LVSIL_STATE);
+    UINT box = (ListView_GetItemState(list, row, LVIS_STATEIMAGEMASK) & LVIS_STATEIMAGEMASK) >> 12;
+    int box_w = 0, box_h = 0;
+    if (boxes && box && ImageList_GetIconSize(boxes, &box_w, &box_h))
+        ImageList_Draw(boxes, (int)box - 1, dc, all.left, all.top + (all.bottom - all.top - box_h) / 2, ILD_TRANSPARENT);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, th->text_primary);
+    SelectObject(dc, (HFONT)SendMessageW(list, WM_GETFONT, 0, 0));
+    int columns = Header_GetItemCount(ListView_GetHeader(list));
+    for (int i = 0; i < columns; ++i) {
+        wchar_t text[256] = L"";
+        RECT r;
+        if (i ? !ListView_GetSubItemRect(list, row, i, LVIR_LABEL, &r) : !ListView_GetItemRect(list, row, &r, LVIR_LABEL))
+            continue;
+        ListView_GetItemText(list, row, i, text, 256);
+        r.left += i ? 6 : 2;
+        r.right -= i ? 6 : 2;
+        DrawTextW(dc, text, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    if (GetFocus() == list && !(SendMessageW(list, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) FrameRect(dc, &all, mark);
+    DeleteObject(fill);
+    DeleteObject(mark);
+    RestoreDC(dc, saved);
+}
+
 bool kc_theme_handle_listview_customdraw(const kc_gui_app_t *app,
                                          const NMLVCUSTOMDRAW *cd,
                                          LRESULT *out_res) {
@@ -1658,14 +1697,14 @@ bool kc_theme_handle_listview_customdraw(const kc_gui_app_t *app,
             bool sel = (ListView_GetItemState(cd->nmcd.hdr.hwndFrom,
                                               (int)cd->nmcd.dwItemSpec,
                                               LVIS_SELECTED) & LVIS_SELECTED) != 0U;
-            NMLVCUSTOMDRAW *mut = (NMLVCUSTOMDRAW *)(uintptr_t)cd;
-            if (sel) {
-                mut->clrText = th->text_primary;
-                mut->clrTextBk = th->accent_soft;
-            } else {
-                mut->clrText = th->text_primary;
-                mut->clrTextBk = ((cd->nmcd.dwItemSpec & 1U) != 0U) ? th->bg_card_alt : th->bg_input;
+            if (sel) { /* The Windows theme would paint its own blue selection. */
+                kc_lv_draw_selected(app, cd->nmcd.hdr.hwndFrom, cd->nmcd.hdc, (int)cd->nmcd.dwItemSpec);
+                *out_res = CDRF_SKIPDEFAULT;
+                return true;
             }
+            NMLVCUSTOMDRAW *mut = (NMLVCUSTOMDRAW *)(uintptr_t)cd;
+            mut->clrText = th->text_primary;
+            mut->clrTextBk = ((cd->nmcd.dwItemSpec & 1U) != 0U) ? th->bg_card_alt : th->bg_input;
             *out_res = CDRF_NEWFONT;
             return true;
         }
@@ -1746,7 +1785,7 @@ bool kc_theme_handle_trackbar_customdraw(const kc_gui_app_t *app,
         int fw = (int)((double)track_span * frac);
         if (fw > 2) {
             RECT fill_rc = {track_rc.left, track_rc.top, track_rc.left + fw, track_rc.bottom};
-            COLORREF fcol = enabled ? th->accent : th->text_muted;
+            COLORREF fcol = enabled ? th->accent : th->text_disabled;
             HBRUSH abr = CreateSolidBrush(fcol);
             HPEN apen = CreatePen(PS_SOLID, 1, fcol);
             ob = SelectObject(mem, abr);
@@ -1763,7 +1802,7 @@ bool kc_theme_handle_trackbar_customdraw(const kc_gui_app_t *app,
         int r = kc_scale(app, 7);
         if (r < 6) r = 6;
 
-        COLORREF outer = enabled ? (focused ? th->accent_hover : th->accent) : th->text_muted;
+        COLORREF outer = enabled ? (focused ? th->accent_hover : th->accent) : th->text_disabled;
         HBRUSH obr = CreateSolidBrush(outer);
         HPEN open = CreatePen(PS_SOLID, 1, th->bg_card);
         ob = SelectObject(mem, obr);
@@ -1936,7 +1975,7 @@ static void kc_sl_paint(HWND hwnd, const kc_gui_app_t *app, kc_slider_state_t *s
         /* Active orange progress fill */
         int fx = cx * s;
         if (fx > tl + 2) {
-            COLORREF fill_col = enabled ? (st && st->dragging ? th->accent_hover : th->accent) : th->text_muted;
+            COLORREF fill_col = enabled ? (st && st->dragging ? th->accent_hover : th->accent) : th->text_disabled;
             HBRUSH abr = CreateSolidBrush(fill_col);
             HPEN apen = CreatePen(PS_SOLID, 1, fill_col);
             ob = SelectObject(aa.dc, abr);
@@ -1972,7 +2011,7 @@ static void kc_sl_paint(HWND hwnd, const kc_gui_app_t *app, kc_slider_state_t *s
         /* Crisp outer ring + accent thumb + bright center core */
         int ring_r = thumb_r + 2;
         COLORREF thumb_col = enabled ? ((st && (st->hover || st->dragging)) ? th->accent_hover : th->accent)
-                                     : th->text_muted;
+                                     : th->text_disabled;
         HBRUSH rbr = CreateSolidBrush(outer_bg);
         HPEN rpen = CreatePen(PS_SOLID, 1, outer_bg);
         ob = SelectObject(aa.dc, rbr);
@@ -2015,7 +2054,8 @@ static void kc_sl_paint(HWND hwnd, const kc_gui_app_t *app, kc_slider_state_t *s
         uint16_t max_d = st->max_dpi >= 400U ? st->max_dpi : 30000U;
         SetBkMode(mem, TRANSPARENT);
         HFONT of = (HFONT)SelectObject(mem, app->font_small);
-        SetTextColor(mem, enabled ? th->text_muted : kc_theme_blend(th->text_muted, outer_bg, 50));
+        SetTextColor(mem, enabled ? th->text_muted : th->high_contrast ? th->text_disabled
+                                                  : kc_theme_blend(th->text_muted, outer_bg, 50));
         int ly = cy + bar_h / 2 + kc_scale(app, 7);
         int last_r = -1000;
         for (int i = 0; i < 7; ++i) {

@@ -729,7 +729,7 @@ static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int cl
         ver_tag=pending;
         SetTextColor(sb_dc,th->accent);
     } else if (app->active_tab==2) ver_tag=L"Ctrl+F Find button action";
-    else if (app->active_tab==3) ver_tag=L"Ctrl+Z Undo   Ctrl+Y Redo   Ctrl+P Preview";
+    else if (app->active_tab==3) ver_tag=L"Ctrl+Up/Down Move   Ctrl+Z Undo   Ctrl+Y Redo   Ctrl+P Preview";
     else if (app->active_tab==0) ver_tag=L"Ctrl+P Preview DPI   /   Ctrl+K Search";
     else if (app->active_tab==4) ver_tag=L"Ctrl+P Aim history";
     else if (app->active_tab==5) ver_tag=L"Ctrl+Up / Down   Move selected rule";
@@ -1003,6 +1003,7 @@ static DWORD WINAPI kc_gui_worker_proc(LPVOID param) {
                 wcscpy(res->message,L"Backup failed. No settings were written.");
                 goto job_finished;
             }
+            res->attempted = true;
         }
         switch (job.kind) {
             case KC_JOB_READ_ALL:
@@ -1149,13 +1150,6 @@ static DWORD WINAPI kc_gui_worker_proc(LPVOID param) {
                 }
                 wcsncpy(res->message,
                         (res->status == KC_HID_OK) ? L"Reset complete." : err, 191);
-                break;
-
-            case KC_JOB_APPLY_SNAPSHOT:
-                res->status = kc_m7_hid_apply_snapshot(&app->hid, &job.snap, &job.features,
-                                                       job.fw_ver, err);
-                reload_after = (res->status == KC_HID_OK);
-                wcsncpy(res->message, reload_after ? L"Imported profile applied to mouse." : err, 191);
                 break;
 
             case KC_JOB_RA_APPLY: {
@@ -1336,6 +1330,10 @@ static LRESULT CALLBACK kc_tab_page_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
     switch (msg) {
         case WM_ERASEBKGND:
             return 1;
+        case WM_VSCROLL:
+        case WM_MOUSEWHEEL:
+            if (app && GetDlgCtrlID(hwnd) == KC_HOME && kc_studio_scroll(app, msg, wparam)) return 0;
+            break;
         case WM_PAINT:
             if (app) {
                 PAINTSTRUCT ps;
@@ -1377,7 +1375,7 @@ static LRESULT CALLBACK kc_tab_page_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
                 if (ctrl) GetClassNameW(ctrl, cls, 32);
                 if (_wcsicmp(cls, L"Edit") == 0) {
                     SetBkColor(dc, th->bg_readonly);
-                    SetTextColor(dc, (ctrl && IsWindowEnabled(ctrl)) ? th->text_primary : th->text_muted);
+                    SetTextColor(dc, (ctrl && IsWindowEnabled(ctrl)) ? th->text_primary : th->text_disabled);
                     return (LRESULT)th->br_readonly;
                 }
                 int cid = ctrl ? GetDlgCtrlID(ctrl) : 0;
@@ -1388,7 +1386,7 @@ static LRESULT CALLBACK kc_tab_page_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
                               cid == IDC_PERF_LOCK_HINT || cid == IDC_KEY_LOCK_HINT);
                 SetBkMode(dc, OPAQUE);
                 SetBkColor(dc, th->bg_card);
-                SetTextColor(dc, (ctrl && !IsWindowEnabled(ctrl)) ? th->text_muted
+                SetTextColor(dc, (ctrl && !IsWindowEnabled(ctrl)) ? th->text_disabled
                                  : (muted ? th->text_secondary : th->text_primary));
                 return (LRESULT)th->br_card;
             }
@@ -1408,7 +1406,7 @@ static LRESULT CALLBACK kc_tab_page_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
                 HDC dc = (HDC)wparam;
                 const kc_gui_theme_t *th = &app->theme;
                 SetBkColor(dc, th->bg_input);
-                SetTextColor(dc, (ctrl && !IsWindowEnabled(ctrl)) ? th->text_muted : th->text_primary);
+                SetTextColor(dc, (ctrl && !IsWindowEnabled(ctrl)) ? th->text_disabled : th->text_primary);
                 return (LRESULT)th->br_input;
             }
             break;
@@ -1571,31 +1569,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                     return 0;
                 }
                 kc_m7_profile_snapshot_t imp;
-                if (app->dev.online && kc_gui_import_profile_dialog(hwnd, &imp)) {
-                    if (kc_studio_import(app,&imp)) return 0;
-                    bool imp_has_left = false;
-                    for (size_t i = 0U; i < KC_M7_BUTTON_COUNT; ++i) {
-                        if ((i == 0U && imp.keys[0].fun_type == KC_M7_FUN_DEFAULT) ||
-                            (imp.keys[i].fun_type == KC_M7_FUN_MOUSE && imp.keys[i].mouse_code == KC_M7_MOUSE_LEFT)) {
-                            imp_has_left = true;
-                            break;
-                        }
-                    }
-                    if (!imp_has_left || (app->library.left_click_lock &&
-                        imp.keys[0].fun_type!=KC_M7_FUN_DEFAULT &&
-                        !(imp.keys[0].fun_type==KC_M7_FUN_MOUSE && imp.keys[0].mouse_code==KC_M7_MOUSE_LEFT))) {
-                        kc_pop_message(hwnd,L"The imported mapping would remove a protected left click.",
-                                    L"Import blocked",MB_OK|MB_ICONWARNING);
-                        return 0;
-                    }
-                    kc_gui_job_t job;
-                    memset(&job, 0, sizeof(job));
-                    job.kind = KC_JOB_APPLY_SNAPSHOT;
-                    job.snap = imp;
-                    job.features = app->dev.features;
-                    job.fw_ver = app->dev.dev_info.version;
-                    kc_gui_enqueue_job(app, &job, L"Applying imported JSON profile to mouse...");
-                }
+                if (app->dev.online && kc_gui_import_profile_dialog(hwnd, &imp)) kc_studio_import(app, &imp);
                 return 0;
             }
             if (!app->suppressing_sync && app->active_tab <= 1)
@@ -1639,6 +1613,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 }
             }
             if (kc_gui_keys_handle_notify(app, nm) ||
+                kc_gui_macros_handle_notify(app, nm) ||
                 kc_gui_assist_handle_notify(app, nm) ||
                 kc_gui_cross_handle_notify(app, nm)) {
                 return 0;
@@ -1720,8 +1695,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             if (res->status == KC_HID_OK &&
                 (res->kind == KC_JOB_SWITCH_PROFILE || res->kind == KC_JOB_SET_DPI ||
                  res->kind == KC_JOB_SET_POLLING || res->kind == KC_JOB_SET_SENSOR ||
-                 res->kind == KC_JOB_SET_ANGLE || res->kind == KC_JOB_RESET ||
-                 res->kind == KC_JOB_APPLY_SNAPSHOT)) {
+                 res->kind == KC_JOB_SET_ANGLE || res->kind == KC_JOB_RESET)) {
                 kc_gui_notify_tray_reload();
             }
             EnterCriticalSection(&app->q_lock);
@@ -1831,6 +1805,10 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             kc_gui_cross_sync(app);
             return 0;
         }
+
+        case WM_DISPLAYCHANGE:
+            if (app) kc_gui_cross_sync(app); /* the monitor layout */
+            break;
 
         case WM_HOTKEY:
             if (app->cross) {
@@ -2007,9 +1985,14 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
 
         case WM_CLOSE:
             if (!kc_trial_can_close(app)) return 0;
-            if (!kc_studio_save(app) && !kc_pop_confirm(hwnd, KC_TONE_DANGER, L"Close without saving?",
-                L"Your workspace or pending drafts could not be saved. Closing now loses them.",
-                L"Close anyway", L"Keep open")) return 0;
+            while (!kc_studio_save(app)) {
+                int pick = kc_pop_choose(hwnd, KC_TONE_DANGER, L"Close without saving?",
+                                         L"Your workspace or pending drafts could not be saved. Closing now loses the "
+                                         L"changes that are not on the mouse yet.",
+                                         L"Try again", L"Close anyway", L"Keep open");
+                if (pick == 0) return 0;
+                if (pick == 2) break;
+            }
             break;
         case WM_DESTROY: {
             kc_studio_destroy();
@@ -2112,6 +2095,37 @@ static void kc_gui_emit_cli_text(const wchar_t *text, const wchar_t *msgbox_titl
     } else {
         kc_pop_message(NULL, text, msgbox_title, MB_OK | MB_ICONINFORMATION);
     }
+}
+
+/* What screen readers call the controls that have no label of their own in front of them. */
+static void kc_gui_name_controls(kc_gui_app_t *app) {
+    static const struct {
+        int page, id;
+        const wchar_t *name;
+    } names[] = {
+        {0, IDC_DPI_EDIT, L"DPI of the selected stage"},
+        {0, IDC_DPI_Y_SLIDER, L"Vertical DPI"},
+        {0, IDC_DPI_Y_EDIT, L"Vertical DPI value"},
+        {1, IDC_SCR_SPD_CB, L"Scroll boost speed"},
+        {3, IDC_MAC_LIST, L"Macros"},
+        {3, IDC_MAC_NAME_ED, L"Macro name"},
+        {3, IDC_MAC_STEPS, L"Macro steps"},
+        {3, IDC_MAC_KEY_CB, L"Key"},
+        {3, IDC_MAC_KACT_CB, L"Key action"},
+        {3, IDC_MAC_MBTN_CB, L"Mouse button"},
+        {3, IDC_MAC_MACT_CB, L"Mouse button action"},
+        {3, IDC_MAC_DLY_ED, L"Delay in milliseconds"},
+        {4, IDC_AIM_AB_LBL, L"Blind A/B result"},
+        {5, IDC_AST_LIST, L"App rules, first match wins"},
+        {5, IDC_AST_QL_LIST, L"Shortcuts"},
+        {6, IDC_XSCR_PEERS_LV, L"Nearby computers"},
+        {6, IDC_XSCR_IP_ED, L"IP address"},
+        {6, IDC_XSCR_PORT_ED, L"Port"},
+        {6, IDC_XSCR_EDGE_CB, L"Cross at this edge"},
+        {6, IDC_XSCR_TRUST_LV, L"Trusted computers"},
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+        kc_name_control(GetDlgItem(app->tab_pages[names[i].page], names[i].id), names[i].name);
 }
 
 int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
@@ -2359,6 +2373,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     kc_gui_tools_create_page(&g_gui);
     kc_studio_create(&g_gui);
     kc_theme_refresh_tree(&g_gui);
+    kc_gui_name_controls(&g_gui);
 
     DragAcceptFiles(g_gui.hwnd, TRUE);
     ChangeWindowMessageFilterEx(g_gui.hwnd, WM_APP_TRAY_SYNC, MSGFLT_ALLOW, NULL);

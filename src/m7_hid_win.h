@@ -72,10 +72,5 @@ kc_hid_status_t kc_m7_hid_set_indication(kc_m7_hid_t *dev, bool enabled, wchar_t
 kc_hid_status_t kc_m7_hid_read_macro(kc_m7_hid_t *dev, uint8_t btn_idx, kc_m7_macro_t *out_macro, wchar_t err[192]);
 kc_hid_status_t kc_m7_hid_write_macro(kc_m7_hid_t *dev, uint8_t btn_idx, const kc_m7_macro_t *macro, wchar_t err[192]);
 kc_hid_status_t kc_m7_hid_reset(kc_m7_hid_t *dev, bool factory_all, uint8_t prof_idx, uint8_t flags1, uint8_t flags2, wchar_t err[192]);
-kc_hid_status_t kc_m7_hid_apply_snapshot(kc_m7_hid_t *dev,
-                                         const kc_m7_profile_snapshot_t *snap,
-                                         const kc_m7_features_t *feat,
-                                         uint16_t fw_ver,
-                                         wchar_t err[192]);
 
 #endif /* KEYCHRON_M7_HID_WIN_H */

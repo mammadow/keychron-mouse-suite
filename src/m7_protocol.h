@@ -375,7 +375,7 @@ typedef struct kc_m7_profile_snapshot {
     uint32_t captured_utc;
     uint8_t source_mode, capability_bytes[3];
     bool source_mapping_unavailable;
-    /* Additional device readings recorded for manual recovery. */
+    /* Optional settings, when the mouse or the file has them. */
     bool has_curve, has_scroll, has_enhance, has_led, led, wireless_enhance;
     kc_m7_dyn_dpi_t curve;
     kc_m7_scroll_guard_t scroll;
@@ -502,6 +502,8 @@ void kc_m7_profile_snapshot_init(kc_m7_profile_snapshot_t *snap);
 /* App-specific auto-switching (Keychron Assist) helpers */
 void kc_m7_assist_normalize_exe(const char *src, char *dst, size_t cap);
 bool kc_m7_assist_is_ignored_exe(const char *exe_name);
+/** Index of the earlier enabled rule that wins for the same app, or -1 when this rule can take effect. */
+int kc_m7_assist_covered_by(const kc_m7_assist_config_t *cfg, int index);
 bool kc_m7_assist_match_exe(const kc_m7_assist_config_t *cfg, const char *exe_name, uint8_t *out_profile);
 
 /* Multi-protocol adapters (kc_lite, 8k_nordic, 4k) */

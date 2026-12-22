@@ -1701,68 +1701,6 @@ kc_hid_status_t kc_m7_hid_reset(kc_m7_hid_t *dev,
                                NULL, 0U, err, factory_all ? L"Factory reset" : L"Reset section");
 }
 
-kc_hid_status_t kc_m7_hid_apply_snapshot(kc_m7_hid_t *dev,
-                                         const kc_m7_profile_snapshot_t *snap,
-                                         const kc_m7_features_t *feat,
-                                         uint16_t fw_ver,
-                                         wchar_t err[192]) {
-    if (!dev || !snap || !feat) {
-        return KC_HID_IO_ERROR;
-    }
-    kc_hid_status_t st = kc_m7_hid_set_dpi(dev, &snap->base.dpi, feat->dpi_separate_support, fw_ver, err);
-    if (st != KC_HID_OK) return st;
-
-    st = kc_m7_hid_set_polling(dev, &snap->base.polling, feat->report_rate_separate_support, err);
-    if (st != KC_HID_OK) return st;
-
-    st = kc_m7_hid_set_sensor(dev, &snap->base.sensor, err);
-    if (st != KC_HID_OK) return st;
-
-    if (feat->angle_support) {
-        st = kc_m7_hid_set_angle(dev, snap->base.sensor.angle != 0,
-                                 snap->base.sensor.angle, feat->lod_level_support, err);
-        if (st != KC_HID_OK) return st;
-    }
-
-    st = kc_m7_hid_set_debounce(dev, snap->base.debounce_ms, -1, err);
-    if (st != KC_HID_OK) return st;
-
-    if (feat->debounce_support) {
-        for (int k = 0; k < 5; ++k) {
-            st = kc_m7_hid_set_debounce(dev, snap->base.key_debounce_ms[k], k, err);
-            if (st != KC_HID_OK) return st;
-        }
-    }
-
-    st = kc_m7_hid_set_sleep(dev, snap->base.sleep_minutes, err);
-    if (st != KC_HID_OK) return st;
-
-    if (feat->pair_key_support && snap->pair_keys.mask != 0U) {
-        st = kc_m7_hid_set_pair_keys(dev, snap->pair_keys.mask, snap->pair_keys.hold_sec, err);
-        if (st != KC_HID_OK) return st;
-    }
-
-    if (dev->proto == KC_PROTO_4K || dev->proto == KC_PROTO_8K_NORDIC) {
-        return KC_HID_OK;
-    }
-
-    for (size_t i = 0U; i < KC_M7_BUTTON_COUNT; ++i) {
-        if (snap->keys[i].fun_type == KC_M7_FUN_MACRO) {
-            if (snap->has_macro[i] && snap->macros[i].event_count > 0U) {
-                kc_m7_macro_t prepared;
-                if (kc_m7_prepare_macro_for_tx(&snap->macros[i], &prepared)) {
-                    st = kc_m7_hid_write_macro(dev, snap->keys[i].button_index, &prepared, err);
-                    if (st != KC_HID_OK) return st;
-                }
-            }
-        } else {
-            st = kc_m7_hid_set_key(dev, &snap->keys[i], err);
-            if (st != KC_HID_OK) return st;
-        }
-    }
-    return KC_HID_OK;
-}
-
 kc_hid_status_t kc_m7_hid_set_dyn_dpi(kc_m7_hid_t *dev, const kc_m7_dyn_dpi_t *cfg, wchar_t err[192]) {
     if (!dev || !cfg) {
         kc_m7_set_err(err, L"Invalid Dynamic DPI configuration.");

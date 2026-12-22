@@ -760,7 +760,7 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
             kc_aim_analysis_t next_a;
             if (kc_aim_analyze(st->swipes, st->swipe_count, st->flicks, st->trial_idx, &next_a)) {
                 app->aim.analysis = next_a;
-                kc_studio_record_aim(app,false);
+                kc_aim_history_record(app,false);
                 memset(&app->aim.ab, 0, sizeof(app->aim.ab));
                 kc_aim_save_persist(&app->aim);
                 ok = true;
@@ -769,7 +769,7 @@ static bool kc_aim_arena_run(kc_gui_app_t *app, kc_arena_mode_t mode) {
             kc_aim_ab_summary_t next_ab;
             if (kc_aim_ab_summarize(st->ab_sched, st->flicks, st->trial_idx, &next_ab)) {
                 app->aim.ab = next_ab;
-                kc_studio_record_aim(app,true);
+                kc_aim_history_record(app,true);
                 kc_aim_save_persist(&app->aim);
                 ok = true;
             }
@@ -1317,6 +1317,11 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     HGDIOBJ obmp = SelectObject(mem, bmp);
 
     COLORREF radar_bg = th->bg_input;
+    /* The bright set disappears on a light card, so that one is darker. */
+    COLORREF shape = th->dark ? RGB(56, 189, 248) : RGB(2, 132, 199), tilt = th->dark ? RGB(250, 204, 21) : RGB(161, 118, 0);
+    COLORREF over = th->dark ? RGB(255, 107, 58) : RGB(207, 73, 24), under = th->dark ? RGB(34, 211, 238) : RGB(8, 145, 178);
+    COLORREF even = th->dark ? RGB(52, 211, 153) : RGB(13, 138, 95);
+    COLORREF faint = th->dark || th->high_contrast ? th->border_ctrl : kc_theme_blend(th->text_muted, radar_bg, 45);
     int cx = w / 2;
     int cy = (h - kc_scale(app, 14)) / 2;
     int max_r = ((w < h - kc_scale(app, 14) ? w : h - kc_scale(app, 14)) / 2) - kc_scale(app, 28);
@@ -1348,7 +1353,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             static const double k_ring_vals[3] = {0.75, 1.00, 1.25};
             int rr = (int)(ref_r * k_ring_vals[k] * (double)s);
             HPEN rp = CreatePen((k == 1) ? PS_SOLID : PS_DOT, (k == 1) ? 2 : 1,
-                                (k == 1) ? th->text_muted : th->border_ctrl);
+                                (k == 1) ? th->text_muted : faint);
             op = SelectObject(aa.dc, rp);
             ob = SelectObject(aa.dc, GetStockObject(NULL_BRUSH));
             Ellipse(aa.dc, cxs - rr, cys - rr, cxs + rr, cys + rr);
@@ -1357,7 +1362,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             DeleteObject(rp);
         }
 
-        HPEN dp = CreatePen(PS_DOT, 1, th->border_card);
+        HPEN dp = CreatePen(PS_DOT, 1, th->high_contrast || th->dark ? th->border_card : kc_theme_blend(th->text_muted, radar_bg, 28));
         op = SelectObject(aa.dc, dp);
         int diag = (int)((double)max_r * 0.7071 * (double)s);
         MoveToEx(aa.dc, cxs - diag, cys - diag, NULL); LineTo(aa.dc, cxs + diag, cys + diag);
@@ -1365,7 +1370,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
         SelectObject(aa.dc, op);
         DeleteObject(dp);
 
-        HPEN ap = CreatePen(PS_SOLID, 2, th->border_ctrl);
+        HPEN ap = CreatePen(PS_SOLID, 2, faint);
         op = SelectObject(aa.dc, ap);
         MoveToEx(aa.dc, cxs - max_r * s, cys, NULL); LineTo(aa.dc, cxs + max_r * s, cys);
         MoveToEx(aa.dc, cxs, cys - max_r * s, NULL); LineTo(aa.dc, cxs, cys + max_r * s);
@@ -1384,9 +1389,9 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
                 poly[i].y = cys + (LONG)(rr * sin(ang));
             }
 
-            COLORREF poly_fill = kc_theme_blend(RGB(56, 189, 248), radar_bg, 20);
+            COLORREF poly_fill = kc_theme_blend(shape, radar_bg, 20);
             HBRUSH pfbr = CreateSolidBrush(poly_fill);
-            HPEN ppen = CreatePen(PS_SOLID | PS_JOIN_ROUND, 4, RGB(56, 189, 248));
+            HPEN ppen = CreatePen(PS_SOLID | PS_JOIN_ROUND, 4, shape);
             ob = SelectObject(aa.dc, pfbr);
             op = SelectObject(aa.dc, ppen);
             Polygon(aa.dc, poly, (int)KC_AIM_SECTORS);
@@ -1399,7 +1404,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
                 double trad = a->swipe_tilt_deg * KC_AIM_PI / 180.0;
                 int tx = (int)(ref_r * (double)s * cos(trad));
                 int ty = (int)(ref_r * (double)s * sin(trad));
-                HPEN tpen = CreatePen(PS_DASH, 2, RGB(250, 204, 21));
+                HPEN tpen = CreatePen(PS_DASH, 2, tilt);
                 op = SelectObject(aa.dc, tpen);
                 MoveToEx(aa.dc, cxs - tx, cys - ty, NULL);
                 LineTo(aa.dc, cxs + tx, cys + ty);
@@ -1410,11 +1415,11 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             for (size_t i = 0U; i < KC_AIM_SECTORS; ++i) {
                 double r = (a->sector_count[i] > 0U) ? a->sector_ratio[i] : 1.0;
                 COLORREF dcol = (a->sector_count[i] == 0U) ? RGB(100, 116, 139)
-                              : (r > 1.04) ? RGB(255, 107, 58)
-                              : (r < 0.96) ? RGB(34, 211, 238)
-                                           : RGB(52, 211, 153);
+                              : (r > 1.04) ? over
+                              : (r < 0.96) ? under
+                                           : even;
                 HBRUSH dbr = CreateSolidBrush(dcol);
-                HPEN dpen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+                HPEN dpen = CreatePen(PS_SOLID, 2, th->dark ? RGB(255, 255, 255) : radar_bg);
                 ob = SelectObject(aa.dc, dbr);
                 op = SelectObject(aa.dc, dpen);
                 Ellipse(aa.dc, poly[i].x - 8, poly[i].y - 8, poly[i].x + 8, poly[i].y + 8);
@@ -1427,7 +1432,7 @@ bool kc_gui_aim_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
             double trad = a->swipe_tilt_deg * KC_AIM_PI / 180.0;
             int tx = (int)(ref_r * (double)s * cos(trad));
             int ty = (int)(ref_r * (double)s * sin(trad));
-            HPEN tpen = CreatePen(PS_DASH, 2, RGB(250, 204, 21));
+            HPEN tpen = CreatePen(PS_DASH, 2, tilt);
             op = SelectObject(aa.dc, tpen);
             MoveToEx(aa.dc, cxs - tx, cys - ty, NULL);
             LineTo(aa.dc, cxs + tx, cys + ty);

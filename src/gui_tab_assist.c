@@ -65,7 +65,11 @@ static void kc_t6_populate_rules(kc_gui_app_t *app, int select_row) {
         item.pszText = exe_w;
         ListView_InsertItem(lv, &item);
         ListView_SetItemText(lv, (int)i, 1, prof_w);
-        ListView_SetItemText(lv, (int)i, 2, (LPWSTR)(r->enabled ? L"Active" : L"Paused"));
+        wchar_t state[32];
+        int wins = kc_m7_assist_covered_by(&app->library.assist, i);
+        if (r->enabled && wins >= 0) _snwprintf(state, 32, L"Unused, row %d wins", wins + 1);
+        else wcscpy(state, r->enabled ? L"Active" : L"Paused");
+        ListView_SetItemText(lv, (int)i, 2, state);
     }
 
     if (select_row >= 0 && select_row < (int)n) {

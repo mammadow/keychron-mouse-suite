@@ -1315,6 +1315,20 @@ static void test_v220_features(void) {
         KC_CHECK(!kc_m7_assist_match_exe(&ast, "notepad.exe", &target));
         KC_CHECK(kc_m7_assist_match_exe(&ast, "cs2.exe", &target) && target == 2U);
 
+        /* Order decides between two rules for one app, and the list can name the winner. */
+        snprintf(ast.rules[2].exe_name, sizeof(ast.rules[2].exe_name), "CS2.exe");
+        ast.rules[2].profile_index = 4U;
+        ast.rules[2].enabled = true;
+        ast.rule_count = 3U;
+        KC_CHECK(kc_m7_assist_match_exe(&ast, "cs2.exe", &target) && target == 2U);
+        KC_CHECK(kc_m7_assist_covered_by(&ast, 0) == -1 && kc_m7_assist_covered_by(&ast, 1) == -1);
+        KC_CHECK(kc_m7_assist_covered_by(&ast, 2) == 0 && kc_m7_assist_covered_by(&ast, 3) == -1);
+        ast.rules[0].enabled = false; /* a paused rule does not win */
+        KC_CHECK(kc_m7_assist_covered_by(&ast, 2) == -1);
+        KC_CHECK(kc_m7_assist_match_exe(&ast, "cs2.exe", &target) && target == 4U);
+        ast.rules[0].enabled = true;
+        ast.rule_count = 2U;
+
         kc_m7_macro_library_t *lib = (kc_m7_macro_library_t *)calloc(1U, sizeof(kc_m7_macro_library_t));
         kc_m7_macro_library_t *lib2 = (kc_m7_macro_library_t *)calloc(1U, sizeof(kc_m7_macro_library_t));
         KC_CHECK(lib != NULL && lib2 != NULL);
@@ -2589,7 +2603,430 @@ static void test_trial_recovery(void) {
     KC_CHECK(kc_trial_check(&r, &t, &proposed) == KC_TRIAL_UNCERTAIN);
 }
 
+/* A mouse that can fail, change behind our back or switch profile while sections are written. */
+typedef struct {
+    kc_studio_settings now;
+    unsigned slot, writes;
+    unsigned fail_write, fail_silent; /* sections that error out, or accept a write and ignore it */
+} fake_mouse;
+static kc_write_outcome fake_apply(fake_mouse *m, const kc_batch *b, unsigned bit, const kc_studio_settings *want) {
+    if (m->slot != b->slot) return KC_WRITE_NOT_SENT;
+    m->writes++;
+    if (m->fail_write & bit) return KC_WRITE_UNCERTAIN;
+    if (!(m->fail_silent & bit)) kc_settings_copy(&m->now, want, bit);
+    return kc_draft_difference(&m->now, want, 0) & bit ? KC_WRITE_UNCERTAIN : KC_WRITE_CONFIRMED;
+}
+/* The same order of steps as the app: take a part, write it, settle the draft with the revision that was sent. */
+static void fake_run(fake_mouse *m, kc_batch *b, kc_draft *d) {
+    unsigned bit;
+    while ((bit = kc_batch_take(b)) != 0) {
+        kc_studio_settings sent = d->edit;
+        kc_write_outcome out = fake_apply(m, b, bit, &sent);
+        kc_batch_result(b, out);
+        if (out == KC_WRITE_CONFIRMED)
+            for (unsigned i = 0; i < KC_SECTIONS; ++i)
+                if (bit == (1u << i)) kc_draft_confirm(d, bit, b->revision[i], &m->now);
+    }
+}
+
+static void test_batch_apply(void) {
+    kc_studio_settings now = {0};
+    now.dpi.stage_count = 1;
+    now.dpi.values[0] = 800;
+    now.poll.stage_count = 1;
+    now.debounce = 4;
+    now.sleep = 10;
+    kc_studio_settings edit = now;
+    edit.dpi.values[0] = 1600;
+    edit.debounce = 6;
+    edit.sleep = 20;
+    uint32_t clock = 0;
+    kc_draft d = {0};
+    KC_CHECK(kc_draft_edit(&d, &now, &edit, 0, &clock, 100) == (DPI_EDIT | DEBOUNCE_EDIT | SLEEP_EDIT));
+    KC_CHECK(clock == 3 && d.revision[0] && d.revision[3] && d.revision[4] && !d.revision[1]);
+    KC_CHECK(!kc_draft_edit(&d, &now, &edit, 0, &clock, 200) && clock == 3);
+    KC_CHECK(kc_draft_time(&d) == 100 && kc_draft_valid(&d));
+
+    /* The second of three sections fails: only the first is cleared, the third is never attempted. */
+    kc_draft first = d;
+    fake_mouse m = {0};
+    m.now = now;
+    m.fail_write = DEBOUNCE_EDIT;
+    kc_batch b;
+    kc_batch_start(&b, d.dirty, 1, 0, 0, 5);
+    memcpy(b.revision, d.revision, sizeof(b.revision));
+    fake_run(&m, &b, &d);
+    KC_CHECK(m.writes == 2 && !b.running && kc_batch_valid(&b));
+    KC_CHECK(b.confirmed == DPI_EDIT && b.uncertain == DEBOUNCE_EDIT && b.waiting == SLEEP_EDIT);
+    KC_CHECK(kc_batch_left(&b) == (DEBOUNCE_EDIT | SLEEP_EDIT));
+    KC_CHECK(d.dirty == (DEBOUNCE_EDIT | SLEEP_EDIT) && d.edit.debounce == 6 && d.edit.sleep == 20);
+    /* A fresh read shows the uncertain section never changed, or that it did after all. */
+    kc_batch later = b;
+    kc_batch_recheck(&later, 0, DEBOUNCE_EDIT);
+    KC_CHECK(!later.uncertain && later.waiting == (DEBOUNCE_EDIT | SLEEP_EDIT));
+    later = b;
+    kc_batch_recheck(&later, DEBOUNCE_EDIT, 0);
+    KC_CHECK(later.confirmed == (DPI_EDIT | DEBOUNCE_EDIT) && later.waiting == SLEEP_EDIT);
+    KC_CHECK(kc_batch_valid(&later));
+
+    /* A write that is accepted but ignored is caught by the readback. */
+    d = first;
+    memset(&m, 0, sizeof(m));
+    m.now = now;
+    m.fail_silent = DPI_EDIT;
+    kc_batch_start(&b, d.dirty, 1, 0, 0, 5);
+    memcpy(b.revision, d.revision, sizeof(b.revision));
+    fake_run(&m, &b, &d);
+    KC_CHECK(m.writes == 1 && b.uncertain == DPI_EDIT && !b.confirmed && d.dirty == first.dirty);
+
+    /* A switch on the mouse itself stops the batch before anything reaches the wrong profile. */
+    d = first;
+    memset(&m, 0, sizeof(m));
+    m.now = now;
+    kc_batch_start(&b, d.dirty, 1, 0, 0, 5);
+    memcpy(b.revision, d.revision, sizeof(b.revision));
+    (void)kc_batch_take(&b);
+    m.slot = 2;
+    kc_batch_result(&b, fake_apply(&m, &b, DPI_EDIT, &d.edit));
+    KC_CHECK(!m.writes && !kc_batch_take(&b) && b.waiting == b.planned && d.dirty == first.dirty);
+
+    /* An edit made while the write is in flight survives the late result. */
+    d = first;
+    kc_batch_start(&b, DPI_EDIT, 1, 0, 0, 5);
+    memcpy(b.revision, d.revision, sizeof(b.revision));
+    KC_CHECK(kc_batch_take(&b) == DPI_EDIT);
+    kc_studio_settings sent = d.edit, newer = d.edit;
+    newer.dpi.values[0] = 3200;
+    KC_CHECK(kc_draft_edit(&d, &now, &newer, 0, &clock, 300) == DPI_EDIT);
+    kc_studio_settings fresh = now;
+    fresh.dpi = sent.dpi;
+    kc_batch_result(&b, KC_WRITE_CONFIRMED);
+    kc_draft_confirm(&d, DPI_EDIT, b.revision[0], &fresh);
+    KC_CHECK((d.dirty & DPI_EDIT) && d.edit.dpi.values[0] == 3200 && d.original.dpi.values[0] == 1600);
+    kc_draft_confirm(&d, DPI_EDIT, d.revision[0], &fresh);
+    KC_CHECK(!(d.dirty & DPI_EDIT) && (d.dirty & SLEEP_EDIT));
+
+    /* A cable pulled in the middle of a write leaves that section uncertain and the rest unattempted. */
+    kc_batch_start(&b, 0U | DPI_EDIT | POLL_EDIT | SLEEP_EDIT | KC_PART_LED, 1, 0, 0, 5);
+    KC_CHECK(kc_batch_take(&b) == DPI_EDIT && !kc_batch_take(&b));
+    kc_batch_result(&b, KC_WRITE_CONFIRMED);
+    KC_CHECK(kc_batch_take(&b) == POLL_EDIT);
+    kc_batch_stop(&b);
+    KC_CHECK(b.uncertain == POLL_EDIT && b.waiting == (0U | SLEEP_EDIT | KC_PART_LED) && b.confirmed == DPI_EDIT);
+    KC_CHECK(kc_batch_valid(&b));
+    b.waiting |= DPI_EDIT;
+    KC_CHECK(!kc_batch_valid(&b));
+    d = first;
+    d.edit.dpi.stage_count = 9;
+    KC_CHECK(!kc_draft_valid(&d));
+    kc_draft_discard(&first, DPI_EDIT);
+    KC_CHECK(first.dirty == (DEBOUNCE_EDIT | SLEEP_EDIT));
+}
+
+static void test_workspaces(void) {
+    static kc_spaces s, copy;
+    kc_spaces_default(&s);
+    KC_CHECK(s.count == 3 && s.space[0].id == 1 && s.space[2].id == 3 && s.current == 1);
+    KC_CHECK(kc_spaces_repair(&s));
+    unsigned char order[KC_CARDS];
+    unsigned hidden;
+    kc_space_read(&s.space[0], order, &hidden);
+    KC_CHECK(order[0] == 0 && order[1] == 8 && !hidden);
+
+    /* IDs survive deletion and are not handed out again. */
+    kc_space *w = kc_spaces_add(&s, true, L"Fourth");
+    KC_CHECK(w && w->id == 4 && s.current == 4);
+    KC_CHECK(kc_spaces_remove(&s, 4) && s.current == 1 && s.count == 3);
+    w = kc_spaces_add(&s, false, L"Fifth");
+    KC_CHECK(w && w->id == 5);
+    KC_CHECK(kc_spaces_remove(&s, 1) && s.space[0].id == 2 && s.current == 5);
+    KC_CHECK(!kc_spaces_remove(&s, 1));
+    s.current = 99; /* the last workspace is gone */
+    KC_CHECK(kc_spaces_current(&s) == &s.space[0] && s.current == 2);
+    while (kc_spaces_add(&s, false, L"More")) {}
+    KC_CHECK(s.count == KC_SPACES);
+
+    /* Cards from a newer version keep their place through an edit, a reset and a repair. */
+    kc_spaces_default(&s);
+    w = &s.space[0];
+    memmove(&w->card[3], &w->card[2], (w->cards - 2) * sizeof(w->card[0]));
+    w->card[2].id = 41;
+    w->card[2].hidden = 7;
+    w->cards++;
+    copy = s;
+    KC_CHECK(kc_spaces_repair(&s) && !memcmp(&copy, &s, sizeof(s)));
+    kc_space_read(w, order, &hidden);
+    unsigned char swap = order[1];
+    order[1] = order[2];
+    order[2] = swap;
+    kc_space_write(w, order, 1u << 5);
+    KC_CHECK(w->cards == KC_CARDS + 1 && w->card[2].id == 41 && w->card[2].hidden == 7);
+    KC_CHECK(w->card[1].id == order[1] + 1 && w->card[3].id == order[2] + 1);
+    kc_space_read(w, order, &hidden);
+    KC_CHECK(hidden == 1u << 5);
+    kc_space_reset(w);
+    KC_CHECK(w->card[2].id == 41 && w->card[0].id == 1 && w->card[1].id == 9);
+
+    /* A file from an older version gains missing cards. Duplicates and shared IDs are repaired. */
+    w->cards = 4;
+    w->card[3].id = w->card[0].id;
+    s.space[1].id = s.space[0].id;
+    s.space[2].name[0] = 0;
+    KC_CHECK(kc_spaces_repair(&s) && w->cards == KC_CARDS + 1);
+    kc_space_read(w, order, &hidden);
+    unsigned seen = 0;
+    for (unsigned i = 0; i < KC_CARDS; ++i) seen |= 1u << order[i];
+    KC_CHECK(seen == 511 && s.space[1].id != s.space[0].id && s.space[2].name[0]);
+    kc_space_write(w, order, 511);
+    kc_space_read(w, order, &hidden);
+    KC_CHECK(!hidden); /* never an empty page */
+    s.version = 5;
+    KC_CHECK(!kc_spaces_repair(&s));
+
+    /* The previous file keeps its names, order, visibility and selection. */
+    static kc_spaces_v3 old;
+    memset(&old, 0, sizeof(old));
+    old.version = 3;
+    old.count = 2;
+    old.current = 1;
+    old.accent = 2;
+    old.subtabs[3] = 1;
+    for (unsigned i = 0; i < 2; ++i)
+        for (unsigned j = 0; j < KC_CARDS; ++j) old.spaces[i].order[j] = (unsigned char)(KC_CARDS - 1 - j);
+    wcscpy(old.spaces[0].name, L"One");
+    wcscpy(old.spaces[1].name, L"Two");
+    old.spaces[1].hidden = 6;
+    old.spaces[1].profile = 3;
+    KC_CHECK(kc_spaces_upgrade(&s, &old) && kc_spaces_repair(&s));
+    w = kc_spaces_current(&s);
+    kc_space_read(w, order, &hidden);
+    KC_CHECK(!wcscmp(w->name, L"Two") && w->profile == 3 && hidden == 6 && order[0] == 8 && order[8] == 0);
+    KC_CHECK(s.accent == 2 && s.subtabs[3] == 1);
+    old.spaces[0].order[0] = 3;
+    copy = s;
+    KC_CHECK(!kc_spaces_upgrade(&s, &old) && !memcmp(&copy, &s, sizeof(s)));
+
+    /* Cards wrap first, then the page scrolls instead of clipping them. */
+    kc_grid g = kc_grid_fit(9, 0, 900, 520, 12, 205, 118);
+    KC_CHECK(g.columns == 3 && g.rows == 3 && g.content <= 520 && g.height > 118);
+    g = kc_grid_fit(9, 0, 900, 300, 12, 205, 118);
+    KC_CHECK(g.height == 118 && g.content == 3 * 130 - 12 && g.content > 300);
+    g = kc_grid_fit(9, 2, 620, 520, 12, 205, 118);
+    KC_CHECK(g.columns == 2 && g.rows == 5);
+    g = kc_grid_fit(9, 1, 900, 520, 12, 205, 150);
+    KC_CHECK(g.columns == 2 && g.content > 520);
+    g = kc_grid_fit(0, 2, 100, 50, 12, 205, 118);
+    KC_CHECK(g.columns == 1 && g.rows == 1);
+}
+
+static void test_recovery(void) {
+    static kc_m7_profile_snapshot_t mouse, file;
+    kc_m7_profile_snapshot_init(&mouse);
+    mouse.captured_utc = 1;
+    mouse.source_pid = 0xD04D;
+    mouse.has_curve = mouse.has_scroll = mouse.has_enhance = mouse.has_led = true;
+    mouse.curve.enabled = true;
+    mouse.curve.point_count = 3;
+    mouse.curve.mode = 1;
+    mouse.curve.points[1].speed = 60;
+    mouse.curve.points[1].gain = 16;
+    mouse.curve.points[2].speed = 200;
+    mouse.curve.points[2].gain = 40;
+    mouse.scroll.enabled = true;
+    mouse.scroll.window_ms = 300;
+    mouse.led = true;
+    static char json[65536];
+    size_t len = 0;
+    KC_CHECK(kc_m7_profile_to_json(&mouse, json, sizeof(json), &len));
+    KC_CHECK(kc_m7_profile_from_json(json, len, &file));
+    KC_CHECK(file.has_curve && file.curve.enabled && file.curve.point_count == 3 && file.curve.points[2].gain == 40);
+    KC_CHECK(file.has_scroll && file.scroll.enabled && file.scroll.window_ms == 300);
+    KC_CHECK(file.has_enhance && !file.wireless_enhance && file.has_led && file.led);
+
+    kc_m7_features_t f = {0};
+    f.dynamic_dpi_support = f.debounce_support = f.pair_key_support = f.angle_support = f.fps20k_support = true;
+    file.base.polling.has_separate = mouse.base.polling.has_separate = false;
+    kc_recovery_plan plan = kc_recovery_compare(&file, &mouse, &f, true);
+    KC_CHECK(plan.in_file == (1u << KC_PARTS) - 1u && plan.supported == plan.in_file && !plan.differs);
+
+    /* The same steps in another order are not a difference. */
+    kc_m7_dpi_config_t steps = file.base.dpi;
+    uint16_t first = file.base.dpi.values[0];
+    file.base.dpi.values[0] = file.base.dpi.values[1];
+    file.base.dpi.values[1] = first;
+    for (int i = 0; i < 3; ++i)
+        if (file.base.dpi.active_stage[i] < 2) file.base.dpi.active_stage[i] ^= 1U;
+    KC_CHECK(!(kc_recovery_compare(&file, &mouse, &f, true).differs & DPI_EDIT));
+    file.base.dpi.values[1] = (uint16_t)(first + 50);
+    KC_CHECK(kc_recovery_compare(&file, &mouse, &f, true).differs == DPI_EDIT);
+    file.base.dpi = steps;
+
+    file.led = false;
+    file.scroll.window_ms = 700;
+    file.curve.points[1].gain = 20;
+    file.wireless_enhance = true;
+    file.base.key_debounce_ms[2] = 9;
+    file.base.debounce_ms = 9;
+    file.keys[4].fun_type = KC_M7_FUN_MOUSE;
+    file.keys[4].mouse_code = KC_M7_MOUSE_RIGHT;
+    plan = kc_recovery_compare(&file, &mouse, &f, true);
+    KC_CHECK(plan.differs == (0U | DEBOUNCE_EDIT | KC_PART_KEY_DEBOUNCE | KC_PART_SCROLL | KC_PART_CURVE | KC_PART_WIRELESS |
+                              KC_PART_LED | ((uint32_t)KC_PART_BUTTON << 4)));
+    /* A setting whose current value was not read cannot be backed up, so it is not offered. */
+    mouse.has_curve = false;
+    mouse.has_led = false;
+    f.debounce_support = false;
+    plan = kc_recovery_compare(&file, &mouse, &f, false);
+    KC_CHECK(plan.differs == (0U | DEBOUNCE_EDIT | KC_PART_SCROLL | KC_PART_WIRELESS));
+    KC_CHECK((plan.in_file & KC_PART_CURVE) && !(plan.supported & (KC_PART_CURVE | KC_PART_BUTTONS)));
+    /* A macro that never releases a key is refused. */
+    file.keys[5].fun_type = KC_M7_FUN_MACRO;
+    file.has_macro[5] = true;
+    file.macros[5].event_count = 1;
+    file.macros[5].events[0].kind = KC_M7_MEV_KEY;
+    file.macros[5].events[0].value = 4;
+    file.macros[5].events[0].press = true;
+    plan = kc_recovery_compare(&file, &mouse, &f, true);
+    KC_CHECK(!(plan.in_file & ((uint32_t)KC_PART_BUTTON << 5)));
+
+    /* Left click has to survive. */
+    file.keys[0].fun_type = KC_M7_FUN_MOUSE;
+    file.keys[0].mouse_code = KC_M7_MOUSE_RIGHT;
+    KC_CHECK(!kc_recovery_keeps_left_click(&file, &mouse, KC_PART_BUTTON, false));
+    file.keys[1].fun_type = KC_M7_FUN_MOUSE;
+    file.keys[1].mouse_code = KC_M7_MOUSE_LEFT;
+    KC_CHECK(!kc_recovery_keeps_left_click(&file, &mouse, KC_PART_BUTTON, false));
+    KC_CHECK(kc_recovery_keeps_left_click(&file, &mouse, KC_PART_BUTTON * 3, false));
+    KC_CHECK(!kc_recovery_keeps_left_click(&file, &mouse, KC_PART_BUTTON * 3, true));
+    KC_CHECK(kc_recovery_keeps_left_click(&file, &mouse, DPI_EDIT, true));
+
+    /* Older exports have no optional settings, and one damaged value does not reject the file. */
+    char *part = strstr(json, "\"battery_led\":1");
+    KC_CHECK(part != NULL);
+    if (part) memcpy(part, "\"unknown_xx\":1", 14);
+    KC_CHECK(kc_m7_profile_from_json(json, len, &file) && !file.has_led && file.has_curve);
+    part = strstr(json, "[200,40]");
+    KC_CHECK(part != NULL);
+    if (part) memcpy(part, "[200,99]", 8);
+    KC_CHECK(kc_m7_profile_from_json(json, len, &file) && !file.has_curve && file.has_scroll);
+    mouse.captured_utc = 0;
+    KC_CHECK(kc_m7_profile_to_json(&mouse, json, sizeof(json), &len));
+    KC_CHECK(kc_m7_profile_from_json(json, len, &file) && !file.has_scroll && !file.has_curve && file.import_groups);
+}
+
+static void test_macro_move(void) {
+    kc_m7_macro_t m = {0};
+    m.event_count = 5;
+    for (unsigned i = 0; i < 5; ++i) m.events[i].value = (uint16_t)i;
+    KC_CHECK(kc_macro_move(&m, 0, 3));
+    const unsigned after[] = {1, 2, 3, 0, 4};
+    for (unsigned i = 0; i < 5; ++i) KC_CHECK(m.events[i].value == after[i]);
+    KC_CHECK(kc_macro_move(&m, 3, 0));
+    for (unsigned i = 0; i < 5; ++i) KC_CHECK(m.events[i].value == i);
+    KC_CHECK(!kc_macro_move(&m, 2, 2) && !kc_macro_move(&m, 5, 0) && !kc_macro_move(&m, 0, 5));
+
+    /* Moving a release in front of its press names both steps. */
+    uint8_t why[KC_M7_MAX_MACRO_EVENTS];
+    m = (kc_m7_macro_t){0};
+    m.event_count = 4;
+    m.events[0] = (kc_m7_macro_event_t){KC_M7_MEV_KEY, true, 4};
+    m.events[1] = (kc_m7_macro_event_t){KC_M7_MEV_DELAY, false, 50};
+    m.events[2] = (kc_m7_macro_event_t){KC_M7_MEV_KEY, false, 4};
+    m.events[3] = (kc_m7_macro_event_t){KC_M7_MEV_MOUSE_SCROLL, false, 1};
+    KC_CHECK(!kc_macro_unpaired(&m, why) && kc_macro_balanced(&m));
+    KC_CHECK(kc_macro_move(&m, 2, 0) && !kc_macro_balanced(&m));
+    KC_CHECK(kc_macro_unpaired(&m, why) == 2 && why[0] == KC_STEP_NOT_PRESSED && why[1] == KC_STEP_NOT_RELEASED);
+    m.events[3] = m.events[1];
+    KC_CHECK(kc_macro_unpaired(&m, why) == 3 && why[3] == KC_STEP_REPEATED);
+}
+
+static void test_aim_history(void) {
+    static kc_aim_log log;
+    kc_aim_run r;
+    memset(&r, 0, sizeof(r));
+    log.version = 2;
+    r.setup.dpi = r.setup.dpi_y = 800;
+    r.setup.polling = 1000;
+    r.setup.pointer_speed = 10;
+    r.setup.precision = 1;
+    r.setup.accel = 1;
+    r.setup.sensor = 1;
+    r.setup.mode = 2;
+    r.accuracy = 60;
+    r.time_ms = 400;
+    kc_aim_add(&log, &r);
+    r.accuracy = 70;
+    kc_aim_add(&log, &r);
+    kc_aim_run other = r;
+    other.setup.dpi = other.setup.dpi_y = 1600;
+    other.accuracy = 99;
+    kc_aim_add(&log, &other);
+    other = r;
+    other.test = 1;
+    other.accuracy = 98;
+    kc_aim_add(&log, &other);
+    r.accuracy = 80;
+    kc_aim_add(&log, &r);
+    KC_CHECK(log.count == 5 && kc_aim_difference(&log.run[0], &log.run[2]) == KC_AIM_DPI);
+    KC_CHECK(kc_aim_difference(&log.run[0], &log.run[1]) == KC_AIM_TEST);
+    kc_aim_summary s = kc_aim_compare(&log, 0);
+    KC_CHECK(s.count == 3 && s.best == 0 && s.previous == 3 && fabs(s.mean_accuracy - 70.0) < 1e-9);
+    s = kc_aim_compare(&log, 2);
+    KC_CHECK(s.count == 1 && s.previous < 0 && s.best == 2);
+    other = r;
+    other.setup.pointer_speed = 12;
+    other.setup.polling = 8000;
+    KC_CHECK(kc_aim_difference(&r, &other) == KC_AIM_POLLING); /* raw movement ignores the pointer speed */
+    other = r;
+    other.setup.accel = 2;
+    other.setup.accel_ratio = 1500;
+    KC_CHECK(kc_aim_difference(&r, &other) == KC_AIM_ACCEL);
+    kc_aim_run turned = other;
+    turned.setup.rotation = 36150;
+    KC_CHECK(kc_aim_difference(&other, &turned) == KC_AIM_ACCEL);
+    other.setup.accel = 0;
+    KC_CHECK(kc_aim_difference(&r, &other) == KC_AIM_UNKNOWN);
+    memset(&other.setup, 0, sizeof(other.setup));
+    other.setup.dpi = other.setup.dpi_y = 800; /* saved before the other details were recorded */
+    KC_CHECK(kc_aim_difference(&r, &other) & KC_AIM_UNKNOWN);
+    KC_CHECK(!kc_aim_difference(&other, &other));
+    for (unsigned i = 0; i < KC_AIM_RUNS + 9; ++i) kc_aim_add(&log, &r);
+    KC_CHECK(log.count == KC_AIM_RUNS);
+    KC_CHECK(kc_aim_compare(&log, KC_AIM_RUNS).count == 0);
+}
+
+static void test_screen_layout(void) {
+    const kc_box desk[] = {{0, 0, 2560, 1440}, {-1920, 200, 0, 1280}};
+    kc_box out[2], remote, area = {0, 0, 400, 120};
+    for (unsigned edge = 0; edge <= 4; ++edge) {
+        KC_CHECK(kc_layout_fit(desk, 2, 3840, 2160, edge, area, 6, out, &remote));
+        const kc_box *all[] = {&out[0], &out[1], &remote};
+        for (unsigned i = 0; i < 3; ++i)
+            KC_CHECK(all[i]->left >= 0 && all[i]->top >= 0 && all[i]->right <= 400 && all[i]->bottom <= 120 &&
+                     all[i]->right > all[i]->left && all[i]->bottom > all[i]->top);
+        KC_CHECK(out[1].right <= out[0].left + 1);
+        if (edge == 1) KC_CHECK(remote.right <= out[1].left);
+        if (edge == 2 || !edge) KC_CHECK(remote.left >= out[0].right);
+        if (edge == 3) KC_CHECK(remote.bottom <= out[0].top);
+        if (edge == 4) KC_CHECK(remote.top >= out[0].bottom);
+    }
+    KC_CHECK(kc_layout_fit(desk, 2, 0, 0, 2, area, 6, out, &remote)); /* unknown size */
+    KC_CHECK(!kc_layout_fit(desk, 0, 1920, 1080, 2, area, 6, out, &remote));
+    KC_CHECK(kc_layout_edge(desk, 2, -3000, 700) == 1 && kc_layout_edge(desk, 2, 9000, 700) == 2);
+    KC_CHECK(kc_layout_edge(desk, 2, 300, -900) == 3 && kc_layout_edge(desk, 2, 300, 4000) == 4);
+    KC_CHECK(kc_layout_edge(desk, 2, 300, 700) == 0);
+    /* Only the display at the outer boundary can be crossed. */
+    KC_CHECK(kc_layout_reaches(desk, 2, 0, 2) && !kc_layout_reaches(desk, 2, 1, 2));
+    KC_CHECK(kc_layout_reaches(desk, 2, 1, 1) && !kc_layout_reaches(desk, 2, 1, 3) && kc_layout_reaches(desk, 2, 0, 4));
+}
+
 int main(void) {
+    test_batch_apply();
+    test_workspaces();
+    test_recovery();
+    test_macro_move();
+    test_aim_history();
+    test_screen_layout();
     test_trial_recovery();
     test_studio_drafts();
     kc_m7_macro_t macro={0};

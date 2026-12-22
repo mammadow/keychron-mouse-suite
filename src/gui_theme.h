@@ -69,6 +69,7 @@ typedef struct kc_gui_theme {
     COLORREF text_primary;
     COLORREF text_secondary;
     COLORREF text_muted;
+    COLORREF text_disabled; /* as text_muted, or the system color in high contrast */
     COLORREF text_on_accent;
 
     COLORREF status_bg;

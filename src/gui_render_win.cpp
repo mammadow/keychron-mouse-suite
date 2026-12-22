@@ -74,6 +74,13 @@ extern "C" bool kc_studio_card(int dpi, const COLORREF *palette, HDC dc, RECT r,
     float w = (float)(r.right - r.left), h = (float)(r.bottom - r.top), pad = (float)MulDiv(18, dpi, 96);
     D2D1_ROUNDED_RECT box = {{0, 0, w, h}, pad * .7f, pad * .7f};
     target->FillRoundedRectangle(&box, (ID2D1Brush *)brush);
+    if (palette[4] != color) { /* outline */
+        float line = (float)MulDiv(1, dpi, 96);
+        D2D1_ROUNDED_RECT edge = {{line, line, w - line, h - line}, box.radiusX - line / 2, box.radiusY - line / 2};
+        fg = ink(palette[4]);
+        brush->SetColor(&fg);
+        target->DrawRoundedRectangle(&edge, (ID2D1Brush *)brush, line);
+    }
     const wchar_t *lines[] = {title, metric, detail};
     const COLORREF colors[] = {palette[1], palette[2], palette[3]};
     float edges[] = {h * .06f, h * .34f, h * .67f, h * .94f};

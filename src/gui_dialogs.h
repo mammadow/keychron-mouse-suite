@@ -5,6 +5,8 @@
 
 /** Shared handling for a dialog procedure: frame, buttons, colors, lists. True when *ret is final. */
 bool kc_dialog_base(kc_gui_app_t *app, HWND dlg, UINT msg, WPARAM wparam, LPARAM lparam, INT_PTR *ret);
+/** Name a control for screen readers when no label sits in front of it. Lists added below get their text. */
+void kc_name_control(HWND ctrl, const wchar_t *name);
 /** Create a themed child control. on_card blends its corners into a card instead of the canvas. */
 HWND kc_dialog_add(kc_gui_app_t *app, HWND dlg, const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y,
                    int w, int h, int id, bool on_card);
@@ -40,6 +42,7 @@ enum { KC_TABLE_COLUMNS = 6, KC_ROW_MARK = 1, KC_ROW_MUTED = 2, KC_ROW_WARN = 4 
 typedef struct {
     wchar_t cell[KC_TABLE_COLUMNS][72];
     unsigned flags;
+    unsigned mask; /* bits this row stands for in a table with check boxes, 0 when it cannot be chosen */
 } kc_table_row;
 typedef struct {
     const wchar_t *title, *subtitle, *heading, *aside, *note;
@@ -52,6 +55,10 @@ typedef struct {
     /* Up to three buttons, first one primary. Defaults to a single Close button. */
     const wchar_t *button[3];
     int id[3];
+    /* Optional check boxes. *ticked holds the chosen bits, and a button is enabled while one of its bits is ticked
+     * (0 = always). The first button shows how many rows are ticked. */
+    unsigned *ticked, need[3];
+    const wchar_t *verb;
 } kc_table_dialog;
 /** Show rows in a list card. Returns the chosen button id, or IDCANCEL. */
 int kc_dialog_table(kc_gui_app_t *app, const kc_table_dialog *spec);

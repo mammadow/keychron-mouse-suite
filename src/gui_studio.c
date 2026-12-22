@@ -2,11 +2,11 @@
 #include "gui_dialogs.h"
 #include "gui_sidebar.h"
 #include "settings_win.h"
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
-#include "gui_drafts.h"
 #include "gui_trial.h"
 #define TRIAL_FILE L"dpi-trial-v1.bin"
 static HWND preview_window;
@@ -16,44 +16,44 @@ static uint64_t trial_deadline;
 static kc_trial_phase trial_phase;
 static void trial_result(kc_gui_app_t *a, const kc_gui_job_result_t *r);
 static kc_trial_reading trial_read(const kc_gui_app_t *a);
-enum { TILES = 9, SPACES = 8 };
-typedef struct {
-    wchar_t name[32];
-    unsigned char order[TILES], profile;
-    unsigned hidden, size, shortcut;
-} workspace;
-typedef struct {
-    unsigned version, count, current, startup, last, theme, accent, solid, still;
-    int subtabs[7];
-    workspace spaces[SPACES];
-} preferences;
-static preferences ui;
+enum { TILES = KC_CARDS };
+enum { LAST_APPLY = 23, RETRY_RESTORE = 90 }; /* reports without a page of their own */
+static kc_spaces ui;
 static const wchar_t *const names[TILES] = {L"Sensitivity",  L"Sensor",  L"Buttons",
                                             L"Macros",       L"Aim Lab", L"Auto-Switch",
                                             L"Cross-Screen", L"Tools",   L"Battery"};
 static bool ready;
+static kc_table_row *log_line(void);
+static HWND home(const kc_gui_app_t *a, int id);
+static void apply_space(kc_gui_app_t *a);
 static void log_operation(const kc_gui_job_result_t *r);
 static int hover = -1;
 static LRESULT CALLBACK tile_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 static void appearance(kc_gui_app_t *a);
-static workspace *current(void) { return &ui.spaces[ui.current]; }
+static kc_space *current(void) { return kc_spaces_current(&ui); }
 
 typedef kc_studio_settings settings;
-typedef struct {
-    unsigned dirty, conflicts;
-    uint16_t pid;
-    settings original, edit;
-    FILETIME modified;
-} draft;
+typedef kc_draft draft;
 static struct {
     unsigned version;
+    uint32_t clock; /* last revision handed out */
     draft slot[KC_M7_MAX_PROFILES][3];
 } book;
-static unsigned batch, waiting;
-static bool backup_pending, refresh_required;
-static settings approved;
+/* Progress of the last Apply or restore, with the text shown for each part. */
+enum { PART_TEXT = 40, REASON_TEXT = 120 };
+static struct {
+    unsigned version, shown;
+    kc_batch batch;
+    wchar_t value[KC_PARTS][PART_TEXT], reason[REASON_TEXT];
+} journal;
+static kc_batch *const batch = &journal.batch;
+static bool backup_pending, refresh_required, retry_after_read;
+static const wchar_t *halt; /* why the batch has to stop once the write in flight returns */
 static bool uncertain[KC_M7_MAX_PROFILES][3], blocked, book_changed;
-static int target_slot, target_mode;
+static wchar_t notice[160];
+/* Source of a restore and the mouse as it was before, kept while the app is open. */
+static kc_m7_profile_snapshot_t restore_from, restore_before;
+static bool restoring;
 
 static bool data_path(wchar_t path[MAX_PATH], const wchar_t *file) {
     if (!kc_batt_history_get_path_win(path, MAX_PATH, true)) return false;
@@ -63,42 +63,63 @@ static bool data_path(wchar_t path[MAX_PATH], const wchar_t *file) {
     return true;
 }
 
-/* Versioned local cache. Reject truncated, incompatible or damaged records. */
-static bool archive(const wchar_t *name, void *value, DWORD size, bool save) {
-    wchar_t path[MAX_PATH];
-    if (!data_path(path, name)) return false;
-    unsigned char *buf = calloc(1, (size_t)size + 5);
-    if (!buf) return false;
-    bool ok = false;
-    if (save)
-        memcpy(buf, value, size);
-    else {
-        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-        if (f == INVALID_HANDLE_VALUE) {
-            DWORD e = GetLastError();
-            free(buf);
-            return e == ERROR_FILE_NOT_FOUND;
-        }
-        DWORD got = 0;
-        BOOL read = ReadFile(f, buf, size + 5, &got, NULL);
-        CloseHandle(f);
-        if (!read || got != size + 4 || memcmp(buf, value, sizeof(unsigned))) {
-            free(buf);
-            return false;
-        }
-    }
+/* Small versioned records. The version comes first and a checksum follows the data. */
+static unsigned checksum(const unsigned char *data, DWORD size) {
     unsigned sum = 1;
-    for (DWORD i = 0; i < size; i++)
-        sum = sum * 33u + buf[i];
-    if (save) {
-        memcpy(buf + size, &sum, 4);
-        ok = kc_write_file_atomic_w(path, (const char *)buf, size + 4);
-    } else if (!memcmp(buf + size, &sum, 4)) {
-        memcpy(value, buf, size);
-        ok = true;
+    for (DWORD i = 0; i < size; i++) sum = sum * 33u + data[i];
+    return sum;
+}
+kc_data_state kc_data_load(const wchar_t *name, void *value, DWORD size) {
+    wchar_t path[MAX_PATH];
+    if (!data_path(path, name)) return KC_DATA_BAD;
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? KC_DATA_MISSING : KC_DATA_BAD;
     }
+    unsigned char *buf = malloc((size_t)size + 5);
+    DWORD got = 0;
+    unsigned sum = 0;
+    bool ok = buf && ReadFile(f, buf, size + 5, &got, NULL) && got == size + 4 && !memcmp(buf, value, sizeof(unsigned));
+    CloseHandle(f);
+    if (ok) {
+        memcpy(&sum, buf + size, 4);
+        ok = sum == checksum(buf, size);
+    }
+    if (ok) memcpy(value, buf, size);
+    free(buf);
+    return ok ? KC_DATA_OK : KC_DATA_BAD;
+}
+bool kc_data_save(const wchar_t *name, const void *value, DWORD size) {
+    wchar_t path[MAX_PATH];
+    unsigned char *buf = malloc((size_t)size + 4);
+    if (!buf) return false;
+    memcpy(buf, value, size);
+    unsigned sum = checksum(buf, size);
+    memcpy(buf + size, &sum, 4);
+    bool ok = data_path(path, name) && kc_write_file_atomic_w(path, (const char *)buf, (size_t)size + 4);
     free(buf);
     return ok;
+}
+/* Keep a file this version cannot read next to the new one instead of overwriting it. */
+bool kc_data_set_aside(const wchar_t *name, const wchar_t *what) {
+    wchar_t path[MAX_PATH], copy[MAX_PATH + 24];
+    if (!data_path(path, name)) return false;
+    for (int i = 1; i < 100; i++) {
+        swprintf(copy, ARRAYSIZE(copy), L"%ls.unreadable-%d", path, i);
+        if (MoveFileExW(path, copy, MOVEFILE_WRITE_THROUGH)) {
+            swprintf(notice, ARRAYSIZE(notice), L"%ls could not be read. The file was kept as %.40ls.unreadable-%d.", what, name, i);
+            return true;
+        }
+        DWORD e = GetLastError();
+        if (e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS) break;
+    }
+    return false;
+}
+static uint64_t file_time(void) {
+    FILETIME t;
+    GetSystemTimeAsFileTime(&t);
+    return ((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime;
 }
 
 static settings snapshot(const kc_m7_base_config_t *b) {
@@ -114,34 +135,16 @@ static draft *active(kc_gui_app_t *a) {
 static bool *needs_review(kc_gui_app_t *a) {
     return &uncertain[a->dev.snap.base.profile_current][a->dev.snap.base.active_work_mode];
 }
-static void copy_sections(settings *to, const settings *from, unsigned mask) {
-    if (mask & 1) to->dpi = from->dpi;
-    if (mask & 2) to->poll = from->poll;
-    if (mask & SENSOR_EDIT) {
-        int8_t angle = to->sensor.angle;
-        to->sensor = from->sensor;
-        to->sensor.angle = angle;
-    }
-    if (mask & DEBOUNCE_EDIT) to->debounce = from->debounce;
-    if (mask & SLEEP_EDIT) to->sleep = from->sleep;
-    if (mask & ANGLE_EDIT) to->sensor.angle = from->sensor.angle;
-}
-
 void kc_studio_capture(kc_gui_app_t *a) {
     draft *d = active(a);
     if (!d || a->suppressing_sync || (d->dirty && d->pid != a->dev.paired_pid)) return;
     settings now = snapshot(&a->dev.snap.base);
     settings edit = {a->dpi_draft, a->poll_draft, a->sensor_draft, a->debounce_draft, a->sleep_draft};
-    unsigned mode = a->dev.snap.base.active_work_mode;
-    unsigned dirty = kc_draft_difference(&now, &edit, mode);
-    if (!dirty && !d->dirty) return;
-    if (dirty == d->dirty && !(kc_draft_difference(&d->edit, &edit, mode) & dirty)) return;
-    copy_sections(&d->original, &now, dirty & ~d->dirty);
-    d->edit = edit;
+    if (!kc_draft_edit(d, &now, &edit, a->dev.snap.base.active_work_mode, &book.clock, file_time())) return;
     d->pid = a->dev.paired_pid;
-    d->dirty = dirty;
-    d->conflicts &= dirty;
-    GetSystemTimeAsFileTime(&d->modified);
+    d->vid = a->dev.paired_vid;
+    memcpy(d->firmware, a->dev.mouse_fw, sizeof(d->firmware));
+    d->firmware[sizeof(d->firmware) - 1] = 0;
     book_changed = true;
 }
 
@@ -164,14 +167,8 @@ void kc_studio_merge(kc_gui_app_t *a, const kc_gui_job_result_t *result) {
     settings fresh = snapshot(&a->dev.snap.base);
     unsigned old = d->dirty;
     const kc_gui_job_t *sent = &a->pending_job;
-    if (result->status == KC_HID_OK && sent->guarded && sent->kind == result->kind) {
-        unsigned bit = section(result->kind);
-        settings submitted = requested_values(sent);
-        if (!(kc_draft_difference(&d->edit, &submitted, a->dev.snap.base.active_work_mode) & bit))
-            d->dirty &= ~bit;
-        else
-            copy_sections(&d->original, &fresh, bit);
-    }
+    if (result->status == KC_HID_OK && sent->guarded && sent->kind == result->kind)
+        kc_draft_confirm(d, section(result->kind), sent->revision, &fresh);
     if ((d->dirty & SENSOR_EDIT) &&
         (kc_draft_difference(&d->original, &fresh, a->dev.snap.base.active_work_mode) & SENSOR_EDIT))
         book_changed = true;
@@ -193,7 +190,7 @@ void kc_studio_merge(kc_gui_app_t *a, const kc_gui_job_result_t *result) {
                 : a->poll_draft.active_stage[wm];
         a->selected_poll_stage = index < KC_M7_MAX_POLL_STAGES ? index : 0;
     }
-    copy_sections(&fresh, &d->edit, d->dirty);
+    kc_settings_copy(&fresh, &d->edit, d->dirty);
     a->sensor_draft = fresh.sensor;
     a->debounce_draft = fresh.debounce;
     a->sleep_draft = fresh.sleep;
@@ -218,7 +215,7 @@ bool kc_studio_prepare(kc_gui_app_t *a, kc_gui_job_t *job) {
                 (revert ? KC_TRIAL_ORIGINAL : KC_TRIAL_PROPOSED)) return false;
     }
     if (trial_phase != TRIAL_IDLE && !job->trial && job->kind != KC_JOB_READ_ALL) return false;
-    if ((trial.pending || trial_damaged) && !job->trial && (job->kind == KC_JOB_SET_DPI || job->kind == KC_JOB_APPLY_SNAPSHOT || job->kind == KC_JOB_RESET))
+    if ((trial.pending || trial_damaged) && !job->trial && (job->kind == KC_JOB_SET_DPI || job->kind == KC_JOB_RESET))
         return false;
     unsigned mask = section(job->kind);
     bool switching = job->kind == KC_JOB_SWITCH_PROFILE;
@@ -228,7 +225,7 @@ bool kc_studio_prepare(kc_gui_app_t *a, kc_gui_job_t *job) {
                  job->kind == KC_JOB_SET_PERKEY_DEB || job->kind == KC_JOB_SET_PAIR_KEYS ||
                  job->kind == KC_JOB_SET_SCROLL_GUARD || job->kind == KC_JOB_SET_WIRELESS_ENH ||
                  job->kind == KC_JOB_SET_INDICATION || job->kind == KC_JOB_SET_DYN_DPI;
-    if (!mask && !extra && job->kind != KC_JOB_APPLY_SNAPSHOT) return true;
+    if (!mask && !extra) return true;
     draft *d = active(a);
     if (!d || (!switching && !job->trial && ((d->dirty && (d->pid != a->dev.paired_pid || *needs_review(a))) ||
                                (d->conflicts & mask))))
@@ -256,7 +253,12 @@ bool kc_studio_prepare(kc_gui_app_t *a, kc_gui_job_t *job) {
     if (job->kind == KC_JOB_SET_DEBOUNCE && job->u8_arg > 20) return false;
     if (a->dev.link == KC_LINK_USB && a->dev.usb_serial[0] && !a->dev.usb_serial[127])
         wcscpy(job->required_serial, a->dev.usb_serial);
-    job->backup = !switching && (job->trial ? trial_phase == TRIAL_START : (!waiting || backup_pending));
+    job->backup = !switching && (job->trial ? trial_phase == TRIAL_START : (!batch->sent || backup_pending));
+    /* Tie the write to the edit it carries. A value the draft no longer holds gets no revision. */
+    settings wanted = requested_values(job);
+    for (unsigned i = 0; i < KC_SECTIONS; i++)
+        if (mask == (1u << i) && !(kc_draft_difference(&d->edit, &wanted, job->expected.active_work_mode) & mask))
+            job->revision = d->revision[i];
     job->guarded = true;
     return true;
 }
@@ -332,38 +334,6 @@ bool kc_studio_matches(const kc_gui_job_t *j, const kc_m7_full_state_t *s, bool 
             s->snap.pair_keys.hold_sec == (verify ? (j->u8_arg2 ? j->u8_arg2 : 3) : j->baseline.pair_keys.hold_sec);
     default: break;
     }
-    if (j->kind==KC_JOB_APPLY_SNAPSHOT) {
-        if (s->proto != KC_PROTO_4K && s->proto != KC_PROTO_8K_NORDIC &&
-            (j->baseline.source_mapping_unavailable || s->snap.source_mapping_unavailable)) return false;
-        if (!verify) {
-            if (s->proto != KC_PROTO_4K && s->proto != KC_PROTO_8K_NORDIC &&
-                !kc_profile_bindings_match(&j->baseline,&s->snap)) return false;
-            if (j->features.debounce_support &&
-                memcmp(j->expected.key_debounce_ms, s->snap.base.key_debounce_ms, 5)) return false;
-            if (j->features.pair_key_support && j->snap.pair_keys.mask &&
-                (s->snap.pair_keys.mask != j->baseline.pair_keys.mask ||
-                 s->snap.pair_keys.hold_sec != j->baseline.pair_keys.hold_sec)) return false;
-            for (unsigned i=0;i<KC_M7_BUTTON_COUNT;i++)
-                if (s->snap.keys[i].fun_type==KC_M7_FUN_MACRO && !s->snap.has_macro[i]) return false;
-        } else {
-            if (s->proto != KC_PROTO_4K && s->proto != KC_PROTO_8K_NORDIC &&
-                !kc_profile_bindings_match(&j->snap, &s->snap)) return false;
-            if (j->features.debounce_support &&
-                memcmp(j->snap.base.key_debounce_ms, s->snap.base.key_debounce_ms, 5)) return false;
-            if (j->features.pair_key_support && j->snap.pair_keys.mask &&
-                (s->snap.pair_keys.mask != j->snap.pair_keys.mask ||
-                 s->snap.pair_keys.hold_sec != j->snap.pair_keys.hold_sec)) return false;
-            expected=snapshot(&j->snap.base);
-            uint8_t wm=s->snap.base.active_work_mode;
-            kc_m7_sort_dpi_stages(&expected.dpi,wm);
-            if (j->features.report_rate_separate_support) {
-                kc_m7_sort_polling_stages(&expected.poll,0,true);
-                kc_m7_sort_polling_stages(&expected.poll,1,true);
-            } else kc_m7_sort_polling_stages(&expected.poll,wm,false);
-            if (!j->features.angle_support) expected.sensor.angle=got.sensor.angle;
-        }
-        return !kc_draft_difference(&got,&expected,s->snap.base.active_work_mode);
-    }
     if (verify) {
         settings requested = requested_values(j);
         uint8_t mode = j->expected.active_work_mode;
@@ -375,101 +345,264 @@ bool kc_studio_matches(const kc_gui_job_t *j, const kc_m7_full_state_t *s, bool 
             } else
                 kc_m7_sort_polling_stages(&requested.poll, mode, false);
         }
-        copy_sections(&expected, &requested, section(j->kind));
+        kc_settings_copy(&expected, &requested, section(j->kind));
     }
     return !(kc_draft_difference(&expected, &got, j->expected.active_work_mode) & section(j->kind));
 }
 
-static void dispatch(kc_gui_app_t *a) {
-    draft *d = active(a);
-    if (!d || a->busy || a->pending_hotplug_refresh || a->dev.snap.base.profile_current != target_slot ||
-        a->dev.snap.base.active_work_mode != target_mode) {
-        batch = waiting = 0;
-        kc_gui_set_status(a, L"Apply stopped. Refresh and review remaining drafts.");
-        return;
-    }
-    if ((batch & kc_draft_difference(&d->edit, &approved, (unsigned)target_mode)) || (d->conflicts & batch)) {
-        batch = waiting = 0;
-        kc_gui_set_status(a, L"Pending values changed. Review before continuing.");
-        return;
-    }
-    batch &= d->dirty;
-    if (!batch) return;
-    waiting = batch & (0u - batch);
-    batch &= ~waiting;
-    kc_gui_job_t j = {0};
-    if (waiting == 1) {
-        j.kind = KC_JOB_SET_DPI;
-        j.dpi = d->edit.dpi;
-        j.bool_arg = a->dev.features.dpi_separate_support;
-        j.fw_ver = a->dev.dev_info.version;
-    } else if (waiting == 2) {
-        j.kind = KC_JOB_SET_POLLING;
-        j.poll = d->edit.poll;
-        j.bool_arg = a->dev.features.report_rate_separate_support;
-    } else if (waiting == ANGLE_EDIT) {
-        j.kind = KC_JOB_SET_ANGLE;
-        j.i8_arg = d->edit.sensor.angle;
-        j.bool_arg = j.i8_arg != 0;
-        j.features = a->dev.features;
-    } else if (waiting == DEBOUNCE_EDIT) {
-        j.kind = KC_JOB_SET_DEBOUNCE;
-        j.u8_arg = d->edit.debounce;
-    } else if (waiting == SLEEP_EDIT) {
-        j.kind = KC_JOB_SET_SLEEP;
-        j.u8_arg = d->edit.sleep;
-    } else {
-        j.kind = KC_JOB_SET_SENSOR;
-        j.sensor = d->edit.sensor;
-    }
-    if (!kc_gui_enqueue_job(a, &j, L"Applying and verifying changes...")) batch = waiting = 0;
+/* ---- Applying parts one at a time ---- */
+
+static kc_recovery_plan compare_with(const kc_gui_app_t *a, const kc_m7_profile_snapshot_t *file) {
+    static kc_m7_profile_snapshot_t live;
+    live = a->dev.snap;
+    kc_studio_stamp(&live, &a->dev);
+    return kc_recovery_compare(file, &live, &a->dev.features,
+                               a->dev.proto != KC_PROTO_4K && a->dev.proto != KC_PROTO_8K_NORDIC);
 }
+static bool save_journal(void) {
+    journal.version = 1;
+    return kc_data_save(L"apply-v1.bin", &journal, sizeof(journal));
+}
+/* The batch belongs to one mouse, profile and connection. */
+static bool on_target(const kc_gui_app_t *a) {
+    const kc_m7_base_config_t *b = &a->dev.snap.base;
+    return a->dev.online && a->dev.paired_pid == batch->pid && b->profile_current == batch->slot &&
+           b->active_work_mode == batch->mode;
+}
+/* Parts the last reading shows at their target. */
+static uint32_t settled(kc_gui_app_t *a, uint32_t parts) {
+    const draft *d = active(a);
+    uint32_t done = 0;
+    if (!d || !on_target(a)) return 0;
+    for (unsigned i = 0; i < KC_SECTIONS; i++)
+        if ((parts & (1u << i)) && !(d->dirty & (1u << i))) done |= 1u << i;
+    if (restoring && (parts & ~(uint32_t)KC_ALL_SECTIONS))
+        done |= parts & ~(uint32_t)KC_ALL_SECTIONS & ~compare_with(a, &restore_from).differs;
+    return done;
+}
+/* After an uncertain write, a fresh reading tells whether it arrived, never happened, or left something else. */
+static void recheck(kc_gui_app_t *a) {
+    const draft *d = active(a);
+    if (!batch->uncertain || batch->running || !d || !on_target(a) || refresh_required) return;
+    settings now = snapshot(&a->dev.snap.base);
+    uint32_t untouched = 0;
+    for (unsigned i = 0; i < KC_SECTIONS; i++)
+        if ((d->dirty & (1u << i)) && d->revision[i] == batch->revision[i] &&
+            !(kc_draft_difference(&d->original, &now, batch->mode) & (1u << i))) untouched |= 1u << i;
+    if (restoring) untouched |= ~(uint32_t)KC_ALL_SECTIONS & ~compare_with(a, &restore_before).differs;
+    uint32_t before = batch->uncertain;
+    kc_batch_recheck(batch, settled(a, batch->uncertain), untouched);
+    if (batch->uncertain != before) (void)save_journal();
+}
+
+static bool part_job(const kc_gui_app_t *a, const draft *d, uint32_t part, kc_gui_job_t *j) {
+    const kc_m7_profile_snapshot_t *from = &restore_from;
+    memset(j, 0, sizeof(*j));
+    switch (part) {
+    case DPI_EDIT:
+        j->kind = KC_JOB_SET_DPI;
+        j->dpi = d->edit.dpi;
+        j->bool_arg = a->dev.features.dpi_separate_support;
+        j->fw_ver = a->dev.dev_info.version;
+        return true;
+    case POLL_EDIT:
+        j->kind = KC_JOB_SET_POLLING;
+        j->poll = d->edit.poll;
+        j->bool_arg = a->dev.features.report_rate_separate_support;
+        return true;
+    case SENSOR_EDIT:
+        j->kind = KC_JOB_SET_SENSOR;
+        j->sensor = d->edit.sensor;
+        return true;
+    case ANGLE_EDIT:
+        j->kind = KC_JOB_SET_ANGLE;
+        j->i8_arg = d->edit.sensor.angle;
+        j->bool_arg = j->i8_arg != 0;
+        j->features = a->dev.features;
+        return true;
+    case DEBOUNCE_EDIT:
+        j->kind = KC_JOB_SET_DEBOUNCE;
+        j->u8_arg = d->edit.debounce;
+        return true;
+    case SLEEP_EDIT:
+        j->kind = KC_JOB_SET_SLEEP;
+        j->u8_arg = d->edit.sleep;
+        return true;
+    default:
+        break;
+    }
+    if (!restoring) return false;
+    switch (part) {
+    case KC_PART_KEY_DEBOUNCE:
+        j->kind = KC_JOB_SET_PERKEY_DEB;
+        memcpy(j->key_debounce, from->base.key_debounce_ms, sizeof(j->key_debounce));
+        return true;
+    case KC_PART_PAIRING:
+        j->kind = KC_JOB_SET_PAIR_KEYS;
+        j->u8_arg = from->pair_keys.mask;
+        j->u8_arg2 = from->pair_keys.hold_sec;
+        return true;
+    case KC_PART_SCROLL:
+        j->kind = KC_JOB_SET_SCROLL_GUARD;
+        j->u8_arg = batch->slot;
+        j->scroll_guard = from->scroll;
+        return true;
+    case KC_PART_CURVE:
+        j->kind = KC_JOB_SET_DYN_DPI;
+        j->dyn_dpi = from->curve;
+        j->dyn_dpi.profile = batch->slot;
+        return true;
+    case KC_PART_WIRELESS:
+        j->kind = KC_JOB_SET_WIRELESS_ENH;
+        j->bool_arg = from->wireless_enhance;
+        return true;
+    case KC_PART_LED:
+        j->kind = KC_JOB_SET_INDICATION;
+        j->bool_arg = from->led;
+        return true;
+    default:
+        break;
+    }
+    for (unsigned i = 0; i < KC_M7_BUTTON_COUNT; i++) {
+        if (part != (uint32_t)KC_PART_BUTTON << i) continue;
+        if (from->keys[i].fun_type != KC_M7_FUN_MACRO) {
+            j->kind = KC_JOB_SET_KEY;
+            j->binding = from->keys[i];
+            return true;
+        }
+        j->kind = KC_JOB_WRITE_MACRO;
+        j->u8_arg = from->keys[i].button_index;
+        return kc_m7_prepare_macro_for_tx(&from->macros[i], &j->macro);
+    }
+    return false;
+}
+/* Buttons go in an order that never leaves the mouse without a left click. */
+static bool choose_part(kc_gui_app_t *a) {
+    uint32_t early = batch->waiting & ~(uint32_t)KC_PART_BUTTONS;
+    if (early || !batch->waiting) return kc_batch_take(batch) != 0;
+    for (unsigned i = 0; i < KC_M7_BUTTON_COUNT; i++) {
+        uint32_t part = (uint32_t)KC_PART_BUTTON << i;
+        if ((batch->waiting & part) &&
+            kc_recovery_keeps_left_click(&restore_from, &a->dev.snap, part, a->library.left_click_lock))
+            return kc_batch_choose(batch, part);
+    }
+    return false;
+}
+
+static void finish_batch(kc_gui_app_t *a, const wchar_t *reason) {
+    kc_batch_stop(batch);
+    halt = NULL;
+    uint32_t left = kc_batch_left(batch);
+    if (reason) wcsncpy(journal.reason, reason, REASON_TEXT - 1);
+    else journal.reason[0] = 0;
+    journal.reason[REASON_TEXT - 1] = 0;
+    journal.shown = !left;
+    if (!save_journal() && left)
+        kc_gui_set_status(a, L"The result of this apply could not be saved. Review it before closing the app.");
+    if (!left) {
+        unsigned total = 0;
+        for (uint32_t p = batch->planned; p; p &= p - 1u) total++;
+        wchar_t text[96];
+        swprintf(text, 96, total == 1 ? L"Change confirmed on the mouse." : L"All %u changes confirmed on the mouse.", total);
+        kc_gui_set_status(a, text);
+        kc_gui_show_toast(a, KC_TOAST_OK, text);
+        restoring = false;
+        return;
+    }
+    kc_gui_set_status(a, L"Apply stopped. Confirmed changes are kept, and the rest is still waiting.");
+    PostMessageW(a->hwnd, WM_APP + 47, LAST_APPLY, 0);
+}
+
+static void dispatch(kc_gui_app_t *a) {
+    while (batch->running) {
+        const draft *d = active(a);
+        if (halt || !d || a->busy || a->pending_hotplug_refresh || refresh_required || !on_target(a)) {
+            finish_batch(a, halt ? halt : L"The mouse, profile or connection changed.");
+            return;
+        }
+        for (unsigned i = 0; i < KC_SECTIONS; i++) {
+            if (!(batch->waiting & d->dirty & (1u << i))) continue;
+            if (d->revision[i] == batch->revision[i] && !(d->conflicts & (1u << i))) continue;
+            finish_batch(a, d->revision[i] != batch->revision[i]
+                                ? L"You edited a setting that was still waiting to be written."
+                                : L"A setting changed on the mouse while the others were being written.");
+            return;
+        }
+        if (!batch->waiting) {
+            finish_batch(a, NULL);
+            return;
+        }
+        if (!choose_part(a)) {
+            finish_batch(a, L"The remaining buttons would leave the mouse without a left click.");
+            return;
+        }
+        if (settled(a, batch->sent)) { /* Already there, nothing to write. */
+            kc_batch_result(batch, KC_WRITE_CONFIRMED);
+            if (!batch->running) finish_batch(a, NULL);
+            continue;
+        }
+        kc_gui_job_t j;
+        const wchar_t *problem = !part_job(a, d, batch->sent, &j) ? L"The file does not hold a usable value for this setting."
+                                 : !save_journal() ? L"The progress record could not be saved, so nothing more was written."
+                                                   : NULL;
+        if (!problem && kc_gui_enqueue_job(a, &j, L"Applying and verifying changes...")) return;
+        kc_batch_result(batch, KC_WRITE_NOT_SENT);
+        finish_batch(a, problem ? problem : L"The mouse was busy or needs a new review.");
+        return;
+    }
+}
+/* Start writing. Drafts must already hold the performance parts. */
+static void start_batch(kc_gui_app_t *a, uint32_t parts) {
+    const draft *d = active(a);
+    if (!d || a->busy || refresh_required || !parts) return;
+    const kc_m7_base_config_t *b = &a->dev.snap.base;
+    kc_batch_start(batch, parts, a->dev.paired_pid, b->profile_current, b->active_work_mode, file_time());
+    memcpy(batch->revision, d->revision, sizeof(batch->revision));
+    journal.shown = 0;
+    journal.reason[0] = 0;
+    halt = NULL;
+    backup_pending = true;
+    dispatch(a);
+}
+
 void kc_studio_next(kc_gui_app_t *a, const kc_gui_job_result_t *r) {
     log_operation(r);
     trial_result(a, r);
-    if (waiting) {
-        waiting = 0;
-        backup_pending = false;
-        if (r->status != KC_HID_OK || !r->has_state) batch = 0;
-        if (batch) dispatch(a);
+    if (notice[0]) {
+        kc_gui_set_status(a, notice);
+        kc_gui_show_toast(a, KC_TOAST_WARN, notice);
+        kc_table_row *line = log_line();
+        wcscpy(line->cell[1], L"Local files");
+        wcscpy(line->cell[2], L"One file could not be read. A copy was kept.");
+        line->flags = KC_ROW_WARN;
+        notice[0] = 0;
+    }
+    if (batch->sent) {
+        kc_write_outcome outcome = r->status == KC_HID_OK && r->has_state ? KC_WRITE_CONFIRMED
+                                   : r->attempted                          ? KC_WRITE_UNCERTAIN
+                                                                           : KC_WRITE_NOT_SENT;
+        if (outcome != KC_WRITE_NOT_SENT) backup_pending = false;
+        kc_batch_result(batch, outcome);
+        if (outcome == KC_WRITE_CONFIRMED && batch->running) {
+            dispatch(a);
+        } else {
+            if (outcome == KC_WRITE_UNCERTAIN && r->has_state) recheck(a);
+            finish_batch(a, outcome == KC_WRITE_CONFIRMED ? NULL : halt ? halt : r->message);
+        }
+    } else if (r->kind == KC_JOB_READ_ALL && r->status == KC_HID_OK && a->dev.online) {
+        recheck(a);
+        if (retry_after_read) {
+            retry_after_read = false;
+            PostMessageW(a->hwnd, WM_APP + 47, restoring ? RETRY_RESTORE : 10, 0);
+        } else if (!journal.shown && kc_batch_left(batch)) {
+            kc_gui_set_status(a, L"The last apply did not finish. Open Last apply to see what was written.");
+        }
     }
     if (book_changed && !kc_studio_save(a))
         kc_gui_set_status(a, L"Draft file unavailable. Changes are in memory only.");
 }
 
-static HWND home(kc_gui_app_t *a, int id) { return GetDlgItem(a->tab_pages[KC_HOME], id); }
-static bool validate_ui(void) {
-    if (!ui.count || ui.count > SPACES || ui.current >= ui.count || ui.startup > 10 || ui.last > KC_HOME)
-        return false;
-    for (unsigned i = 0; i < ui.count; i++) {
-        workspace *s = &ui.spaces[i];
-        unsigned seen = 0;
-        if (s->name[31] || s->profile > 5 || s->shortcut > 10 || s->size > 2) return false;
-        for (int j = 0; j < TILES; j++) {
-            if (s->order[j] >= TILES || (seen & (1u << s->order[j]))) return false;
-            seen |= 1u << s->order[j];
-        }
-    }
-    return true;
-}
-
-static void reset_order(workspace *s) {
-    s->hidden = s->size = s->shortcut = 0;
-    const unsigned char initial[TILES] = {0, 8, 2, 1, 5, 3, 4, 6, 7};
-    memcpy(s->order, initial, sizeof(initial));
-}
-static void defaults(void) {
-    memset(&ui, 0, sizeof(ui));
-    ui.version = 3;
-    ui.count = 3;
-    wcscpy(ui.spaces[0].name, L"Everyday");
-    wcscpy(ui.spaces[1].name, L"Gaming");
-    wcscpy(ui.spaces[2].name, L"Productivity");
-    for (int i = 0; i < 3; i++)
-        reset_order(&ui.spaces[i]);
-    ui.spaces[1].hidden = (1u << 6) | (1u << 7) | (1u << 3);
-    ui.spaces[2].hidden = (1u << 1) | (1u << 4) | (1u << 0);
-}
+static HWND home(const kc_gui_app_t *a, int id) { return GetDlgItem(a->tab_pages[KC_HOME], id); }
 static void refresh_spaces(kc_gui_app_t *a) {
     HWND picker = GetDlgItem(a->hwnd, KC_WORKSPACE);
     SetWindowTextW(picker, current()->name);
@@ -481,21 +614,21 @@ static void subpages(kc_gui_app_t *a, bool load) {
     const int max_page[] = {1, IDC_SEG_T2_PAIR - IDC_SEG_T2_SENS, 1, 1, 1, 2, 2};
     for (int i = 0; i < 7; i++) {
         if (!load)
-            ui.subtabs[i] = *values[i];
+            ui.subtabs[i] = (int32_t)*values[i];
         else if (ui.subtabs[i] >= 0 && ui.subtabs[i] <= max_page[i])
             *values[i] = ui.subtabs[i];
     }
 }
 int kc_studio_start(kc_gui_app_t *a) {
-    if (ui.startup == 1) {
+    if (ui.startup == 1 && ui.last <= KC_HOME) {
         subpages(a, true);
         return (int)ui.last;
     }
     if (ui.startup == 2) {
-        ui.current = 0;
+        ui.current = ui.space[0].id;
         refresh_spaces(a);
     }
-    return ui.startup >= 3 ? (int)ui.startup - 3 : KC_HOME;
+    return ui.startup >= 3 && ui.startup <= 10 ? (int)ui.startup - 3 : KC_HOME;
 }
 bool kc_studio_save(kc_gui_app_t *a) {
     if (!ready) return true;
@@ -504,17 +637,17 @@ bool kc_studio_save(kc_gui_app_t *a) {
     ui.last = (unsigned)a->active_tab;
     subpages(a, false);
     if (book_changed) {
-        if (!archive(L"pending-v2.bin", &book, sizeof(book), true)) return false;
+        if (!kc_data_save(L"pending-v3.bin", &book, sizeof(book))) return false;
         book_changed = false;
     }
-    return archive(L"workspace-v3.bin", &ui, sizeof(ui), true);
+    return kc_data_save(L"workspace-v4.bin", &ui, sizeof(ui));
 }
 static void remember(kc_gui_app_t *a) {
     if (!kc_studio_save(a)) kc_gui_set_status(a, L"Local preferences or drafts could not be saved.");
 }
 void kc_studio_disconnect(kc_gui_app_t *a) {
     kc_studio_capture(a);
-    batch = 0;
+    if (batch->running) halt = L"The mouse was disconnected or another device was plugged in.";
     refresh_required = true;
     for (int i = 0; i < 5; i++)
         for (int j = 0; j < 3; j++)
@@ -544,6 +677,10 @@ static uint32_t polling(const kc_m7_polling_config_t *p, unsigned wm, bool separ
 static unsigned dpi_value(const kc_m7_dpi_config_t *p, unsigned wm) {
     if (wm > 2 || p->active_stage[wm] >= KC_M7_MAX_DPI_STAGES) return 0;
     return p->values[p->active_stage[wm]];
+}
+uint32_t kc_studio_polling_hz(const kc_gui_app_t *a) {
+    const kc_m7_base_config_t *b = &a->dev.snap.base;
+    return a->dev.online ? polling(&b->polling, b->active_work_mode, a->dev.features.report_rate_separate_support) : 0;
 }
 /* Native buttons keep the existing keyboard, automation and command paths. */
 enum { DPI_TRIAL_VIEW = 4400, MAC_PREVIEW, AIM_HISTORY, OPS_HISTORY, SENSOR_GUIDE, KEY_PICK = 4410 };
@@ -843,7 +980,7 @@ void kc_studio_page_details(const kc_gui_app_t *a, HDC dc, int page, RECT bounds
     int span = bounds.right - 2 * pad + gap;
     COLORREF palette[] = {a->theme.bg_canvas,
                           (a->theme.high_contrast || a->theme.dark) ? a->theme.accent : kc_theme_blend(a->theme.accent, 0, 72),
-                          a->theme.text_primary, a->theme.text_secondary};
+                          a->theme.text_primary, a->theme.text_secondary, a->theme.bg_card};
     for (int i = 0; i < count; i++) {
         RECT r = {pad + i * span / count, y, pad + (i + 1) * span / count - gap, y + h};
         if (!values[i][0]) wcscpy(values[i], L"Offline");
@@ -958,7 +1095,7 @@ bool kc_studio_draw(kc_gui_app_t *a, const DRAWITEMSTRUCT *d) {
                     : hover == (int)n             ? a->theme.bg_card_alt
                                                   : a->theme.bg_card;
     const COLORREF palette[] = {a->theme.bg_canvas, a->theme.accent, a->theme.text_primary,
-                                a->theme.text_secondary};
+                                a->theme.text_secondary, a->theme.high_contrast ? a->theme.border_card : fill};
     if (!kc_studio_card(kc_scale(a, 96), palette, d->hDC, r, names[n], metrics[n], hints[n], fill)) {
         FillRect(d->hDC, &r, a->theme.br_card);
         SetTextColor(d->hDC, a->theme.text_primary);
@@ -1025,16 +1162,17 @@ bool kc_studio_draw(kc_gui_app_t *a, const DRAWITEMSTRUCT *d) {
     return true;
 }
 
-void kc_studio_layout(kc_gui_app_t *a, const RECT *rc) {
-    if (!ready) return;
-    int p = kc_scale(a, 16), gap = kc_scale(a, 12), top = kc_scale(a, 34);
-    int w = rc->right - 2 * p;
-    if (w < 100 || rc->bottom < 100) return;
-    int field = (w - 3 * gap) / 4;
+/* The page is a plain window with a standard scroll bar, so wheels, touchpads and screen readers all know it. */
+static int scroll_y;
+static void place_home(kc_gui_app_t *a, int w, kc_grid g, int count) {
+    int p = kc_scale(a, 16), gap = kc_scale(a, 12), top = kc_scale(a, 34), y0 = p - scroll_y;
+    int field = (w - 3 * gap) / 4, least = kc_scale(a, 146);
+    if (field < least) field = least; /* Keep the button labels whole; the search box gives way. */
+    int find = w - 2 * (field + gap);
     HWND search = home(a, KC_SEARCH);
     int border = GetSystemMetricsForDpi(SM_CYEDGE, a->dpi);
     SendMessageW(search, CB_SETITEMHEIGHT, (WPARAM)-1, top - 2 * border - 2);
-    MoveWindow(search, p, p, 2 * field + gap, top * 10, TRUE);
+    SetWindowPos(search, HWND_TOP, p, y0, find, top * 10, SWP_NOACTIVATE);
     RECT box;
     GetWindowRect(search, &box);
     int delta = top - (box.bottom - box.top);
@@ -1043,33 +1181,133 @@ void kc_studio_layout(kc_gui_app_t *a, const RECT *rc) {
         if (edit_h + delta > 0)
             SendMessageW(search, CB_SETITEMHEIGHT, (WPARAM)-1, edit_h + delta);
     }
-    MoveWindow(home(a, KC_CONFIG), p + 2 * (field + gap), p, field, top, TRUE);
-    MoveWindow(home(a, KC_REVIEW), p + 3 * (field + gap), p, field, top, TRUE);
-    int y = p + top + gap;
-    workspace *s = current();
-    int count = 0;
-    for (int i = 0; i < TILES; i++)
-        if (!(s->hidden & (1u << i))) ++count;
-    int cols = s->size == 1 ? 2 : s->size == 2 ? 4 : count <= 4 ? 2 : 3;
-    if (cols == 4 && w < kc_scale(a, 880)) cols = 3;
-    if (cols == 2 && count > 6 && rc->bottom - y < kc_scale(a, 555)) cols = 3;
-    int rows = (count + cols - 1) / cols;
-    int h = (rc->bottom - y - p + gap) / (rows ? rows : 1);
-    int slot = 0;
+    /* Keep the window order equal to what is on screen, so Tab and screen readers follow it. */
+    SetWindowPos(home(a, KC_CONFIG), search, p + find + gap, y0, field, top, SWP_NOACTIVATE);
+    SetWindowPos(home(a, KC_REVIEW), home(a, KC_CONFIG), p + find + field + 2 * gap, y0, field, top, SWP_NOACTIVATE);
+    int y = y0 + top + gap, slot = 0;
+    unsigned char order[TILES];
+    unsigned hidden;
+    kc_space_read(current(), order, &hidden);
+    HWND after = home(a, KC_REVIEW);
     for (int j = 0; j < TILES; j++) {
-        int i = s->order[j];
+        int i = order[j];
         HWND tile = home(a, KC_TILE + i);
-        if (s->hidden & (1u << i)) {
+        if (hidden & (1u << i)) {
             ShowWindow(tile, SW_HIDE);
             continue;
         }
-        int row = slot / cols, col = slot % cols;
-        int n = (row == rows - 1) ? count - row * cols : cols;
+        int row = slot / g.columns, col = slot % g.columns;
+        int n = (row == g.rows - 1) ? count - row * g.columns : g.columns;
         int dx = (w + gap) / n;
-        MoveWindow(tile, p + col * dx, y + row * h, dx - gap, h - gap, TRUE);
+        SetWindowPos(tile, after, p + col * dx, y + row * (g.height + gap), dx - gap, g.height, SWP_NOACTIVATE);
         ShowWindow(tile, SW_SHOWNA);
+        after = tile;
         ++slot;
     }
+}
+void kc_studio_layout(kc_gui_app_t *a, const RECT *rc) {
+    if (!ready) return;
+    HWND page = a->tab_pages[KC_HOME];
+    int p = kc_scale(a, 16), gap = kc_scale(a, 12), above = 2 * p + kc_scale(a, 34) + gap;
+    int full = rc->right, height = rc->bottom;
+    if (full < 100 || height < 100) return;
+    unsigned char order[TILES];
+    unsigned hidden;
+    kc_space_read(current(), order, &hidden);
+    int count = 0;
+    for (int i = 0; i < TILES; i++)
+        if (!(hidden & (1u << i))) ++count;
+    unsigned size = current()->size > 2 ? 0 : current()->size;
+    int bar = GetSystemMetricsForDpi(SM_CXVSCROLL, a->dpi), w = full - 2 * p;
+    int least = kc_scale(a, size == 1 ? 150 : 118), narrow = kc_scale(a, 205);
+    kc_grid g = kc_grid_fit(count, size, w, height - above, gap, narrow, least);
+    bool scrolls = g.content > height - above;
+    if (scrolls) {
+        w -= bar;
+        g = kc_grid_fit(count, size, w, height - above, gap, narrow, least);
+    }
+    int content = above + g.content;
+    SCROLLINFO si = {0};
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    si.nMax = scrolls ? content - 1 : 0;
+    si.nPage = scrolls ? (UINT)height : 1;
+    if (scroll_y > content - height) scroll_y = content - height;
+    if (!scrolls || scroll_y < 0) scroll_y = 0;
+    si.nPos = scroll_y;
+    SetScrollInfo(page, SB_VERT, &si, TRUE);
+    ShowScrollBar(page, SB_VERT, scrolls);
+    place_home(a, w, g, count);
+}
+static void scroll_to(kc_gui_app_t *a, int y) {
+    HWND page = a->tab_pages[KC_HOME];
+    SCROLLINFO si = {0};
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_RANGE | SIF_PAGE;
+    if (!GetScrollInfo(page, SB_VERT, &si)) return;
+    int most = si.nMax + 1 - (int)si.nPage;
+    if (y > most) y = most;
+    if (y < 0) y = 0;
+    int delta = scroll_y - y;
+    if (!delta) return;
+    scroll_y = y;
+    si.fMask = SIF_POS;
+    si.nPos = y;
+    SetScrollInfo(page, SB_VERT, &si, TRUE);
+    ScrollWindowEx(page, 0, delta, NULL, NULL, NULL, NULL, SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE);
+    UpdateWindow(page);
+}
+bool kc_studio_scroll(kc_gui_app_t *a, UINT msg, WPARAM wp) {
+    if (!ready || !(GetWindowLongPtrW(a->tab_pages[KC_HOME], GWL_STYLE) & WS_VSCROLL)) return false;
+    RECT r;
+    GetClientRect(a->tab_pages[KC_HOME], &r);
+    int line = kc_scale(a, 44), whole = r.bottom - line, to = scroll_y;
+    if (msg == WM_MOUSEWHEEL) {
+        static int rest;
+        UINT lines = 3;
+        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+        int step = lines == WHEEL_PAGESCROLL ? whole : (int)lines * line;
+        rest += GET_WHEEL_DELTA_WPARAM(wp) * step;
+        to -= rest / WHEEL_DELTA;
+        rest %= WHEEL_DELTA;
+    } else {
+        SCROLLINFO si = {0};
+        si.cbSize = sizeof(si);
+        si.fMask = SIF_TRACKPOS;
+        switch (LOWORD(wp)) {
+        case SB_LINEUP: to -= line; break;
+        case SB_LINEDOWN: to += line; break;
+        case SB_PAGEUP: to -= whole; break;
+        case SB_PAGEDOWN: to += whole; break;
+        case SB_TOP: to = 0; break;
+        case SB_BOTTOM: to = 1 << 20; break;
+        case SB_THUMBTRACK:
+        case SB_THUMBPOSITION:
+            if (!GetScrollInfo(a->tab_pages[KC_HOME], SB_VERT, &si)) return false;
+            to = si.nTrackPos;
+            break;
+        default: return true;
+        }
+    }
+    scroll_to(a, to);
+    return true;
+}
+/* Bring a control the keyboard moved to into view. */
+static void reveal(kc_gui_app_t *a, HWND h) {
+    HWND page = a->tab_pages[KC_HOME];
+    if (!(GetWindowLongPtrW(page, GWL_STYLE) & WS_VSCROLL)) return;
+    RECT r, view;
+    GetWindowRect(h, &r);
+    MapWindowPoints(NULL, page, (POINT *)&r, 2);
+    GetClientRect(page, &view);
+    int edge = kc_scale(a, 16);
+    if (r.top < edge) scroll_to(a, scroll_y + r.top - edge);
+    else if (r.bottom > view.bottom - edge) scroll_to(a, scroll_y + r.bottom - view.bottom + edge);
+}
+static LRESULT CALLBACK follow_focus(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    if (msg == WM_SETFOCUS) reveal((kc_gui_app_t *)data, h);
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(h, follow_focus, id);
+    return DefSubclassProc(h, msg, wp, lp);
 }
 static const wchar_t *const commands[] = {L"DPI and sensitivity",
                                           L"Sensor and power",
@@ -1092,8 +1330,9 @@ static const wchar_t *const commands[] = {L"DPI and sensitivity",
                                           L"Sensor advice",
                                           L"Macro preview",
                                           L"Duplicate profile settings",
-                                          L"Restore performance backup",
-                                          L"Clear operation history"};
+                                          L"Restore profile backup",
+                                          L"Clear operation history",
+                                          L"Last apply"};
 typedef struct {
     const wchar_t *title;
     int page, segment, focus;
@@ -1111,7 +1350,7 @@ static const route routes[] = {{L"DPI stages and XY sensitivity", 0, IDC_SEG_T1_
                                {L"RawAccel", 4, IDC_SEG_T5_DRV, IDC_SEG_T5_DRV},
                                {L"Application rules", 5, IDC_SEG_T6_RULES, IDC_AST_LIST},
                                {L"Quick Launch", 5, IDC_SEG_T6_QL, IDC_AST_QL_LIST},
-                               {L"Monitor edge", 6, IDC_SEG_T7_CONN, IDC_XSCR_EDGE_CB},
+                               {L"Monitor layout and edge", 6, IDC_SEG_T7_CONN, IDC_XSCR_DIAGRAM},
                                {L"Clipboard and file transfers", 6, IDC_SEG_T7_XFER, IDC_XSCR_CLIP_CHK},
                                {L"Trusted peers", 6, IDC_SEG_T7_TRUST, IDC_SEG_T7_TRUST},
                                {L"Device diagnostics and firmware", 7, IDC_SEG_T8_DIAG, IDC_SEG_T8_DIAG},
@@ -1149,7 +1388,8 @@ static void go_to_setting(kc_gui_app_t *a, unsigned idx) {
 }
 void kc_studio_sidebar_mode(kc_gui_app_t *a, bool save) {
     unsigned state[2] = {1, a->sidebar_compact ? 1u : 0u};
-    bool ok = archive(L"sidebar-v1.bin", state, sizeof(state), save);
+    bool ok = save ? kc_data_save(L"sidebar-v1.bin", state, sizeof(state))
+                   : kc_data_load(L"sidebar-v1.bin", state, sizeof(state)) != KC_DATA_BAD;
     if (!ok && save) kc_gui_set_status(a, L"Could not save sidebar preference.");
     if (!save) a->sidebar_compact = ok && state[1] == 1;
     SetWindowTextW(GetDlgItem(a->hwnd, KC_SIDEBAR_FOLD),
@@ -1159,6 +1399,7 @@ void kc_studio_sidebar_mode(kc_gui_app_t *a, bool save) {
  * Keep normal edit painting, selection, IME and caret behavior during input. */
 static LRESULT CALLBACK search_hint(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(h, search_hint, id);
+    if (msg == WM_SETFOCUS) reveal((kc_gui_app_t *)data, h);
     if ((msg == WM_PAINT || msg == WM_PRINTCLIENT) && GetFocus() != h && !GetWindowTextLengthW(h)) {
         kc_gui_app_t *a = (kc_gui_app_t *)data;
         PAINTSTRUCT ps;
@@ -1183,34 +1424,97 @@ static LRESULT CALLBACK search_hint(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT
     return DefSubclassProc(h, msg, wp, lp);
 }
 
-void kc_studio_create(kc_gui_app_t *a) {
-    kc_studio_sidebar_mode(a, false);
-    create_sections(a);
-    defaults();
-    trial.version = 1;
-    trial_damaged = !archive(TRIAL_FILE, &trial, sizeof(trial), false);
-    book.version = 2;
-    if (!archive(L"workspace-v3.bin", &ui, sizeof(ui), false) || !validate_ui()) {
-        defaults();
-        blocked = true;
+/* Pending drafts as pending-v2.bin stored them. */
+typedef struct {
+    unsigned version;
+    struct {
+        unsigned dirty, conflicts;
+        uint16_t pid;
+        settings original, edit;
+        FILETIME modified;
+    } slot[KC_M7_MAX_PROFILES][3];
+} book_v2;
+
+/* Read the local files. Older files are converted and left in place, so an older version still opens them.
+ * A file that cannot be read is kept under another name before a new one is written. */
+static void load_files(void) {
+    kc_spaces_default(&ui);
+    blocked = false;
+    kc_data_state found = kc_data_load(L"workspace-v4.bin", &ui, sizeof(ui));
+    if (found == KC_DATA_MISSING) {
+        static kc_spaces_v3 old;
+        memset(&old, 0, sizeof(old));
+        old.version = 3;
+        if (kc_data_load(L"workspace-v3.bin", &old, sizeof(old)) == KC_DATA_OK) (void)kc_spaces_upgrade(&ui, &old);
+    }
+    if (found == KC_DATA_BAD || !kc_spaces_repair(&ui)) {
+        blocked |= !kc_data_set_aside(L"workspace-v4.bin", L"Saved workspaces");
+        kc_spaces_default(&ui);
     }
     if (ui.theme > 2) ui.theme = 0;
     if (ui.accent > 3) ui.accent = 0;
-    if (!archive(L"pending-v2.bin", &book, sizeof(book), false)) blocked = true;
-    for (int i = 0; i < 5; i++)
-        for (int j = 0; j < 3; j++) {
-            draft *d = &book.slot[i][j];
-            if ((d->dirty & ~63u) || d->edit.dpi.stage_count > KC_M7_MAX_DPI_STAGES ||
-                d->edit.poll.wired_count > KC_M7_MAX_POLL_STAGES ||
-                d->edit.poll.wireless_count > KC_M7_MAX_POLL_STAGES ||
-                d->edit.poll.stage_count > KC_M7_MAX_POLL_STAGES) {
-                blocked = true;
-                memset(d, 0, sizeof(*d));
+
+    book.version = 3;
+    found = kc_data_load(L"pending-v3.bin", &book, sizeof(book));
+    if (found == KC_DATA_MISSING) {
+        book_v2 *old = calloc(1, sizeof(*old));
+        if (old) {
+            old->version = 2;
+            if (kc_data_load(L"pending-v2.bin", old, sizeof(*old)) == KC_DATA_OK) {
+                for (int i = 0; i < (int)KC_M7_MAX_PROFILES; i++)
+                    for (int j = 0; j < 3; j++) {
+                        draft *d = &book.slot[i][j];
+                        d->dirty = old->slot[i][j].dirty;
+                        d->conflicts = old->slot[i][j].conflicts;
+                        d->pid = old->slot[i][j].pid;
+                        d->original = old->slot[i][j].original;
+                        d->edit = old->slot[i][j].edit;
+                        uint64_t when = ((uint64_t)old->slot[i][j].modified.dwHighDateTime << 32) |
+                                        old->slot[i][j].modified.dwLowDateTime;
+                        for (unsigned k = 0; k < KC_SECTIONS; k++)
+                            if (d->dirty & (1u << k)) {
+                                d->revision[k] = ++book.clock;
+                                d->changed[k] = when;
+                            }
+                        book_changed |= d->dirty != 0;
+                    }
             }
+            free(old);
         }
-    for (int i = 0; i < 5; i++)
-        for (int j = 0; j < 3; j++)
-            uncertain[i][j] = book.slot[i][j].dirty != 0;
+    }
+    bool damaged = found == KC_DATA_BAD;
+    for (int i = 0; i < (int)KC_M7_MAX_PROFILES; i++)
+        for (int j = 0; j < 3; j++) damaged |= !kc_draft_valid(&book.slot[i][j]);
+    if (damaged) {
+        if (found != KC_DATA_MISSING) blocked |= !kc_data_set_aside(L"pending-v3.bin", L"Pending drafts");
+        memset(&book, 0, sizeof(book));
+        book.version = 3;
+        book_changed = false;
+    }
+    for (int i = 0; i < (int)KC_M7_MAX_PROFILES; i++)
+        for (int j = 0; j < 3; j++) uncertain[i][j] = book.slot[i][j].dirty != 0;
+
+    journal.version = 1;
+    if (kc_data_load(L"apply-v1.bin", &journal, sizeof(journal)) == KC_DATA_BAD || !kc_batch_valid(batch)) {
+        (void)kc_data_set_aside(L"apply-v1.bin", L"The last apply record");
+        memset(&journal, 0, sizeof(journal));
+    }
+    journal.reason[REASON_TEXT - 1] = 0;
+    for (int i = 0; i < KC_PARTS; i++) journal.value[i][PART_TEXT - 1] = 0;
+    if (batch->running) { /* The app or the PC stopped in the middle. */
+        kc_batch_stop(batch);
+        wcscpy(journal.reason, L"The app closed before the apply finished.");
+        journal.shown = 0;
+    }
+
+    trial.version = 1;
+    trial_damaged = kc_data_load(TRIAL_FILE, &trial, sizeof(trial)) == KC_DATA_BAD;
+}
+
+void kc_studio_create(kc_gui_app_t *a) {
+    kc_studio_sidebar_mode(a, false);
+    create_sections(a);
+    load_files();
     for (int id = KC_TILE; id <= KC_SEARCH; id++) {
         if (id >= KC_TILE + TILES && id <= KC_WORKSPACE) continue;
         bool combo = id == KC_SEARCH;
@@ -1222,6 +1526,7 @@ void kc_studio_create(kc_gui_app_t *a) {
             0, 0, 0, 0, a->tab_pages[KC_HOME], (HMENU)(INT_PTR)id, a->hinst, NULL);
         SendMessageW(c, WM_SETFONT, (WPARAM)a->font_ui, TRUE);
         if (id < KC_TILE + TILES) SetWindowSubclass(c, tile_proc, 1, (DWORD_PTR)a);
+        else SetWindowSubclass(c, follow_focus, 2, (DWORD_PTR)a);
         if (!combo && id >= KC_WORKSPACE)
             kc_theme_attach_button(c, a, id == KC_REVIEW ? KC_BTN_PRIMARY : KC_BTN_SECONDARY);
     }
@@ -1248,20 +1553,19 @@ static void apply_space(kc_gui_app_t *a) {
     remember(a);
 }
 static void read_model(kc_ws_model *m) {
-    const workspace *s = current();
+    const kc_space *s = current();
     wcscpy(m->name, s->name);
-    memcpy(m->order, s->order, sizeof(m->order));
-    m->hidden = s->hidden;
-    m->profile = s->profile;
-    m->size = s->size;
-    m->shortcut = s->shortcut;
-    m->startup = ui.startup;
+    kc_space_read(s, m->order, &m->hidden);
+    m->profile = s->profile > KC_M7_MAX_PROFILES ? 0 : s->profile;
+    m->size = s->size > 2 ? 0 : s->size;
+    m->shortcut = s->shortcut > 10 ? 0 : s->shortcut;
+    m->startup = ui.startup > 10 ? 0 : ui.startup;
     m->theme = ui.theme;
     m->accent = ui.accent;
     m->solid = ui.solid;
     m->still = ui.still;
     m->count = ui.count;
-    m->limit = SPACES;
+    m->limit = KC_SPACES;
 }
 /* Pick a name that no other workspace uses, such as "Gaming 2". */
 static void unique_name(wchar_t name[32], const wchar_t *base) {
@@ -1269,21 +1573,20 @@ static void unique_name(wchar_t name[32], const wchar_t *base) {
     wcsncpy(stem, base, 31);
     stem[31] = 0;
     wcscpy(name, stem);
-    for (unsigned n = 2; n < 2 + SPACES; n++) {
+    for (unsigned n = 2; n < 2 + KC_SPACES; n++) {
         bool taken = false;
-        for (unsigned i = 0; i < ui.count; i++) taken |= i != ui.current && !_wcsicmp(ui.spaces[i].name, name);
+        for (unsigned i = 0; i < ui.count; i++) taken |= !_wcsicmp(ui.space[i].name, name);
         if (!taken) return;
         swprintf(name, 32, L"%.28ls %u", stem, n);
     }
 }
 static void save_model(kc_gui_app_t *a, kc_ws_model *m, kc_ws_action action) {
-    workspace *s = current();
+    kc_space *s = current();
     bool restyle = false;
     if (action == KC_WS_EDIT) {
         wcscpy(s->name, m->name);
-        memcpy(s->order, m->order, sizeof(m->order));
-        s->hidden = m->hidden;
-        s->profile = (unsigned char)m->profile;
+        kc_space_write(s, m->order, m->hidden);
+        s->profile = m->profile;
         s->size = m->size;
         s->shortcut = m->shortcut;
         restyle = ui.theme != m->theme || ui.accent != m->accent || ui.solid != m->solid || ui.still != m->still;
@@ -1293,21 +1596,16 @@ static void save_model(kc_gui_app_t *a, kc_ws_model *m, kc_ws_action action) {
         ui.solid = m->solid;
         ui.still = m->still;
     } else if (action == KC_WS_RESET) {
-        reset_order(s);
-    } else if (action == KC_WS_DELETE && ui.count > 1) {
-        memmove(s, s + 1, (ui.count - ui.current - 1) * sizeof(*s));
-        --ui.count;
-        ui.current = 0;
-    } else if ((action == KC_WS_NEW || action == KC_WS_COPY) && ui.count < SPACES) {
-        workspace source = *s;
-        ui.current = ui.count++;
-        s = current();
-        *s = source;
-        s->profile = 0;
-        if (action == KC_WS_NEW) reset_order(s);
-        unique_name(s->name, action == KC_WS_NEW ? L"New workspace" : source.name);
+        kc_space_reset(s);
+    } else if (action == KC_WS_DELETE) {
+        (void)kc_spaces_remove(&ui, s->id);
+    } else if (action == KC_WS_NEW || action == KC_WS_COPY) {
+        wchar_t name[32];
+        unique_name(name, action == KC_WS_NEW ? L"New workspace" : s->name);
+        (void)kc_spaces_add(&ui, action == KC_WS_COPY, name);
     }
     if (restyle) appearance(a);
+    if (action != KC_WS_EDIT) scroll_y = 0;
     apply_space(a);
     read_model(m);
 }
@@ -1375,7 +1673,7 @@ static void show_waiting(kc_gui_app_t *a) {
 
 /* One line per changed section: what the mouse has now and what the draft would write. */
 static int review_rows(const kc_gui_app_t *a, const draft *d, const settings *now, kc_review_row rows[6]) {
-    unsigned wm = (unsigned)target_mode;
+    unsigned wm = a->dev.snap.base.active_work_mode;
     bool sep = a->dev.features.report_rate_separate_support;
     const settings *was = &d->original, *next = &d->edit;
     int count = 0;
@@ -1460,8 +1758,7 @@ static int review_rows(const kc_gui_app_t *a, const draft *d, const settings *no
 }
 
 static void discard_drafts(kc_gui_app_t *a, draft *d, const settings *now, unsigned selected) {
-    d->dirty &= ~selected;
-    d->conflicts &= d->dirty;
+    kc_draft_discard(d, selected);
     if (selected & DPI_EDIT) a->dpi_draft = now->dpi;
     if (selected & POLL_EDIT) a->poll_draft = now->poll;
     if (selected & SENSOR_EDIT) {
@@ -1478,6 +1775,109 @@ static void discard_drafts(kc_gui_app_t *a, draft *d, const settings *now, unsig
     remember(a);
 }
 
+/* "14:02" today, otherwise the date. */
+static void time_text(uint64_t utc, wchar_t out[32]) {
+    FILETIME f = {(DWORD)utc, (DWORD)(utc >> 32)}, local;
+    SYSTEMTIME t, now;
+    out[0] = 0;
+    if (!utc || !FileTimeToLocalFileTime(&f, &local) || !FileTimeToSystemTime(&local, &t)) return;
+    GetLocalTime(&now);
+    if (t.wYear == now.wYear && t.wMonth == now.wMonth && t.wDay == now.wDay)
+        swprintf(out, 32, L"%02u:%02u", t.wHour, t.wMinute);
+    else
+        swprintf(out, 32, L"%04u-%02u-%02u", t.wYear, t.wMonth, t.wDay);
+}
+
+static const wchar_t *const part_names[] = {L"DPI", L"Polling rate", L"Sensor", L"Debounce", L"Sleep timer",
+                                            L"Sensor angle", L"Button debounce", L"Pairing keys", L"Scroll guard",
+                                            L"Dynamic DPI curve", L"Wireless enhancement", L"Battery light"};
+static void part_name(unsigned index, wchar_t out[48]) {
+    if (index < ARRAYSIZE(part_names)) {
+        wcscpy(out, part_names[index]);
+        return;
+    }
+    size_t count = 0;
+    const kc_m7_button_desc_t *b = kc_m7_buttons(&count);
+    index -= (unsigned)ARRAYSIZE(part_names);
+    out[0] = 0;
+    if (index < count) kc_gui_utf8_to_wide(b[index].label, out, 48);
+}
+
+/* What the last Apply or restore did, part by part. */
+static void show_last_apply(kc_gui_app_t *a) {
+    if (a->modal_depth > 0) return;
+    if (!batch->planned || batch->running) {
+        kc_pop_message(a->hwnd, L"Each time you apply drafts or restore a profile, the result of every setting is listed here.",
+                       batch->running ? L"Still writing to the mouse" : L"Nothing applied yet", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    kc_table_row rows[KC_PARTS];
+    memset(rows, 0, sizeof(rows));
+    unsigned count = 0, good = 0, unsure = 0, idle = 0;
+    for (unsigned i = 0; i < KC_PARTS; i++) {
+        uint32_t part = 1u << i;
+        if (!(batch->planned & part)) continue;
+        kc_table_row *r = &rows[count++];
+        part_name(i, r->cell[0]);
+        wcscpy(r->cell[1], journal.value[i][0] ? journal.value[i] : L"\u2013");
+        if (batch->confirmed & part) {
+            wcscpy(r->cell[2], L"Confirmed");
+            good++;
+        } else if (batch->uncertain & part) {
+            wcscpy(r->cell[2], L"Not verified");
+            r->flags = KC_ROW_WARN;
+            unsure++;
+        } else {
+            wcscpy(r->cell[2], (batch->tried & part) ? L"Not saved" : L"Not attempted");
+            r->flags = (batch->tried & part) ? KC_ROW_WARN : KC_ROW_MUTED;
+            idle++;
+        }
+    }
+    uint32_t left = kc_batch_left(batch);
+    bool same = on_target(a) && !refresh_required;
+    bool drafts = (left & KC_ALL_SECTIONS) != 0, retry = left && (drafts || restoring);
+    wchar_t when[32], subtitle[96], heading[80], note[320];
+    time_text(batch->started, when);
+    swprintf(subtitle, 96, L"Profile %u on %ls  \u00B7  %ls", batch->slot + 1u, mode_name(batch->mode), when);
+    swprintf(heading, 80, L"%u confirmed, %u not verified, %u not written", good, unsure, idle);
+    if (!left)
+        wcscpy(note, L"Every setting was read back from the mouse and matches.");
+    else
+        swprintf(note, 320, L"%ls%ls%ls%ls", journal.reason, journal.reason[0] ? L" " : L"",
+                 unsure ? L"A setting that is not verified may or may not be on the mouse, and reading it again settles that. " : L"",
+                 !retry    ? L"Import the same file again to restore the rest."
+                 : !same   ? L"Go back to this profile and connection to finish. Your changes stay saved."
+                           : L"Your changes stay saved until the mouse confirms them.");
+    kc_table_dialog table = {0};
+    table.title = L"Last apply";
+    table.subtitle = subtitle;
+    table.heading = heading;
+    table.note = note;
+    table.glyph = left ? KC_GLYPH_WARNING : KC_GLYPH_CHECK;
+    table.width = 620;
+    table.columns = 3;
+    table.column[0] = L"Setting";
+    table.column[1] = L"Value to write";
+    table.column[2] = L"Result";
+    table.share[0] = 28;
+    table.share[1] = 44;
+    table.rows = rows;
+    table.count = (int)count;
+    if (retry && a->dev.online) {
+        table.button[0] = L"Read mouse and review";
+        table.id[0] = IDRETRY;
+        table.button[1] = L"Close";
+        table.id[1] = IDCANCEL;
+    }
+    journal.shown = 1;
+    (void)save_journal();
+    if (kc_dialog_table(a, &table) != IDRETRY) return;
+    kc_gui_job_t j = {0};
+    j.kind = KC_JOB_READ_ALL;
+    retry_after_read = true;
+    if (!kc_gui_enqueue_job(a, &j, L"Reading the mouse before trying again...")) retry_after_read = false;
+}
+
 static void review(kc_gui_app_t *a) {
     if (a->modal_depth > 0) return;
     if (a->busy) {
@@ -1491,15 +1891,19 @@ static void review(kc_gui_app_t *a) {
         return;
     }
     unsigned selected = d->dirty;
-    target_slot = a->dev.snap.base.profile_current;
-    target_mode = a->dev.snap.base.active_work_mode;
+    unsigned slot = a->dev.snap.base.profile_current, mode = a->dev.snap.base.active_work_mode;
+    bool new_firmware = d->firmware[0] && a->dev.mouse_fw[0] && strcmp(d->firmware, a->dev.mouse_fw) != 0;
+    if (new_firmware) *needs_review(a) = true;
     settings now = snapshot(&a->dev.snap.base);
     kc_review_row rows[6];
     int count = review_rows(a, d, &now, rows);
-    wchar_t target[64];
-    swprintf(target, 64, L"Profile %d on %ls", target_slot + 1, mode_name((unsigned)target_mode));
+    wchar_t target[96], edited[32];
+    time_text(kc_draft_time(d), edited);
+    swprintf(target, 96, edited[0] ? L"Profile %u on %ls  \u00B7  last edited %ls" : L"Profile %u on %ls", slot + 1,
+             mode_name(mode), edited);
     const wchar_t *warning =
-        *needs_review(a) ? L"These drafts come from an earlier session. Check that this is the mouse and profile you "
+        new_firmware     ? L"The mouse firmware changed since you made these edits. Check the values before applying them."
+        : *needs_review(a) ? L"These drafts come from an earlier session. Check that this is the mouse and profile you "
                            L"meant them for."
         : d->conflicts   ? L"Some settings changed on the mouse after you edited them. Applying replaces those values."
                          : NULL;
@@ -1513,7 +1917,7 @@ static void review(kc_gui_app_t *a) {
     }
     if (*needs_review(a) || (d->conflicts & selected)) {
         wchar_t title[64];
-        swprintf(title, 64, L"Write to Profile %d?", target_slot + 1);
+        swprintf(title, 64, L"Write to Profile %u?", slot + 1);
         if (!kc_pop_confirm(a->hwnd, KC_TONE_WARN, title,
                             (d->conflicts & selected)
                                 ? L"The selected drafts replace the current settings, including changes made on the "
@@ -1523,15 +1927,17 @@ static void review(kc_gui_app_t *a) {
             d != active(a) || a->busy)
             return;
         *needs_review(a) = false;
-        copy_sections(&d->original, &now, selected);
+        kc_settings_copy(&d->original, &now, selected);
         d->conflicts &= ~selected;
     }
     if ((selected & DEBOUNCE_EDIT) && !kc_confirm_low_debounce(a->hwnd, d->edit.debounce)) return;
     if (d != active(a) || a->busy || refresh_required) return;
-    approved = d->edit;
-    backup_pending = true;
-    batch = selected;
-    dispatch(a);
+    memset(journal.value, 0, sizeof(journal.value));
+    for (int i = 0; i < count; i++)
+        for (unsigned k = 0; k < KC_SECTIONS; k++)
+            if (rows[i].bit == (1u << k)) wcsncpy(journal.value[k], rows[i].change, PART_TEXT - 1);
+    restoring = false;
+    start_batch(a, selected);
 }
 bool kc_studio_command(kc_gui_app_t *a, int id, int code) {
     if (ready && code == BN_CLICKED && section_command(a,id)) return true;
@@ -1557,14 +1963,15 @@ bool kc_studio_command(kc_gui_app_t *a, int id, int code) {
         for (unsigned i = 0; i < ui.count; ++i) {
             wchar_t name[96];
             int k = 0;
-            for (const wchar_t *p = ui.spaces[i].name; *p; ++p) {
+            for (const wchar_t *p = ui.space[i].name; *p; ++p) {
                 if (*p == L'&') name[k++] = L'&';
                 name[k++] = *p;
             }
             name[k] = 0;
-            if (ui.spaces[i].profile)
-                swprintf(name + k, 96 - k, L"\tProfile %u", (unsigned)ui.spaces[i].profile);
-            kc_menu_item(menu, i + 1, name, KC_GLYPH_NONE, KC_MENU_RADIO | (i == ui.current ? KC_MENU_CHECKED : 0U));
+            if (ui.space[i].profile && ui.space[i].profile <= KC_M7_MAX_PROFILES)
+                swprintf(name + k, 96 - k, L"\tProfile %u", (unsigned)ui.space[i].profile);
+            kc_menu_item(menu, i + 1, name, KC_GLYPH_NONE,
+                         KC_MENU_RADIO | (ui.space[i].id == ui.current ? KC_MENU_CHECKED : 0U));
         }
         kc_menu_line(menu);
         kc_menu_item(menu, 100, L"&Customize workspace...", KC_GLYPH_SETTINGS, 0);
@@ -1577,8 +1984,9 @@ bool kc_studio_command(kc_gui_app_t *a, int id, int code) {
         }
         if (!chosen) return true;
         unsigned n = (unsigned)chosen - 1;
-        if (n >= ui.count || n == ui.current) return true;
-        ui.current = n;
+        if (n >= ui.count || ui.space[n].id == ui.current) return true;
+        ui.current = ui.space[n].id;
+        scroll_y = 0;
         apply_space(a);
         unsigned p = current()->profile;
         if (p && a->dev.online && p <= a->dev.snap.base.profile_count) {
@@ -1604,13 +2012,14 @@ bool kc_studio_command(kc_gui_app_t *a, int id, int code) {
             PostMessageW(a->hwnd, WM_APP + 47, (WPARAM)n, 0);
             return true;
         }
-        if (id == KC_TILE + 7 && current()->shortcut) n = (int)current()->shortcut - 1;
+        if (id == KC_TILE + 7 && current()->shortcut && current()->shortcut <= 10) n = (int)current()->shortcut - 1;
         kc_studio_execute(a, n);
     }
     return true;
 }
 
 void kc_studio_execute(kc_gui_app_t *a, int n) {
+    if (ready && n == RETRY_RESTORE) kc_studio_report(a, n);
     if (!ready || n < 0 || n >= (int)(ARRAYSIZE(commands) + ARRAYSIZE(routes))) return;
     filter_commands(home(a, KC_SEARCH), L"");
     if (n >= (int)ARRAYSIZE(commands))
@@ -1648,6 +2057,7 @@ static void appearance(kc_gui_app_t *a) {
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
     t->solid = ui.solid || t->high_contrast;
     t->still = ui.still || !animate || t->high_contrast;
+    kc_theme_apply_native_scrollbars(a->tab_pages[KC_HOME], t->dark, false);
     kc_theme_refresh_tree(a);
 }
 void kc_studio_theme(kc_gui_app_t *a, bool toggle) {
@@ -1656,20 +2066,27 @@ void kc_studio_theme(kc_gui_app_t *a, bool toggle) {
     if (toggle) remember(a);
 }
 static void reorder(kc_gui_app_t *a, int src, int dst) {
-    workspace *s = current();
+    unsigned char order[TILES];
+    unsigned hidden;
+    kc_space_read(current(), order, &hidden);
     if (src < 0 || src >= TILES || dst < 0 || dst >= TILES || src == dst) return;
-    unsigned char tile = s->order[src];
+    unsigned char tile = order[src];
     if (src < dst)
-        memmove(s->order + src, s->order + src + 1, (size_t)(dst - src));
+        memmove(order + src, order + src + 1, (size_t)(dst - src));
     else
-        memmove(s->order + dst + 1, s->order + dst, (size_t)(src - dst));
-    s->order[dst] = tile;
+        memmove(order + dst + 1, order + dst, (size_t)(src - dst));
+    order[dst] = tile;
+    kc_space_write(current(), order, hidden);
     apply_space(a);
     SetFocus(home(a, KC_TILE + tile));
+    reveal(a, home(a, KC_TILE + tile));
 }
 static int position_of(int tile) {
+    unsigned char order[TILES];
+    unsigned hidden;
+    kc_space_read(current(), order, &hidden);
     for (int j = 0; j < TILES; j++)
-        if (current()->order[j] == tile) return j;
+        if (order[j] == tile) return j;
     return -1;
 }
 static LRESULT CALLBACK tile_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR key, DWORD_PTR data) {
@@ -1691,6 +2108,7 @@ static LRESULT CALLBACK tile_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_P
         return 0;
     }
     if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_SETFOCUS) reveal(a, h);
     if (msg == WM_MOUSEMOVE) {
         if (hover != n) {
             hover = n;
@@ -1730,11 +2148,18 @@ static LRESULT CALLBACK tile_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     } else if (msg == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) && (wp == VK_UP || wp == VK_DOWN)) {
         current()->size = (current()->size + (wp == VK_UP ? 1u : 2u)) % 3u;
         apply_space(a);
+        reveal(a, h);
+        return 0;
+    } else if (msg == WM_KEYDOWN && (wp == VK_PRIOR || wp == VK_NEXT)) {
+        kc_studio_scroll(a, WM_VSCROLL, wp == VK_PRIOR ? SB_PAGEUP : SB_PAGEDOWN);
         return 0;
     } else if (msg == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) && (wp == VK_LEFT || wp == VK_RIGHT)) {
         int src = position_of(n), delta = wp == VK_LEFT ? -1 : 1;
+        unsigned char order[TILES];
+        unsigned hidden;
+        kc_space_read(current(), order, &hidden);
         for (int j = src + delta; j >= 0 && j < TILES; j += delta) {
-            if (!(current()->hidden & (1u << current()->order[j]))) {
+            if (!(hidden & (1u << order[j]))) {
                 reorder(a, src, j);
                 break;
             }
@@ -1775,46 +2200,141 @@ bool kc_studio_backup(const kc_m7_full_state_t *state) {
     if (!buf) return false;
     kc_m7_profile_snapshot_t saved = state->snap;
     kc_studio_stamp(&saved, state);
-    bool ok = kc_m7_profile_to_json(&saved, buf, cap, &len) && kc_write_file_atomic_w(path, buf, len);
+    bool ok = kc_m7_profile_to_json(&saved, buf, cap, &len);
+    if (ok) { /* Keep one older backup, so restoring one never overwrites the only copy. */
+        wchar_t older[MAX_PATH + 16];
+        swprintf(older, ARRAYSIZE(older), L"%.*ls-previous.json", (int)(wcslen(path) - 5), path);
+        (void)CopyFileW(path, older, FALSE);
+        ok = kc_write_file_atomic_w(path, buf, len);
+    }
     free(buf);
     return ok;
 }
 
-static bool valid_rates(const uint8_t *codes, unsigned n, unsigned idx) {
-    if (!n || n > KC_M7_MAX_POLL_STAGES || idx >= n) return false;
-    for (unsigned i = 0; i < n; i++)
-        if (!kc_m7_polling_hz_for_code(codes[i])) return false;
-    return true;
-}
-enum { IMPORT_STAGE = 301, IMPORT_RESTORE };
-/* Side-by-side table of the mouse and the file. Returns IMPORT_STAGE, IMPORT_RESTORE or IDCANCEL. */
-static int compare_import(kc_gui_app_t *a, const kc_m7_profile_snapshot_t *imp, const settings *src,
-                          const settings *dst, unsigned compatible, unsigned mask, bool full) {
+/* ---- Restoring a profile ---- */
+
+/* One setting as short text, for the mouse and the file alike. */
+static void part_value(const kc_gui_app_t *a, const kc_m7_profile_snapshot_t *s, unsigned index, wchar_t *out, size_t cap) {
     unsigned wm = a->dev.snap.base.active_work_mode;
-    bool sep = a->dev.features.report_rate_separate_support;
-    static const wchar_t *const labels[] = {L"DPI", L"Polling rate", L"Sensor", L"Debounce", L"Sleep timer",
-                                            L"Sensor angle"};
-    kc_table_row rows[ARRAYSIZE(labels)];
-    memset(rows, 0, sizeof(rows));
-    const settings *side[] = {dst, src};
-    for (int i = 0; i < 2; i++) {
-        const settings *v = side[i];
-        const size_t cap = ARRAYSIZE(rows[0].cell[0]);
-        swprintf(rows[0].cell[1 + i], cap, L"%u DPI, %u stages", dpi_value(&v->dpi, wm), (unsigned)v->dpi.stage_count);
-        swprintf(rows[1].cell[1 + i], cap, L"%u Hz", (unsigned)polling(&v->poll, wm, sep));
-        swprintf(rows[2].cell[1 + i], cap, L"Lift-off %ls%ls", lod_name(v->sensor.lod),
-                 v->sensor.fps20k ? L", 20K FPS" : L"");
-        swprintf(rows[3].cell[1 + i], cap, L"%u ms", (unsigned)v->debounce);
-        swprintf(rows[4].cell[1 + i], cap, L"%u min", (unsigned)v->sleep);
-        swprintf(rows[5].cell[1 + i], cap, L"%d\u00B0", (int)v->sensor.angle);
+    const uint8_t *k = s->base.key_debounce_ms;
+    static const wchar_t *const keys[] = {L"Left", L"Middle", L"Right", L"Forward", L"Back"};
+    static const wchar_t *const shape[] = {L"custom", L"classic", L"natural", L"jump"};
+    unsigned held = 0;
+    char text[96];
+    switch (index) {
+    case 0: swprintf(out, cap, L"%u DPI, %u stages", dpi_value(&s->base.dpi, wm), (unsigned)s->base.dpi.stage_count); break;
+    case 1:
+        swprintf(out, cap, L"%u Hz", (unsigned)polling(&s->base.polling, wm, a->dev.features.report_rate_separate_support));
+        break;
+    case 2:
+        swprintf(out, cap, L"Lift-off %ls%ls", lod_name(s->base.sensor.lod), s->base.sensor.fps20k ? L", 20K FPS" : L"");
+        break;
+    case 3: swprintf(out, cap, L"%u ms", (unsigned)s->base.debounce_ms); break;
+    case 4: swprintf(out, cap, L"%u min", (unsigned)s->base.sleep_minutes); break;
+    case 5: swprintf(out, cap, L"%d\u00B0", (int)s->base.sensor.angle); break;
+    case 6: swprintf(out, cap, L"%u, %u, %u, %u, %u ms", k[0], k[1], k[2], k[3], k[4]); break;
+    case 7:
+        for (unsigned m = s->pair_keys.mask & 31u; m; m &= m - 1u) held++;
+        out[0] = 0;
+        for (unsigned i = 0; i < 5 && held < 5; i++)
+            if (held > 3 ? !(s->pair_keys.mask & (1u << i)) : (s->pair_keys.mask & (1u << i)) != 0) {
+                size_t used = wcslen(out);
+                swprintf(out + used, cap - used, L"%ls%ls", used ? L", " : held > 3 ? L"All but " : L"", keys[i]);
+            }
+        if (held == 5) wcscpy(out, L"All five");
+        if (!held) wcscpy(out, L"None");
+        else swprintf(out + wcslen(out), cap - wcslen(out), L", %u s", s->pair_keys.hold_sec ? s->pair_keys.hold_sec : 3u);
+        break;
+    case 8:
+        if (s->scroll.enabled) swprintf(out, cap, L"On, %u ms", (unsigned)s->scroll.window_ms);
+        else swprintf(out, cap, L"Off");
+        break;
+    case 9:
+        if (s->curve.enabled) swprintf(out, cap, L"On, %ls", shape[s->curve.mode < 4 ? s->curve.mode : 0]);
+        else swprintf(out, cap, L"Off");
+        break;
+    case 10: swprintf(out, cap, s->wireless_enhance ? L"On" : L"Off"); break;
+    case 11: swprintf(out, cap, s->led ? L"On" : L"Off"); break;
+    default:
+        index -= (unsigned)ARRAYSIZE(part_names);
+        out[0] = 0;
+        if (index >= KC_M7_BUTTON_COUNT) break;
+        if (s->keys[index].fun_type == KC_M7_FUN_MACRO && s->has_macro[index]) {
+            swprintf(out, cap, L"Macro, %u steps", (unsigned)s->macros[index].event_count);
+        } else {
+            kc_m7_format_binding(&s->keys[index], text, sizeof(text));
+            kc_gui_utf8_to_wide(text, out, (int)cap);
+        }
+        break;
     }
-    for (unsigned i = 0; i < ARRAYSIZE(labels); i++) {
-        unsigned bit = 1u << i;
-        wcscpy(rows[i].cell[0], labels[i]);
-        bool ok = (compatible & bit) != 0;
-        if (!ok) wcscpy(rows[i].cell[2], L"\u2013");
-        wcscpy(rows[i].cell[3], !ok ? L"Not available" : (mask & bit) ? L"Will change" : L"Same");
-        rows[i].flags = !ok ? KC_ROW_MUTED : (mask & bit) ? KC_ROW_MARK : 0U;
+    out[cap - 1] = 0;
+}
+
+/* The short texts can read the same while the settings differ. Then name what differs. */
+static void part_detail(const kc_gui_app_t *a, const kc_m7_profile_snapshot_t *s, const kc_m7_profile_snapshot_t *other,
+                        unsigned index, wchar_t *out, size_t cap) {
+    const kc_m7_sensor_config_t *v = &s->base.sensor, *w = &other->base.sensor;
+    const kc_m7_dpi_config_t *d = &s->base.dpi;
+    size_t used = 0;
+    if (index == 0 && memcmp(d->values, other->base.dpi.values, sizeof(d->values))) {
+        for (unsigned i = 0; i < d->stage_count && i < KC_M7_MAX_DPI_STAGES && used + 7 < cap; i++)
+            used += (size_t)swprintf(out + used, cap - used, L"%ls%u", i ? L" / " : L"", (unsigned)d->values[i]);
+    } else if (index == 0) {
+        swprintf(out, cap, L"%u DPI, X/Y stages", dpi_value(d, a->dev.snap.base.active_work_mode));
+    } else if (index == 1) {
+        used = wcslen(out);
+        swprintf(out + used, cap - used, L", other stages");
+    } else if (index == 2) {
+        const struct {
+            const wchar_t *name;
+            bool mine, theirs;
+        } flags[] = {{L"Motion Sync", v->motion_sync, w->motion_sync}, {L"ripple", v->ripple, w->ripple},
+                     {L"angle snap", v->angle_snap, w->angle_snap}, {L"reverse scroll", v->scroll_reverse, w->scroll_reverse}};
+        for (size_t i = 0; i < ARRAYSIZE(flags) && used + 24 < cap; i++)
+            if (flags[i].mine != flags[i].theirs)
+                used += (size_t)swprintf(out + used, cap - used, L"%ls%ls %ls", used ? L", " : L"", flags[i].name,
+                                         flags[i].mine ? L"on" : L"off");
+    }
+}
+
+enum { IMPORT_STAGE = 301, IMPORT_RESTORE };
+/* Side-by-side table of the mouse and the file, with a check box for every setting that can change. */
+static int compare_import(kc_gui_app_t *a, const kc_m7_profile_snapshot_t *imp, const kc_m7_profile_snapshot_t *live,
+                          const kc_recovery_plan *plan, unsigned *ticked) {
+    kc_table_row rows[KC_PARTS + 1];
+    memset(rows, 0, sizeof(rows));
+    const size_t cap = ARRAYSIZE(rows[0].cell[0]);
+    int count = 0;
+    for (unsigned i = 0; i < KC_PARTS; i++) {
+        uint32_t part = 1u << i;
+        bool have = (plan->in_file & part) != 0, can = (plan->supported & part) != 0;
+        bool button = (part & KC_PART_BUTTONS) != 0;
+        /* Buttons get a line when they differ. Optional settings that neither side has are left out. */
+        if (button && (!have || !can || !(plan->differs & part))) continue;
+        if (i >= KC_SECTIONS && !have && !can) continue;
+        kc_table_row *r = &rows[count++];
+        part_name(i, r->cell[0]);
+        if (can || i < KC_SECTIONS) part_value(a, live, i, r->cell[1], cap);
+        else wcscpy(r->cell[1], L"\u2013");
+        if (have) part_value(a, imp, i, r->cell[2], cap);
+        else wcscpy(r->cell[2], L"\u2013");
+        if ((plan->differs & part) && !wcscmp(r->cell[1], r->cell[2])) {
+            part_detail(a, live, imp, i, r->cell[1], cap);
+            part_detail(a, imp, live, i, r->cell[2], cap);
+        }
+        wcscpy(r->cell[3], !have ? L"Not in file" : !can ? L"Not on this mouse"
+                                                 : (plan->differs & part) ? L"Different" : L"Same");
+        r->flags = !have || !can ? KC_ROW_MUTED : (plan->differs & part) ? KC_ROW_MARK : 0U;
+        r->mask = plan->differs & part;
+    }
+    if (!(plan->differs & KC_PART_BUTTONS)) {
+        kc_table_row *r = &rows[count++];
+        bool have = (plan->in_file & KC_PART_BUTTONS) != 0, can = (plan->supported & KC_PART_BUTTONS) != 0;
+        wcscpy(r->cell[0], L"Buttons and macros");
+        wcscpy(r->cell[1], can ? L"8 assignments" : L"\u2013");
+        wcscpy(r->cell[2], have ? L"8 assignments" : L"\u2013");
+        wcscpy(r->cell[3], !have ? L"Not in file" : !can ? L"Not on this connection" : L"Same");
+        r->flags = have && can ? 0U : KC_ROW_MUTED;
     }
     wchar_t source[96];
     if (imp->source_pid)
@@ -1826,167 +2346,129 @@ static int compare_import(kc_gui_app_t *a, const kc_m7_profile_snapshot_t *imp, 
         swprintf(source, 96, L"Source mouse unknown  \u2192  Profile %u on this mouse",
                  a->dev.snap.base.profile_current + 1u);
     kc_table_dialog table = {0};
-    table.title = L"Compare and import";
+    table.title = L"Compare and restore";
     table.subtitle = source;
     table.heading = L"Settings";
-    table.note = full ? L"Add to drafts lets you review each change first and leaves buttons and macros alone. Full "
-                        L"restore also replaces buttons and macros."
-                      : L"Changes are added to your drafts so you can review them first. Buttons and macros stay as "
-                        L"they are.";
+    table.aside = plan->differs ? L"Tick what to restore" : NULL;
+    table.note = plan->differs
+                     ? L"Restore backs up the mouse, writes one setting at a time and reads each one back. Add to drafts "
+                       L"only takes the first six settings, so you can edit them before applying."
+                     : L"Everything this mouse can restore from the file already matches.";
     table.glyph = KC_GLYPH_IMPORT;
-    table.width = 640;
+    table.width = 780;
     table.columns = 4;
     table.column[0] = L"Setting";
     table.column[1] = L"On mouse";
     table.column[2] = L"In file";
-    table.column[3] = L"Result";
-    table.share[0] = 20;
-    table.share[1] = 30;
-    table.share[2] = 30;
+    table.column[3] = L"Comparison";
+    table.share[0] = 26;
+    table.share[1] = 28;
+    table.share[2] = 28;
     table.rows = rows;
-    table.count = (int)ARRAYSIZE(rows);
-    int n = 0;
-    if (mask) {
-        table.button[n] = L"Add to drafts";
-        table.id[n++] = IMPORT_STAGE;
+    table.count = count;
+    if (plan->differs) {
+        table.ticked = ticked;
+        table.verb = L"Restore";
+        table.button[0] = L"Restore";
+        table.id[0] = IMPORT_RESTORE;
+        table.need[0] = plan->differs;
+        table.button[1] = L"Add to drafts";
+        table.id[1] = IMPORT_STAGE;
+        table.need[1] = KC_ALL_SECTIONS;
+        table.button[2] = L"Cancel";
+        table.id[2] = IDCANCEL;
     }
-    if (full) {
-        table.button[n] = L"Full restore...";
-        table.id[n++] = IMPORT_RESTORE;
-    }
-    table.button[n] = mask || full ? L"Cancel" : L"Close";
-    table.id[n] = IDCANCEL;
-    if (!mask && !full) table.note = L"Nothing in this file differs from the mouse, so there is nothing to import.";
     return kc_dialog_table(a, &table);
 }
-static bool stage_import(kc_gui_app_t *a, const kc_m7_profile_snapshot_t *imp, bool allow_full) {
+
+static void stage_settings(kc_gui_app_t *a, const settings *src, const settings *dst, unsigned mask) {
+    if (mask & ANGLE_EDIT) a->sensor_draft.angle = src->sensor.angle;
+    if (mask & SLEEP_EDIT) a->sleep_draft = src->sleep;
+    if (mask & DEBOUNCE_EDIT) a->debounce_draft = src->debounce;
+    if (mask & DPI_EDIT) a->dpi_draft = src->dpi;
+    if (mask & POLL_EDIT) a->poll_draft = src->poll;
+    if (mask & SENSOR_EDIT) {
+        a->sensor_draft = src->sensor;
+        a->sensor_draft.angle = (mask & ANGLE_EDIT) ? src->sensor.angle : dst->sensor.angle;
+        a->sensor_draft.lod_level = dst->sensor.lod_level;
+        a->sensor_draft.lod_count = dst->sensor.lod_count;
+    }
+    kc_studio_capture(a);
+}
+
+/* Compare a profile with the mouse and write what the user picks. preferred holds the parts ticked at first. */
+static void open_restore(kc_gui_app_t *a, const kc_m7_profile_snapshot_t *imp, uint32_t preferred) {
     kc_studio_capture(a);
     draft *d = active(a);
-    if (!d || d->dirty || a->busy) {
-        kc_gui_set_status(a, L"Finish pending changes on this profile before importing.");
-        return true;
-    }
-    const kc_m7_base_config_t *b = &a->dev.snap.base;
-    unsigned wm = b->active_work_mode;
-    settings src = snapshot(&imp->base), dst = snapshot(b);
-    src.dpi.max_dpi = dst.dpi.max_dpi;
-    src.dpi.step_dpi = dst.dpi.step_dpi;
-    unsigned max_dpi = dst.dpi.max_dpi ? dst.dpi.max_dpi : 30000;
-    unsigned step = dst.dpi.step_dpi ? dst.dpi.step_dpi : 50;
-    bool dpi = src.dpi.stage_count && src.dpi.stage_count <= KC_M7_MAX_DPI_STAGES &&
-               src.dpi.active_stage[wm] < src.dpi.stage_count;
-    for (unsigned i = 0; dpi && i < src.dpi.stage_count; i++) {
-        unsigned x = src.dpi.values[i], y = src.dpi.values_y[i];
-        dpi = x >= 50 && x <= max_dpi && x % step == 0 &&
-              (!src.dpi.xy_independent[i] ||
-               (a->dev.features.dpi_separate_support && y >= 50 && y <= max_dpi && y % step == 0));
-    }
-    const kc_m7_polling_config_t *p = &src.poll;
-    bool sep = a->dev.features.report_rate_separate_support;
-    bool rate = p->has_separate == sep &&
-                (sep ? valid_rates(p->wired_codes, p->wired_count, p->wired_active) &&
-                           valid_rates(p->wireless_codes, p->wireless_count, p->wireless_active)
-                     : valid_rates(p->stage_codes, p->stage_count, p->active_stage[wm]));
-    bool sensor =
-        src.sensor.lod >= 1 && src.sensor.lod <= 3 && (!src.sensor.fps20k || a->dev.features.fps20k_support);
-    unsigned present = imp->imported ? imp->import_groups : 63u;
-    unsigned compatible = present & ((dpi ? 1u : 0u) | (rate ? 2u : 0u) | (sensor ? 4u : 0u) |
-        (src.debounce <= 20 ? 8u : 0u) | (src.sleep && src.sleep <= 240 ? 16u : 0u) |
-        (a->dev.features.angle_support ? 32u : 0u));
-    unsigned mask = kc_draft_difference(&dst, &src, wm) & compatible;
-    bool mappings = a->dev.proto != KC_PROTO_4K && a->dev.proto != KC_PROTO_8K_NORDIC;
-    bool full = allow_full && (compatible & 31u) == 31u &&
-                (!a->dev.features.angle_support || (compatible & ANGLE_EDIT)) &&
-                (!a->dev.features.debounce_support || imp->complete_per_key) &&
-                (!a->dev.features.pair_key_support || imp->complete_pair) &&
-                (!mappings || imp->complete_mapping);
-    int answer = compare_import(a, imp, &src, &dst, compatible, mask, full);
-    if (active(a) != d || a->busy || answer == IDCANCEL || !answer) return true;
-    if (answer == IMPORT_RESTORE) {
-        if (!full) return true;
-        if (!kc_confirm_low_debounce(a->hwnd, imp->base.debounce_ms)) return true;
-        for (int i = 0; i < 8; i++) {
-            kc_m7_macro_t prepared;
-            if (imp->has_macro[i] && (!kc_macro_balanced(&imp->macros[i]) ||
-                                      !kc_m7_prepare_macro_for_tx(&imp->macros[i], &prepared))) {
-                kc_gui_set_status(a, L"Cannot restore this profile. Check macro press and release pairs.");
-                return true;
-            }
-            if ((imp->keys[i].fun_type == KC_M7_FUN_MACRO && !imp->has_macro[i]) ||
-                (a->dev.snap.keys[i].fun_type == KC_M7_FUN_MACRO && !a->dev.snap.has_macro[i])) {
-                kc_gui_set_status(
-                    a, L"Cannot restore this profile. A macro is missing from the source or backup.");
-                return true;
-            }
-        }
-        bool skip = a->dev.proto == KC_PROTO_4K || a->dev.proto == KC_PROTO_8K_NORDIC;
-        bool confirmed = kc_pop_confirm(
-            a->hwnd, KC_TONE_WARN, L"Restore the full profile?",
-            skip ? L"Performance, power and supported debounce settings are written now. Button mappings are not "
-                   L"available on this connection."
-                 : L"Every supported setting in the current profile is replaced, including buttons and macros. A "
-                   L"backup is saved first.",
-            L"Restore profile", L"Cancel");
-        return !confirmed || active(a) != d || a->busy;
-    }
-    if (!mask) {
-        kc_gui_set_status(a, L"No compatible differences found.");
-        return true;
-    }
-    if (mask & ANGLE_EDIT) a->sensor_draft.angle = src.sensor.angle;
-    if (mask & SLEEP_EDIT) a->sleep_draft = src.sleep;
-    if (mask & DEBOUNCE_EDIT) a->debounce_draft = src.debounce;
-    if (mask & 1) a->dpi_draft = src.dpi;
-    if (mask & 2) a->poll_draft = src.poll;
-    if (mask & 4) {
-        a->sensor_draft = src.sensor;
-        a->sensor_draft.angle = (mask & ANGLE_EDIT) ? src.sensor.angle : dst.sensor.angle;
-        a->sensor_draft.lod_level = dst.sensor.lod_level;
-        a->sensor_draft.lod_count = dst.sensor.lod_count;
-    }
-    kc_studio_capture(a);
-    remember(a);
-    kc_gui_sync_all_tabs(a);
-    kc_gui_switch_tab(a, KC_HOME);
-    review(a);
-    return true;
-}
-
-typedef struct {
-    SYSTEMTIME when;
-    unsigned dpi, ab;
-    double accuracy, time_ms, err;
-} aim_result;
-typedef struct {
-    unsigned version, count;
-    aim_result runs[32];
-} aim_log;
-bool kc_studio_import(kc_gui_app_t *a, const kc_m7_profile_snapshot_t *imp) {
-    return stage_import(a, imp, true);
-}
-static bool load_runs(aim_log *log) {
-    log->version = 1;
-    return archive(L"aim-runs-v1.bin", log, sizeof(*log), false) && log->count <= 32;
-}
-void kc_studio_record_aim(kc_gui_app_t *a, bool ab) {
-    aim_log log = {0};
-    if (!load_runs(&log)) {
-        kc_gui_set_status(a, L"Aim history could not be read.");
+    if (!d || a->busy || refresh_required) {
+        kc_gui_set_status(a, L"Connect the mouse and wait for it to be read, then try again.");
         return;
     }
-    memmove(log.runs + 1, log.runs, 31 * sizeof(aim_result));
-    if (log.count < 32) log.count++;
-    aim_result *r = log.runs;
-    GetLocalTime(&r->when);
-    r->dpi = a->dev.online ? dpi_value(&a->dev.snap.base.dpi, a->dev.snap.base.active_work_mode) : 0;
-    r->ab = ab;
-    r->accuracy = ab ? a->aim.ab.cal_acc_pct : a->aim.analysis.first_shot_acc_pct;
-    r->time_ms = ab ? a->aim.ab.cal_time_ms : a->aim.analysis.mean_time_ms;
-    r->err = ab ? a->aim.ab.cal_err_pct : a->aim.analysis.mean_abs_err_pct;
-    if (!archive(L"aim-runs-v1.bin", &log, sizeof(log), true))
-        kc_gui_set_status(a, L"Unable to save Aim Lab history.");
+    static kc_m7_profile_snapshot_t live;
+    live = a->dev.snap;
+    kc_studio_stamp(&live, &a->dev);
+    settings src = snapshot(&imp->base), dst = snapshot(&a->dev.snap.base);
+    src.dpi.max_dpi = dst.dpi.max_dpi;
+    src.dpi.step_dpi = dst.dpi.step_dpi;
+    unsigned wm = a->dev.snap.base.active_work_mode;
+    if (d->dirty && (d->pid != a->dev.paired_pid || (kc_draft_difference(&d->edit, &src, wm) & d->dirty))) {
+        kc_gui_set_status(a, L"Apply or discard the pending changes on this profile before restoring.");
+        return;
+    }
+    kc_recovery_plan plan = compare_with(a, imp);
+    unsigned ticked = plan.differs & preferred;
+    if (!kc_recovery_keeps_left_click(imp, &live, ticked, a->library.left_click_lock)) ticked &= ~(unsigned)KC_PART_BUTTONS;
+    int answer = compare_import(a, imp, &live, &plan, &ticked);
+    const kc_m7_base_config_t *b = &a->dev.snap.base;
+    ticked &= plan.differs;
+    if (active(a) != d || a->busy || refresh_required || b->profile_current != live.base.profile_current || !ticked) return;
+    if (answer == IMPORT_STAGE) {
+        stage_settings(a, &src, &dst, ticked & KC_ALL_SECTIONS);
+        remember(a);
+        kc_gui_sync_all_tabs(a);
+        kc_gui_switch_tab(a, KC_HOME);
+        review(a);
+        return;
+    }
+    if (answer != IMPORT_RESTORE) return;
+    if (!kc_recovery_keeps_left_click(imp, &live, ticked, a->library.left_click_lock)) {
+        kc_pop_message(a->hwnd,
+                       a->library.left_click_lock
+                           ? L"The ticked buttons would replace the protected left click. Untick the left button, or turn "
+                             L"off left click protection on the Buttons page first."
+                           : L"The ticked buttons would leave the mouse without a left click. Tick a button that keeps it.",
+                       L"Left click has to stay", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    if ((ticked & DEBOUNCE_EDIT) && !kc_confirm_low_debounce(a->hwnd, src.debounce)) return;
+    wchar_t title[64];
+    swprintf(title, 64, L"Restore to Profile %u?", live.base.profile_current + 1u);
+    if (!kc_pop_confirm(a->hwnd, KC_TONE_WARN, title,
+                        L"The ticked settings on the mouse are replaced. A backup is saved first, and writing stops at the "
+                        L"first setting the mouse does not confirm.",
+                        L"Restore", L"Cancel") ||
+        active(a) != d || a->busy || refresh_required || b->profile_current != live.base.profile_current) return;
+    /* A global debounce write can reset the per-button values, so the file's values are checked after it. */
+    if ((ticked & DEBOUNCE_EDIT) && (plan.in_file & plan.supported & KC_PART_KEY_DEBOUNCE) &&
+        !(plan.differs & KC_PART_KEY_DEBOUNCE)) ticked |= KC_PART_KEY_DEBOUNCE;
+    stage_settings(a, &src, &dst, ticked & KC_ALL_SECTIONS);
+    if (!kc_studio_save(a)) {
+        kc_gui_set_status(a, L"The restore could not be recorded on this PC, so nothing was written.");
+        return;
+    }
+    if (imp != &restore_from) restore_from = *imp;
+    restore_before = live;
+    restoring = true;
+    memset(journal.value, 0, sizeof(journal.value));
+    for (unsigned i = 0; i < KC_PARTS; i++)
+        if (ticked & (1u << i)) part_value(a, &restore_from, i, journal.value[i], PART_TEXT);
+    kc_gui_sync_all_tabs(a);
+    start_batch(a, ticked);
 }
 
+void kc_studio_import(kc_gui_app_t *a, const kc_m7_profile_snapshot_t *imp) {
+    open_restore(a, imp, ~0u);
+}
 static kc_table_row activity[16];
 /* Put a new line at the top of the session log. */
 static kc_table_row *log_line(void) {
@@ -2054,9 +2536,6 @@ static void log_operation(const kc_gui_job_result_t *r) {
         break;
     case KC_JOB_SWITCH_PROFILE:
         kind = L"Switch profile";
-        break;
-    case KC_JOB_APPLY_SNAPSHOT:
-        kind = L"Restore";
         break;
     case KC_JOB_WRITE_MACRO:
         kind = L"Macro write";
@@ -2128,7 +2607,7 @@ static void end_trial(kc_gui_app_t *a, bool resolved, const wchar_t *message) {
     if (resolved) {
         kc_trial_record empty = {0};
         empty.version = 1;
-        if (archive(TRIAL_FILE, &empty, sizeof(empty), true)) trial = empty;
+        if (kc_data_save(TRIAL_FILE, &empty, sizeof(empty))) trial = empty;
         else message = L"Verified DPI. Recovery record could not be cleared. Refresh before continuing.";
     }
     EnableWindow(a->hwnd, TRUE);
@@ -2157,7 +2636,7 @@ static void write_trial(kc_gui_app_t *a, bool revert) {
 
 static void start_trial(kc_gui_app_t *a) {
     if (trial_phase != TRIAL_IDLE || trial.pending || trial_damaged || !qualified(&a->dev) ||
-        !active(a) || a->busy || waiting || refresh_required || *needs_review(a)) return;
+        !active(a) || a->busy || batch->running || refresh_required || *needs_review(a)) return;
     kc_trial_target t = trial_target(&a->dev);
     kc_trial_record next = {0};
     kc_m7_dpi_config_t proposed = a->dpi_draft;
@@ -2167,7 +2646,7 @@ static void start_trial(kc_gui_app_t *a) {
         kc_gui_set_status(a, L"Select a different valid DPI. Stages must increase in order.");
         return;
     }
-    if (!kc_studio_save(a) || !archive(TRIAL_FILE, &next, sizeof(next), true)) {
+    if (!kc_studio_save(a) || !kc_data_save(TRIAL_FILE, &next, sizeof(next))) {
         kc_gui_set_status(a, L"Cannot save recovery data. No DPI change made.");
         return;
     }
@@ -2394,64 +2873,6 @@ static void show_preview(kc_gui_app_t *a) {
     SetFocus(GetDlgItem(h, IsWindowEnabled(GetDlgItem(h, 1)) ? 1 : 2));
 }
 
-static void show_aim_history(kc_gui_app_t *a) {
-    aim_log log = {0};
-    if (!load_runs(&log)) {
-        kc_gui_set_status(a, L"Aim history could not be read.");
-        return;
-    }
-    if (!log.count) {
-        kc_pop_message(a->hwnd, L"Finish a calibration or a Blind A/B test in the Aim Lab and the result is listed here.",
-                       L"No aim runs yet", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
-    kc_table_row rows[32];
-    memset(rows, 0, sizeof(rows));
-    const size_t cap = ARRAYSIZE(rows[0].cell[0]);
-    unsigned best = 0;
-    for (unsigned i = 0; i < log.count; i++) {
-        const aim_result *r = &log.runs[i];
-        swprintf(rows[i].cell[0], cap, L"%04u-%02u-%02u  %02u:%02u", r->when.wYear, r->when.wMonth, r->when.wDay,
-                 r->when.wHour, r->when.wMinute);
-        wcscpy(rows[i].cell[1], r->ab ? L"Blind A/B" : L"Calibration");
-        if (r->dpi)
-            swprintf(rows[i].cell[2], cap, L"%u", r->dpi);
-        else
-            wcscpy(rows[i].cell[2], L"\u2013");
-        swprintf(rows[i].cell[3], cap, L"%.1f%%", r->accuracy);
-        swprintf(rows[i].cell[4], cap, L"%.0f ms", r->time_ms);
-        swprintf(rows[i].cell[5], cap, L"%.1f%%", r->err);
-        if (r->accuracy > log.runs[best].accuracy) best = i;
-    }
-    if (log.count > 1) rows[best].flags = KC_ROW_MARK;
-    wchar_t trend[180] = L"";
-    const aim_result *latest = log.runs;
-    for (unsigned i = 1; latest->dpi && i < log.count; ++i) {
-        const aim_result *prior = log.runs + i;
-        if (prior->ab != latest->ab || prior->dpi != latest->dpi) continue;
-        swprintf(trend, 180, L"Latest against the previous %ls at %u DPI: accuracy %+.1f points, time %+.0f ms.",
-                 latest->ab ? L"A/B test" : L"calibration", latest->dpi, latest->accuracy - prior->accuracy,
-                 latest->time_ms - prior->time_ms);
-        break;
-    }
-    kc_table_dialog table = {0};
-    table.title = L"Aim Lab history";
-    table.subtitle = L"The last 32 runs saved on this PC";
-    table.heading = L"Recent runs";
-    table.aside = log.count > 1 ? L"Best accuracy highlighted" : NULL;
-    table.note = trend[0] ? trend : NULL;
-    table.glyph = KC_GLYPH_HISTORY;
-    table.width = 660;
-    table.columns = 6;
-    static const wchar_t *const heads[] = {L"Date", L"Test", L"DPI", L"Accuracy", L"Time", L"Error"};
-    static const int shares[] = {27, 19, 12, 15, 14, 13};
-    memcpy((void *)table.column, (const void *)heads, sizeof(heads));
-    memcpy(table.share, shares, sizeof(shares));
-    table.rows = rows;
-    table.count = (int)log.count;
-    (void)kc_dialog_table(a, &table);
-}
-
 static void show_activity(kc_gui_app_t *a) {
     int count = 0;
     bool failed = false;
@@ -2487,7 +2908,7 @@ void kc_studio_report(kc_gui_app_t *a, int which) {
     if (which == 15) {
         show_preview(a);
     } else if (which == 16) {
-        show_aim_history(a);
+        kc_aim_history_show(a);
     } else if (which == 17) {
         show_activity(a);
     } else if (which == 18) {
@@ -2506,11 +2927,12 @@ void kc_studio_report(kc_gui_app_t *a, int which) {
         kc_gui_macro_action(a, 'P');
     } else if (which == 20 && active(a)) {
         if (copied && copy.base.profile_current != a->dev.snap.base.profile_current) {
-            (void)stage_import(a, &copy, false);
+            open_restore(a, &copy, KC_ALL_SECTIONS);
             copied = false;
             return;
         }
         copy = a->dev.snap;
+        kc_studio_stamp(&copy, &a->dev);
         copied = true;
         kc_gui_set_status(
             a, L"Profile copied. Select the destination and choose Duplicate profile settings again.");
@@ -2528,14 +2950,18 @@ void kc_studio_report(kc_gui_app_t *a, int which) {
         char *buf = malloc(cap + 1);
         size_t n = buf ? fread(buf, 1, cap + 1, f) : 0;
         fclose(f);
-        kc_m7_profile_snapshot_t restore;
+        static kc_m7_profile_snapshot_t restore;
         bool ok = n && n <= cap && kc_m7_profile_from_json(buf, n, &restore);
         free(buf);
         if (!ok) {
             kc_gui_set_status(a, L"Could not read the backup.");
             return;
         }
-        (void)stage_import(a, &restore, false);
+        open_restore(a, &restore, ~0u);
+    } else if (which == LAST_APPLY) {
+        show_last_apply(a);
+    } else if (which == RETRY_RESTORE) {
+        if (restoring) open_restore(a, &restore_from, kc_batch_left(batch));
     } else if (which == 22) {
         memset(activity, 0, sizeof(activity));
         kc_gui_set_status(a, L"Session log cleared.");

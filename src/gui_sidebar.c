@@ -427,10 +427,12 @@ bool kc_sidebar_draw(const kc_gui_app_t *a, const DRAWITEMSTRUCT *d) {
     if (active) fill = profile ? t->accent : t->accent_soft;
     if (d->itemState & ODS_SELECTED) fill = t->bg_btn_press;
     COLORREF edge = focus ? t->border_focus : active ? t->accent : hover ? t->border_ctrl : fill;
-    COLORREF ink = disabled ? t->text_muted : active || hover ? t->text_primary : t->text_secondary;
+    bool outline = t->high_contrast && !nav; /* all surfaces are one color, so buttons need an edge */
+    if (outline && !focus && !active) edge = disabled ? t->text_disabled : t->border_card;
+    COLORREF ink = disabled ? t->text_disabled : active || hover ? t->text_primary : t->text_secondary;
     SetDCBrushColor(dc, t->bg_header);
     FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
-    if (fill != t->bg_header || focus || active || hover)
+    if (fill != t->bg_header || focus || active || hover || outline)
         rounded(dc, w, h, kc_scale(a, id == DEVICE ? 26 : profile ? 16 : 20), t->bg_header, fill, edge);
     if (nav) {
         if (active) {

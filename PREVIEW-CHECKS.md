@@ -10,6 +10,22 @@ This build is for evaluation. No changes were applied to a physical mouse during
 
 The MinGW release UI was launched twice with a separate application data folder. The first launch selected the 400 DPI preset and returned to Overview. The second launch displayed 400 in the DPI editor and one pending change. The connected mouse reported 1600 DPI. The test did not exercise Apply. The final build recovered the 400 DPI draft with one pending change.
 
+## Latest round
+
+These checks cover the restore, Last apply, macro, Aim Lab, Cross-Screen and accessibility work. The interface tests used a hidden desktop and separate copies of the settings folder. Every test that wrote settings used a simulated mouse, so nothing was written to a real one.
+
+- All three builds finished without warnings and passed both suites. Static analysis of the ten changed C files reported nothing.
+- The package was built from a clean folder. Each file in the extracted ZIP matched its source by SHA-256. The programs have the same hardening flags as a release and need no extra runtime files.
+- `tests/gui_smoke.ps1` passed against the extracted copy, with only its paths changed. It covered 90 page activations at 100, 125, 150 and 200% scaling.
+- The simulated mouse lost its connection, ignored a write, reported a wrong value and changed profile during a batch. Each time the batch stopped, and the report listed the right settings as confirmed, not confirmed and not tried. Drafts stayed until a later read confirmed them.
+- A restore of 13 sections was stopped at the fifth write. Importing the file again wrote only the nine that were left.
+- Macro steps were dragged up and down. Each drop was one undo, and Esc changed nothing.
+- The monitor layout was tested with one and three displays and with a simulated second computer. All four sides and Off worked from the keyboard. Dragging and canceling worked with the mouse. No second PC was involved.
+- Windows accessibility names were read from every control that Tab can reach on all pages and dialogs. None were missing. Tab reached every control in the dialogs, and Esc closed them.
+- All pages were reviewed in the dark and light themes, in a simulated black high contrast theme, and at 100, 150 and 200% scaling.
+- Settings from the older version were opened in this one, then in the older program, then in this one again. The original files were unchanged.
+- Object counts stayed flat over 13 rounds of opening every page and dialog and switching theme. The window answered 455 to 695 ms after launch in three warm starts.
+
 ## Interface checks
 
 - Reviewed the running GUI at 150% scale. After the visual fixes, repeated the 88-view capture, keyboard activation and preview checks. The dashboard search and Review changes controls both measured 51 physical pixels high. Rebuilt and reran both suites in each configuration.
@@ -31,7 +47,7 @@ The MinGW release UI was launched twice with a separate application data folder.
 - Reviewed captures of the dialogs in dark Tangerine and light Mint with isolated synthetic data at 150% scaling. Also reviewed Overview and four specialist pages at the minimum window size with the compact sidebar.
 - Reviewed the tray menu, its submenus and messages through a test host that calls the same menu code. The full tray program was not started because an older copy was already running.
 - Reviewed the aim arena in a test build that does not lock the pointer. No complete calibration run was made.
-- Not checked: file pickers, spoken screen reader output, the tray update prompt with a real release, and high contrast. No settings were written to a mouse.
+- Not checked: file pickers, spoken screen reader output and the tray update prompt with a real release. No settings were written to a mouse.
 
 ## Performance
 
@@ -66,11 +82,11 @@ The separate runs showed a 14.5% startup increase, prompting the alternating tes
 - Verify individual and batch writes against a recorded baseline. Compare every group, button and macro after restore. Interrupt between groups, reconnect and check that no stale edit is applied automatically.
 - Exercise profile changes during edits and writes, overlapping Auto-Switch rules, old tray compatibility, sleep, wake, wired and receiver links, two identical devices and re-pairing.
 - Keep hardware DPI trials disabled. Verify timed revert, cancellation, Keep and restart recovery on a dedicated, uniquely identifiable wired mouse before qualifying its model and firmware. Check the original and proposed settings independently after each interruption.
-- Test Cross-Screen handoff on two PCs. Check display scaling, keyboard navigation, screen reader output and high contrast for all pages.
+- Test Cross-Screen handoff on two PCs. Listen to every page with a screen reader, use a real high contrast theme, and move the window between monitors with different scaling.
 - Repeat migration with additional real user libraries and measure true cold starts on lower-powered systems.
 - Block release on wrong-target writes, silent loss of drafts, inaccessible core actions or failure of left-click protection.
 
 ## Scope of the preview
 
-Overview uses a card grid and saved layouts. All eight specialist pages use the new section cards and native Win32 controls. Persistent review covers six performance groups. Profile comparison can stage DPI, polling, sensor, debounce, sleep and angle settings. Other supported settings require their individual controls or a separately confirmed full restore. The latest per-slot and work-mode backup is replaceable. Keep an independent profile export before testing writes.
+Overview uses a card grid and saved layouts. All eight specialist pages use the new section cards and native Win32 controls. Persistent review covers six performance groups. Compare and restore covers every section that the profile file and the mouse both support, and it writes only the sections you tick. The latest backup for each slot and work mode is replaceable. Keep an independent profile export before testing writes.
 

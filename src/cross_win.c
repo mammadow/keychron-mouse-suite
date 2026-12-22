@@ -639,6 +639,7 @@ static void kc_cross_close_peer_socket_locked(kc_cross_engine_t *eng, const char
     eng->conn_peer_id[0] = '\0';
     eng->conn_peer_host[0] = '\0';
     eng->conn_peer_ip[0] = '\0';
+    eng->conn_peer_w = eng->conn_peer_h = 0U;
     eng->tx_head = 0U;
     eng->tx_tail = 0U;
     eng->tx_count = 0U;
@@ -1040,8 +1041,8 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
         EnterCriticalSection(&eng->lock);
         snprintf(eng->conn_peer_id, sizeof(eng->conn_peer_id), "%s", pid);
         snprintf(eng->conn_peer_host, sizeof(eng->conn_peer_host), "%s", phost);
-        eng->conn_peer_w = pw ? pw : 1920U;
-        eng->conn_peer_h = ph ? ph : 1080U;
+        eng->conn_peer_w = pw; /* 0 = not told; crossing then assumes 1920 x 1080 */
+        eng->conn_peer_h = ph;
         memcpy(eng->peer_nonce, rnonce, 32U);
         memcpy(local_nonce, eng->pair_nonce, 32U);
         snprintf(local_id, sizeof(local_id), "%s", eng->local_peer_id);

@@ -218,6 +218,7 @@ void kc_theme_init(kc_gui_theme_t *th, bool dark) {
     }
     /* Set the complete palette before creating brushes so native and custom
        controls always draw with the same background and foreground pair. */
+    th->text_disabled = th->text_muted;
     HIGHCONTRASTW hc = {0};
     hc.cbSize = sizeof(hc);
     if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
@@ -231,8 +232,10 @@ void kc_theme_init(kc_gui_theme_t *th, bool dark) {
         th->bg_hdr_btn = th->bg_hdr_btn_hover = th->bg_hdr_btn_press = paper;
         th->accent_soft = th->danger_bg = th->danger_hover = th->danger_press = th->status_bg = paper;
         th->text_primary = th->text_secondary = th->text_muted = th->danger_text = ink;
+        th->text_disabled = GetSysColor(COLOR_GRAYTEXT);
         th->border_card = th->border_ctrl = th->border_focus = th->status_border = ink;
-        th->accent_border = th->danger_border = th->success = th->warning = th->info = ink;
+        th->accent_border = th->danger_border = th->success = th->warning = ink;
+        th->info = GetSysColor(COLOR_HOTLIGHT); /* the second line in a chart needs its own color */
         th->accent = th->accent_hover = th->accent_press = ink;
         th->text_on_accent = paper;
     }
@@ -489,8 +492,8 @@ void kc_theme_paint_button(const kc_gui_theme_t *th, HDC dc, const RECT *rc, con
 
     if (btn->disabled) {
         bg = th->bg_btn_disabled;
-        bd = th->border_card;
-        fg = th->text_muted;
+        bd = th->high_contrast ? th->text_disabled : th->border_card;
+        fg = th->text_disabled;
     } else if (btn->role == KC_BTN_PRIMARY) {
         bg = btn->pressed ? th->accent_press : (btn->hover ? th->accent_hover : th->accent);
         bd = bg;

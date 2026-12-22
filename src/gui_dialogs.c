@@ -1,5 +1,8 @@
+#define COBJMACROS
 #include "gui_dialogs.h"
 
+#include <objbase.h>
+#include <oleacc.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -17,6 +20,34 @@ kc_gui_card_t kc_dialog_card(const kc_gui_app_t *app, int x, int y, int w, int h
     return card;
 }
 
+/* oleacc.h leaves these to a library that MinGW does not have. */
+static const GUID name_service = {0xb5f8350b, 0x0548, 0x48b1, {0xa6, 0xee, 0x88, 0xbd, 0x00, 0xb4, 0xa5, 0xe7}};
+static const GUID name_interface = {0x6e26e776, 0x04f0, 0x495d, {0x80, 0xe4, 0x33, 0x30, 0x35, 0x2e, 0x31, 0x69}};
+static const GUID name_property = {0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
+
+static IAccPropServices *names(void) {
+    static IAccPropServices *service;
+    if (!service) {
+        void *made = NULL;
+        if (SUCCEEDED(CoCreateInstance(&name_service, NULL, CLSCTX_INPROC_SERVER, &name_interface, &made))) service = made;
+    }
+    return service;
+}
+
+static LRESULT CALLBACK named_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    (void)data;
+    if (msg == WM_DESTROY && names())
+        IAccPropServices_ClearHwndProps(names(), h, (DWORD)OBJID_CLIENT, CHILDID_SELF, &name_property, 1);
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(h, named_proc, id);
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
+void kc_name_control(HWND ctrl, const wchar_t *name) {
+    if (ctrl && names() && SUCCEEDED(IAccPropServices_SetHwndPropStr(names(), ctrl, (DWORD)OBJID_CLIENT, CHILDID_SELF,
+                                                                     name_property, name)))
+        SetWindowSubclass(ctrl, named_proc, 0x4E41, 0);
+}
+
 HWND kc_dialog_add(kc_gui_app_t *app, HWND dlg, const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y,
                    int w, int h, int id, bool on_card) {
     HWND ctrl = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, kc_scale(app, x), kc_scale(app, y),
@@ -30,6 +61,7 @@ HWND kc_dialog_add(kc_gui_app_t *app, HWND dlg, const wchar_t *cls, const wchar_
         kc_theme_attach_edit(ctrl, app);
     } else if (!_wcsicmp(cls, WC_LISTVIEWW)) {
         kc_theme_style_listview(ctrl, app);
+        kc_name_control(ctrl, text);
     } else if (!_wcsicmp(cls, L"BUTTON")) {
         DWORD type = style & BS_TYPEMASK;
         if (type == BS_AUTOCHECKBOX || type == BS_AUTORADIOBUTTON) kc_theme_attach_toggle(ctrl, app);
@@ -222,9 +254,67 @@ typedef struct {
     kc_gui_app_t *app;
     const kc_table_dialog *spec;
     kc_gui_card_t card;
-    HIMAGELIST rows;
-    int note_y, height, chosen;
+    HIMAGELIST rows, boxes;
+    int chosen;
+    bool ready;
 } table_state;
+
+/* Check boxes in the app's colors: empty and ticked. */
+static HIMAGELIST table_boxes(const kc_gui_app_t *app, int row) {
+    const kc_gui_theme_t *t = &app->theme;
+    const COLORREF key = RGB(1, 2, 3);
+    int w = kc_scale(app, 24), size = kc_scale(app, 16);
+    HIMAGELIST list = ImageList_Create(w, row, ILC_COLOR32 | ILC_MASK, 2, 1);
+    HDC screen = GetDC(NULL), dc = CreateCompatibleDC(screen);
+    for (int i = 0; list && dc && i < 2; i++) {
+        HBITMAP bitmap = CreateCompatibleBitmap(screen, w, row);
+        if (!bitmap) break;
+        HGDIOBJ old = SelectObject(dc, bitmap);
+        RECT all = {0, 0, w, row}, box = {(w - size) / 2, (row - size) / 2, 0, 0};
+        box.right = box.left + size;
+        box.bottom = box.top + size;
+        HBRUSH back = CreateSolidBrush(key), fill = CreateSolidBrush(i ? t->accent : t->bg_input);
+        HPEN edge = CreatePen(PS_SOLID, 1, i ? t->accent : t->text_muted);
+        FillRect(dc, &all, back);
+        HGDIOBJ brush = SelectObject(dc, fill), pen = SelectObject(dc, edge);
+        RoundRect(dc, box.left, box.top, box.right, box.bottom, size / 3, size / 3);
+        if (i) {
+            HPEN tick = CreatePen(PS_SOLID, size / 8 > 1 ? size / 8 : 2,
+                                  t->high_contrast ? t->bg_input : t->dark ? RGB(10, 14, 21) : RGB(255, 255, 255));
+            SelectObject(dc, tick);
+            POINT mark[] = {{box.left + size * 4 / 16, box.top + size * 8 / 16},
+                            {box.left + size * 7 / 16, box.top + size * 11 / 16},
+                            {box.left + size * 12 / 16, box.top + size * 5 / 16}};
+            Polyline(dc, mark, 3);
+            SelectObject(dc, edge);
+            DeleteObject(tick);
+        }
+        SelectObject(dc, brush);
+        SelectObject(dc, pen);
+        SelectObject(dc, old);
+        DeleteObject(back);
+        DeleteObject(fill);
+        DeleteObject(edge);
+        ImageList_AddMasked(list, bitmap, key);
+        DeleteObject(bitmap);
+    }
+    if (dc) DeleteDC(dc);
+    ReleaseDC(NULL, screen);
+    return list;
+}
+static void table_sync(HWND dlg, const table_state *s) {
+    const kc_table_dialog *t = s->spec;
+    if (!t->ticked) return;
+    int rows = 0;
+    for (int i = 0; i < t->count; i++) rows += (*t->ticked & t->rows[i].mask) != 0;
+    if (t->verb && t->button[0]) {
+        wchar_t text[64];
+        swprintf(text, 64, rows == 1 ? L"%ls %d section" : L"%ls %d sections", t->verb, rows);
+        SetDlgItemTextW(dlg, t->id[0], text);
+    }
+    for (int i = 0; i < 3 && t->button[i]; i++)
+        EnableWindow(GetDlgItem(dlg, t->id[i]), !t->need[i] || (*t->ticked & t->need[i]));
+}
 
 static void table_build(HWND dlg, table_state *s) {
     kc_gui_app_t *app = s->app;
@@ -240,6 +330,14 @@ static void table_build(HWND dlg, table_state *s) {
                               KC_POP_PAD + CARD_PAD, KC_POP_HEADER + LIST_TOP, card_w - 2 * CARD_PAD, list_h, 100, true);
     s->rows = ImageList_Create(1, kc_scale(app, ROW), ILC_COLOR32, 1, 1);
     if (s->rows) ListView_SetImageList(list, s->rows, LVSIL_SMALL);
+    if (t->ticked) {
+        ListView_SetExtendedListViewStyleEx(list, LVS_EX_CHECKBOXES, LVS_EX_CHECKBOXES);
+        s->boxes = table_boxes(app, kc_scale(app, ROW));
+        if (s->boxes) {
+            HIMAGELIST stock = ListView_SetImageList(list, s->boxes, LVSIL_STATE);
+            if (stock) ImageList_Destroy(stock);
+        }
+    }
     RECT area;
     GetClientRect(list, &area);
     int room = area.right - (t->count > shown ? GetSystemMetricsForDpi(SM_CXVSCROLL, app->dpi) : 0), used = 0;
@@ -261,7 +359,12 @@ static void table_build(HWND dlg, table_state *s) {
         ListView_InsertItem(list, &row);
         for (int k = 1; k < t->columns; k++)
             ListView_SetItemText(list, i, k, (wchar_t *)(uintptr_t)t->rows[i].cell[k]);
+        if (t->ticked) {
+            UINT box = !t->rows[i].mask ? 0U : (*t->ticked & t->rows[i].mask) ? 2U : 1U;
+            ListView_SetItemState(list, i, INDEXTOSTATEIMAGEMASK(box), LVIS_STATEIMAGEMASK);
+        }
     }
+    s->ready = true;
     if (t->note && t->note[0]) {
         int w = kc_scale(app, card_w - 8);
         RECT r = {0, 0, w, 0};
@@ -283,14 +386,16 @@ static void table_build(HWND dlg, table_state *s) {
     const wchar_t *close = L"Close";
     for (int i = n ? n - 1 : 0; i >= 0; i--) {
         const wchar_t *text = n ? t->button[i] : close;
-        int w = (int)wcslen(text) * 8 + 36;
+        int w = i == 0 && t->ticked && t->verb ? 176 : (int)wcslen(text) * 8 + 36;
         if (w < 96) w = 96;
         x -= w;
         kc_dialog_button(app, dlg, text, x, y, w, 34, n ? t->id[i] : IDCANCEL, i ? KC_BTN_SECONDARY : KC_BTN_PRIMARY);
         x -= 8;
     }
+    table_sync(dlg, s);
     kc_dialog_place(app, dlg, t->width, y + 34 + KC_POP_PAD);
-    SetFocus(GetDlgItem(dlg, n ? t->id[0] : IDCANCEL));
+    HWND first = GetDlgItem(dlg, n ? t->id[0] : IDCANCEL);
+    SetFocus(IsWindowEnabled(first) ? first : list);
 }
 
 static INT_PTR CALLBACK table_proc(HWND dlg, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -303,6 +408,21 @@ static INT_PTR CALLBACK table_proc(HWND dlg, UINT msg, WPARAM wparam, LPARAM lpa
         return FALSE;
     }
     if (!s) return FALSE;
+    if (msg == WM_NOTIFY && s->ready && s->spec->ticked &&
+        (((const NMHDR *)lparam)->code == LVN_ITEMCHANGING || ((const NMHDR *)lparam)->code == LVN_ITEMCHANGED)) {
+        const NMLISTVIEW *n = (const NMLISTVIEW *)lparam;
+        UINT was = n->uOldState & LVIS_STATEIMAGEMASK, now = n->uNewState & LVIS_STATEIMAGEMASK;
+        if (!(n->uChanged & LVIF_STATE) || was == now || !now || n->iItem < 0 || n->iItem >= s->spec->count) return FALSE;
+        unsigned mask = s->spec->rows[n->iItem].mask;
+        if (n->hdr.code == LVN_ITEMCHANGING) {
+            SetWindowLongPtrW(dlg, DWLP_MSGRESULT, mask == 0);
+            return TRUE;
+        }
+        if (now == INDEXTOSTATEIMAGEMASK(2)) *s->spec->ticked |= mask;
+        else *s->spec->ticked &= ~mask;
+        table_sync(dlg, s);
+        return TRUE;
+    }
     if (msg == WM_NOTIFY && ((const NMHDR *)lparam)->code == NM_CUSTOMDRAW) {
         NMLVCUSTOMDRAW *cd = (NMLVCUSTOMDRAW *)lparam;
         LRESULT out = 0;
@@ -337,6 +457,11 @@ static INT_PTR CALLBACK table_proc(HWND dlg, UINT msg, WPARAM wparam, LPARAM lpa
         ListView_SetImageList(GetDlgItem(dlg, 100), NULL, LVSIL_SMALL);
         ImageList_Destroy(s->rows);
         s->rows = NULL;
+    }
+    if (msg == WM_DESTROY && s->boxes) {
+        ListView_SetImageList(GetDlgItem(dlg, 100), NULL, LVSIL_STATE);
+        ImageList_Destroy(s->boxes);
+        s->boxes = NULL;
     }
     return FALSE;
 }

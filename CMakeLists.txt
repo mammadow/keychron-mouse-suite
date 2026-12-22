@@ -154,8 +154,10 @@ add_executable(keychron-mouse-gui WIN32
     src/gui_tab_keys.c
     src/gui_tab_macros.c
     src/gui_tab_aim.c
+    src/gui_aim_history.c
     src/gui_tab_assist.c
     src/gui_tab_cross.c
+    src/gui_screen_map.c
     src/gui_tab_tools.c
     src/gui_dyn_dpi.c
     src/cross_win.c

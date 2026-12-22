@@ -293,7 +293,6 @@ typedef enum kc_job_kind {
     KC_JOB_READ_MACRO,
     KC_JOB_WRITE_MACRO,
     KC_JOB_RESET,
-    KC_JOB_APPLY_SNAPSHOT,
     KC_JOB_RA_APPLY,
     KC_JOB_RA_RESET,
     KC_JOB_SET_DYN_DPI,
@@ -305,6 +304,7 @@ typedef enum kc_job_kind {
 typedef struct kc_gui_job {
     kc_job_kind_t kind;
     bool guarded, backup, trial;
+    uint32_t revision; /* draft revision this write carries, 0 when it is not a draft */
     wchar_t required_serial[128];
     char expected_fw[24];
     kc_m7_base_config_t expected;
@@ -339,6 +339,7 @@ typedef struct kc_gui_job_result {
     kc_job_kind_t kind;
     kc_hid_status_t status;
     uint8_t u8_arg;
+    bool attempted; /* the write reached the mouse, so its outcome matters even when it failed */
     bool has_state;
     kc_m7_full_state_t state;
     bool has_macro;
@@ -515,6 +516,7 @@ bool kc_gui_macros_create_page(kc_gui_app_t *app);
 void kc_gui_macros_layout(kc_gui_app_t *app, const RECT *page_rc);
 void kc_gui_macros_sync(kc_gui_app_t *app);
 bool kc_gui_macros_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl);
+bool kc_gui_macros_handle_notify(kc_gui_app_t *app, const NMHDR *nm);
 bool kc_gui_macros_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
 void kc_gui_macros_on_dpi_changed(const kc_gui_app_t *app);
 bool kc_gui_macros_handle_record_key(kc_gui_app_t *app, UINT msg, WPARAM vk, LPARAM lparam);
@@ -551,6 +553,21 @@ bool kc_gui_cross_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctr
 bool kc_gui_cross_handle_notify(kc_gui_app_t *app, const NMHDR *nm);
 bool kc_gui_cross_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
 void kc_gui_cross_handle_drop(kc_gui_app_t *app, HDROP hdrop);
+/** Cross at this side (kc_cross_dir_t, 0 = off) and save it. */
+void kc_gui_cross_set_edge(kc_gui_app_t *app, unsigned edge);
+
+typedef struct {
+    unsigned edge;          /* kc_cross_dir_t */
+    int remote_w, remote_h; /* 0 = the other computer has not told us */
+    wchar_t name[64];       /* empty while there is no other computer */
+    bool connected, sharing, active_remote;
+} kc_screen_map_state;
+
+/** Monitor layout on the Cross-Screen page (gui_screen_map.c). */
+HWND kc_screen_map_create(kc_gui_app_t *app, HWND parent, int id);
+void kc_screen_map_sync(const kc_screen_map_state *state);
+void kc_screen_map_menu(kc_gui_app_t *app);
+void kc_screen_map_draw(const kc_gui_app_t *app, const DRAWITEMSTRUCT *dis);
 
 /* Tab 8 (index 7): Tools Hub */
 bool kc_gui_tools_create_page(kc_gui_app_t *app);

@@ -4,6 +4,16 @@ All notable changes to **Keychron Mouse Suite** are documented in this file.
 
 ## Unreleased
 
+- Added a monitor layout to Cross-Screen. It draws this PC's displays to scale. Drag the other computer to a side, or use the arrow keys, a menu or the Edge list. The page also shows the connection, what is shared and the last event. A remote screen that has not reported its size is drawn with a dashed outline and marked **Size unknown** instead of 1920 × 1080.
+- Replaced Compare and import with **Compare and restore**. Pick sections, and each one is written and read back on its own. It now covers Dynamic DPI curves, scroll guard, wireless enhancement, the battery light, pairing buttons, per-button debounce, buttons and macros. An interrupted restore can continue from the same file.
+- Added **Last apply**, a record of every setting as confirmed, not confirmed or not tried. It survives a crash or disconnect during a batch. Drafts carry revisions, so an edit made during a write is kept.
+- Added drag and drop for macro steps, with one undo for each drop, and Ctrl+Up/Down for the keyboard. Steps that lose their press or release are marked.
+- Rebuilt Aim Lab history with an accuracy chart, averages for the same setup, and the DPI, polling rate, sensor, connection and RawAccel settings of each run.
+- Saved workspaces now have fixed IDs and keep cards that this version does not know. Overview scrolls when the window is small. Earlier workspace, draft and aim files are read once and left in place. A damaged file is renamed and kept.
+- Auto-Switch marks a rule that never runs because an earlier rule matches the same app.
+- Named every field, list and slider for screen readers. High contrast now outlines all buttons and cards, uses the system color for disabled controls and separates chart lines. Selected rows use the accent color.
+- Fixed the Aim Lab radar being hard to read in the light theme, and polling rates listed in another order being reported as different.
+
 - Redesigned every popup to match the dashboard, sidebar and pages: Review changes, Compare and import, Workspace settings, Battery history, Dynamic DPI, the polling and click test, Aim Lab history, Device activity, Sensitivity preview, rename prompts, messages, drop-down lists, toasts and the aim arena. They follow the selected theme, accent, display scaling and high contrast.
 - Rebuilt the tray menu in the same style with status rows, sections, icons and current values beside each submenu. It follows the theme and accent set in the configurator. Items have plainer names: **Battery protection**, **Check battery**, **On-screen banner**, **Open configurator** and **Start with Windows**.
 - Fixed the tray dropping pending update, banner and refresh messages each time Auto-Switch changed profile.

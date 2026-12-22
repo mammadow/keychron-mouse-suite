@@ -685,6 +685,26 @@ bool kc_pop_confirm(HWND owner, kc_pop_tone_t tone, const wchar_t *title, const 
     return box_run(owner, &b, beep) == IDYES;
 }
 
+int kc_pop_choose(HWND owner, kc_pop_tone_t tone, const wchar_t *title, const wchar_t *text, const wchar_t *first,
+                  const wchar_t *second, const wchar_t *stay) {
+    int pick;
+    if (!g_theme || !g_theme->br_canvas) {
+        pick = MessageBoxW(owner, text, title, MB_YESNOCANCEL | MB_ICONWARNING);
+    } else {
+        box_state b;
+        memset(&b, 0, sizeof(b));
+        b.text = text;
+        b.title = title;
+        box_tone(&b, tone);
+        box_add(&b, IDYES, first, KC_BTN_PRIMARY);
+        box_add(&b, IDNO, second, tone >= KC_TONE_ERROR ? KC_BTN_DANGER : KC_BTN_SECONDARY);
+        box_add(&b, IDCANCEL, stay, KC_BTN_SECONDARY);
+        b.cancel = IDCANCEL;
+        pick = box_run(owner, &b, MB_ICONWARNING);
+    }
+    return pick == IDYES ? 1 : pick == IDNO ? 2 : 0;
+}
+
 /* ============================================================================
  * Menus
  * ========================================================================== */
@@ -973,8 +993,8 @@ static void menu_draw(const DRAWITEMSTRUCT *d, const menu_item *m) {
         bool grayed = (d->itemState & (ODS_GRAYED | ODS_DISABLED)) != 0 && !(m->flags & KC_MENU_INFO);
         bool hot = (d->itemState & ODS_SELECTED) != 0 && !(m->flags & (ITEM_SECTION | KC_MENU_INFO));
         bool danger = (m->flags & KC_MENU_DANGER) != 0 && !grayed;
-        COLORREF back = t->bg_card, ink = grayed ? t->text_muted : danger ? t->danger_text : t->text_primary;
-        COLORREF mark = grayed ? t->text_muted : t->accent, quiet = grayed ? t->text_muted : t->text_secondary;
+        COLORREF back = t->bg_card, ink = grayed ? t->text_disabled : danger ? t->danger_text : t->text_primary;
+        COLORREF mark = grayed ? t->text_disabled : t->accent, quiet = grayed ? t->text_disabled : t->text_secondary;
         if (hot) {
             back = t->high_contrast ? GetSysColor(COLOR_HIGHLIGHT) : grayed ? t->bg_card
                    : danger         ? t->danger_bg

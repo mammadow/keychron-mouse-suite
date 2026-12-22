@@ -955,6 +955,11 @@ bool kc_gui_keys_handle_drawitem(kc_gui_app_t *app, const DRAWITEMSTRUCT *dis) {
     COLORREF callout_bd = th->dark ? RGB(74, 79, 92) : RGB(206, 212, 224);
     COLORREF callout_bd_hov = th->dark ? RGB(130, 136, 152) : RGB(150, 160, 180);
     COLORREF callout_bd_sel = th->dark ? RGB(230, 234, 242) : RGB(42, 50, 68);
+    if (th->high_contrast) {
+        callout_bg = callout_bg_hov = callout_bg_sel = th->bg_card;
+        callout_bd = callout_bd_hov = th->border_card;
+        callout_bd_sel = th->accent;
+    }
     COLORREF line_idle = th->dark ? RGB(104, 108, 120) : RGB(180, 186, 198);
     COLORREF line_hi = th->dark ? RGB(236, 240, 246) : RGB(42, 50, 68);
     COLORREF dot_idle = th->dark ? RGB(210, 214, 224) : RGB(240, 244, 250);
