@@ -88,7 +88,7 @@ These show sample data.
 
 ## Good to know
 
-- Version 2.10.0 was checked on a real M7 8K for reading only. Writing settings was tested with a simulated mouse, and Cross-Screen has not been tested with two PCs yet. The [verification notes](docs/verification.md) have the details. Keep an exported backup of your profile.
+- Version 2.10 was checked on a real M7 8K for reading only. Writing settings was tested with a simulated mouse, and Cross-Screen was tested with two simulated PCs. The [verification notes](docs/verification.md) have the details. Keep an exported backup of your profile.
 - The suite cannot stop the mouse from charging. Battery protection tells you when to unplug it.
 - Firmware updates are left out on purpose, because a failed one can disable a mouse or receiver.
 - It collects no data. It goes online only when you choose **Check for updates**, and Cross-Screen uses only your local network. See [Files, privacy and uninstall](docs/data.md).

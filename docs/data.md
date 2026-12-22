@@ -30,9 +30,13 @@ Aim Lab can open the RawAccel download page in your browser when you ask for it.
 | `workspace-v4.bin`, `sidebar-v1.bin`, `appearance.ini` | Workspaces, sidebar and theme |
 | `before-P….json` | Automatic backups made before a restore |
 | `aim-runs-v2.bin`, `m7_aim_calib.json`, `rawaccel_m7_settings.json` | Aim Lab history, calibration and the RawAccel curve |
-| `cross_config.json` | Cross-Screen settings and paired computers |
+| `cross_config.json` | Cross-Screen settings, the ID of this computer and paired computers |
 
-Some of these appear only after you use the feature. Drafts and the record of the last apply are stored in the same folder. Keep `cross_config.json` private, because it holds the keys of your paired computers.
+Some of these appear only after you use the feature. Drafts and the record of the last apply are stored in the same folder.
+
+If a file is damaged, the app keeps it as `<name>.unreadable-1` and starts a new one. If another program is using a file, the app leaves it alone and tells you that changes are not saved.
+
+ Keep `cross_config.json` private, because it holds the keys of your paired computers.
 
 ## Uninstall
 

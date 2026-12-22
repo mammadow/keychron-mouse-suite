@@ -1,18 +1,31 @@
-# Verification of version 2.10.0
+# Verification of version 2.10
 
 This page lists what was tested before the release, how, and what is still open. The open items are under [Still to verify on hardware](#still-to-verify-on-hardware).
 
 No changes were applied to a physical mouse during these checks.
 
-| Build | core_tests | win_icon_tests |
-| --- | --- | --- |
-| MinGW Debug | Passed | Passed |
-| MinGW Release (portable package) | Passed | Passed |
-| MSVC Release | Passed | Passed |
+| Build | core_tests | win_icon_tests | cross_tests | tray_tests |
+| --- | --- | --- | --- | --- |
+| MinGW Debug | Passed | Passed | Passed | Passed |
+| MinGW Release (portable package) | Passed | Passed | Passed | Passed |
+| MSVC Release | Passed | Passed | Passed | Passed |
 
 The MinGW release UI was launched twice with a separate application data folder. The first launch selected the 400 DPI preset and returned to Overview. The second launch displayed 400 in the DPI editor and one pending change. The connected mouse reported 1600 DPI. The test did not exercise Apply. The final build recovered the 400 DPI draft with one pending change.
 
-## Latest round
+## Version 2.10.1
+
+These checks cover the changes listed under 2.10.1 in the [changelog](../CHANGELOG.md). No physical mouse was written to and no second PC was used.
+
+- All source files were checked with cppcheck, clang-tidy, the GCC analyzer and MSVC `/analyze`, and the risky parts were read by hand.
+- `cross_tests` runs two copies of the real Cross-Screen engine over the loopback address. It covers pairing, restarts, removed pairings, crossing, held keys, broken connections, the clipboard and files. Input, hooks and the clipboard are replaced, so it does not show how two real desktops behave.
+- `tray_tests` runs the real tray code with a simulated mouse. It covers Auto-Switch, failed changes and a settings file that is damaged or in use.
+- `win_icon_tests` also checks that unreadable settings files are never replaced.
+- Each fix for Cross-Screen and the tray was undone once to confirm that a test fails without it.
+- The configurator was started with damaged files and with files in use, on a hidden desktop. Every original file was still there afterward.
+- The test programs and 14 interface suites also ran under AddressSanitizer without a report. The parsers for profile, library, macro pack and Cross-Screen files were fuzzed.
+- Banner text was drawn in memory at 100 to 500% scaling. It was not checked on a high-resolution screen.
+
+## Version 2.10.0, last round
 
 These checks cover the restore, Last apply, macro, Aim Lab, Cross-Screen and accessibility work. The interface tests used a hidden desktop and separate copies of the settings folder. Every test that wrote settings used a simulated mouse, so nothing was written to a real one.
 
@@ -84,7 +97,7 @@ The separate runs showed a 14.5% startup increase, prompting the alternating tes
 - Verify individual and batch writes against a recorded baseline. Compare every group, button and macro after restore. Interrupt between groups, reconnect and check that no stale edit is applied automatically.
 - Exercise profile changes during edits and writes, overlapping Auto-Switch rules, old tray compatibility, sleep, wake, wired and receiver links, two identical devices and re-pairing.
 - Keep hardware DPI trials disabled. Verify timed revert, cancellation, Keep and restart recovery on a dedicated, uniquely identifiable wired mouse before qualifying its model and firmware. Check the original and proposed settings independently after each interruption.
-- Test Cross-Screen handoff on two PCs. Listen to every page with a screen reader, use a real high contrast theme, and move the window between monitors with different scaling.
+- Test Cross-Screen on two physical PCs. Listen to every page with a screen reader, use a real high contrast theme, and move the window between monitors with different scaling.
 - Repeat migration with additional real user libraries and measure true cold starts on lower-powered systems.
 - Block release on wrong-target writes, silent loss of drafts, inaccessible core actions or failure of left-click protection.
 

@@ -28,7 +28,7 @@ body:
     attributes:
       label: Keychron Mouse Suite version
       description: It is the last heading in the tray menu.
-      placeholder: "2.10.0"
+      placeholder: "2.10.1"
     validations:
       required: true
 

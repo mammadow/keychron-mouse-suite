@@ -36,7 +36,7 @@ The sidebar shows the mouse and its battery, and the five onboard profiles. Clic
 
 - Lift-off distance of 0.7, 1.0 or 2.0 mm, Motion Sync, Angle Snapping, Ripple Control and reverse scrolling.
 - 20K FPS mode is on the DPI page. The sensor scans faster and the battery drains faster.
-- Sensor angle from −90° to +90° on mice that support it. A profile file can restore angles from −30° to +30°.
+- Sensor angle from −90° to +90° on mice that support it.
 - Debounce from 0 to 20 ms, for all buttons or for each one.
 - Sleep after 1 to 240 minutes, stronger wireless mode and the battery light.
 - Scroll boost, horizontal scrolling with **Shift** and the wheel, and a scroll guard that ignores accidental reversals.
@@ -94,7 +94,7 @@ Each macro has its own undo history until you close the app. **Undo** also bring
 
 Choose an app and the profile it should use. You can have up to 32 rules. They run from top to bottom and the first match wins. **Ctrl+Up** and **Ctrl+Down** move a rule. A rule that never runs, because an earlier one matches the same app, is marked.
 
-**Restore default when leaving a matched app** returns to the default profile. The rules run in the tray, so it must be running. They keep working after you close the configurator.
+**Restore default when leaving a matched app** returns to the default profile. The rules run in the tray, so it must be running. They keep working after you close the configurator. If you change the profile on the mouse, it stays until you open another app that has a rule or a default profile.
 
 The page also holds up to 12 shortcuts for apps and web addresses.
 
@@ -110,16 +110,16 @@ The page also holds up to 12 shortcuts for apps and web addresses.
 
 ## Cross-Screen
 
-Cross-Screen moves your pointer and keyboard to another Windows PC on the same network. Both PCs need the suite. It has not been tested with two physical PCs yet.
+Cross-Screen moves your pointer and keyboard to another Windows PC on the same network. Both PCs need the suite. It was tested with two simulated PCs, but not with two physical ones yet.
 
 1. Open the **Cross-Screen** page on both PCs. The network part starts only when this page is opened.
 2. Choose the other computer from the list, or enter its address, and choose **Connect**.
-3. Enter the 6-digit PIN that the other PC shows. Later connections use the stored key.
+3. Enter the 6-digit PIN that the other PC shows. Later connections use the stored key, also after a restart. To pair again, remove the computer from the list on one of them.
 4. Under **Monitor layout**, drag the other computer to the side where it stands. You can also use the arrow keys. **Delete** turns edge crossing off.
 
-Move the pointer over that edge to control the other PC. **Hold Ctrl to Cross** prevents accidental crossings. **Ctrl+Alt+S** jumps to the other PC, **Ctrl+Alt+Esc** returns, and **Ctrl+Alt+C** sends the clipboard.
+Move the pointer over that edge to control the other PC. The pointer does not cross while you hold a mouse button. **Hold Ctrl to Cross** prevents accidental crossings. **Ctrl+Alt+S** jumps to the other PC, **Ctrl+Alt+Esc** or **Pause** returns, and **Ctrl+Alt+C** sends the clipboard.
 
-It transfers up to 4 MB of clipboard content and files up to 512 MB. Received files go to `Downloads\KeychronCross`. Windows treats them as files from another computer and may warn before opening them.
+It transfers up to 4 MB of clipboard content and files up to 512 MB. Automatic clipboard sharing skips text that a password manager marks as private. Received files go to `Downloads\KeychronCross`. Windows treats them as files from another computer and may warn before opening them.
 
 If the PCs do not find each other, allow the app through the Windows firewall for private networks. It uses UDP port 47470 and TCP port 47471.
 

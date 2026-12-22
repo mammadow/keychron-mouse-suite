@@ -2,6 +2,33 @@
 
 All notable changes to **Keychron Mouse Suite** are documented in this file.
 
+## [2.10.1] - 2026-12-23
+
+If you use Cross-Screen, update both computers and pair them once more.
+
+### Added
+- A message on screen when a profile, DPI or polling rate change that you asked the tray for did not work, with the reason. It appears even when the on-screen banner is turned off.
+- The configurator asks before it closes when macros, profile names or app rules could not be saved, and saves them when Windows shuts down.
+- Test programs for Cross-Screen, with two simulated computers, and for the tray, with a simulated mouse.
+
+### Changed
+- When Auto-Switch reaches an app with a rule, it applies that profile even if you changed the profile on the mouse since the last switch.
+- Cross-Screen: **Pause** returns to your own computer from anywhere. The pointer does not cross while you hold a mouse button. Automatic clipboard sharing skips text that a password manager marks as private.
+
+### Fixed
+- Settings files that are damaged or in use when the app starts being replaced by empty ones. This could lose the whole macro library. A damaged file is now kept beside the new one, and a file in use is left alone.
+- Cross-Screen pairings being lost after every restart, and changing a setting overwriting the stored keys.
+- Cross-Screen keys and mouse buttons staying pressed on one of the computers, and its shortcuts not working while you control the other one.
+- Cross-Screen blocking the pointer while it sends a file, and reporting refused or failed files as sent.
+- Cross-Screen not noticing a lost connection, not offering a new PIN after the other computer removed the pairing, and staying connected after you removed it here.
+- Profile files limiting the sensor angle to 30°. They now restore the full range of 90° in both directions.
+- Long text missing from the on-screen banner at display scaling of 200% and more.
+- `keychron-battery` cutting off its output at the first letter outside the English alphabet, for example in a folder name.
+
+### Verified
+- MinGW Debug, MinGW Release and MSVC Release built without warnings and passed all four test programs. The same programs and 14 interface suites also ran under AddressSanitizer without a report.
+- The interface and the tray were tested with a simulated mouse. No settings were written to a physical one, and Cross-Screen was not tested with two physical PCs. Details are in the [verification notes](docs/verification.md).
+
 ## [2.10.0] - 2026-12-22
 
 ### Added
