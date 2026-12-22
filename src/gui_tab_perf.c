@@ -1649,7 +1649,7 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         InvalidateRect(kc_t1(app, IDC_DPI_STAGE_0 + st), NULL, FALSE);
         return true;
     }
-    if (id == IDOK && (code == 0 || code == BN_CLICKED)) {
+    if (id == IDOK && code == BN_CLICKED) {
         HWND foc = GetFocus();
         HWND ed_x = kc_t1(app, IDC_DPI_EDIT);
         HWND ed_y = kc_t1(app, IDC_DPI_Y_EDIT);
@@ -1943,9 +1943,9 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
     }
     if (id == IDC_CHK_LEFTLOCK && code == BN_CLICKED) {
         app->library.left_click_lock = SendMessageW(kc_t2(app, IDC_CHK_LEFTLOCK), BM_GETCHECK, 0, 0) == BST_CHECKED;
-        kc_gui_save_library(&app->library);
+        bool saved = kc_gui_store_library(app);
         kc_gui_keys_sync(app);
-        kc_gui_show_toast(app, KC_TOAST_INFO,
+        if (saved) kc_gui_show_toast(app, KC_TOAST_INFO,
                           app->library.left_click_lock ? L"Left-click configuration locked."
                                                        : L"Left-click configuration unlocked.");
         return true;
@@ -2033,18 +2033,18 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         app->library.scroll_enhance.enabled = SendMessageW(kc_t2(app, IDC_SCR_ENH_CHK), BM_GETCHECK, 0, 0) == BST_CHECKED;
         app->library.scroll_enhance.shift_hscroll = SendMessageW(kc_t2(app, IDC_SCR_SHIFT_H), BM_GETCHECK, 0, 0) == BST_CHECKED;
         app->library.scroll_enhance.sw_scroll_guard = SendMessageW(kc_t2(app, IDC_SCR_SW_GUARD), BM_GETCHECK, 0, 0) == BST_CHECKED;
-        kc_gui_save_library(&app->library);
+        bool saved = kc_gui_store_library(app);
         kc_gui_notify_tray_reload();
         EnableWindow(kc_t2(app, IDC_SCR_SPD_CB), app->library.scroll_enhance.enabled);
         EnableWindow(kc_t2(app, IDC_SCR_SHIFT_H), app->library.scroll_enhance.enabled);
-        kc_gui_set_status(app, L"Saved software scroll settings to tray.");
+        if (saved) kc_gui_set_status(app, L"Saved software scroll settings to tray.");
         return true;
     }
     if (id == IDC_SCR_SPD_CB && code == CBN_SELCHANGE) {
         int sel = (int)SendMessageW(kc_t2(app, IDC_SCR_SPD_CB), CB_GETCURSEL, 0, 0);
         if (sel >= 0 && sel <= 8) {
             app->library.scroll_enhance.speed_x10 = (uint8_t)(10 + sel * 5);
-            kc_gui_save_library(&app->library);
+            (void)kc_gui_store_library(app);
             kc_gui_notify_tray_reload();
         }
         return true;
@@ -2098,10 +2098,12 @@ bool kc_gui_perf_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
         if (sel >= 0 && sel <= 8) {
             app->library.scroll_enhance.speed_x10 = (uint8_t)(10 + sel * 5);
         }
-        kc_gui_save_library(&app->library);
+        bool saved = kc_gui_store_library(app);
         kc_gui_notify_tray_reload();
-        kc_gui_set_status(app, L"Saved Scroll Boost & Guard settings to tray.");
-        kc_gui_show_toast(app, KC_TOAST_OK, L"Scroll settings saved.");
+        if (saved) {
+            kc_gui_set_status(app, L"Saved Scroll Boost & Guard settings to tray.");
+            kc_gui_show_toast(app, KC_TOAST_OK, L"Scroll settings saved.");
+        }
         return true;
     }
     if (id == IDC_SLEEP_EDIT && code == EN_KILLFOCUS) {

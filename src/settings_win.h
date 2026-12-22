@@ -61,6 +61,17 @@ void kc_autostart_migrate_at(const wchar_t *run_subkey,
                              uint16_t pid,
                              int interface_num);
 
+/** What reading a local file found. */
+typedef enum kc_file_state {
+    KC_FILE_OK = 0,
+    KC_FILE_MISSING,
+    KC_FILE_BUSY, /* It exists, but another program holds it or it may not be read. */
+    KC_FILE_BAD   /* It exists, but it is empty, too large or not in the expected format. */
+} kc_file_state_t;
+
+/** Read a whole file into a new buffer with a zero byte after it. Waits a moment for a file that is briefly locked. */
+kc_file_state_t kc_read_file_w(const wchar_t *path, size_t max_bytes, char **out_buf, size_t *out_len);
+
 /** Write UTF-8 payload atomically using a temporary file and Write-Through rename. */
 bool kc_write_file_atomic_w(const wchar_t *path, const char *data, size_t len);
 
@@ -76,6 +87,9 @@ bool kc_appearance_save_win(const kc_appearance_t *look);
 
 /** Load/save shared M7 library, profile names & Assist app rules under %APPDATA%\KeychronMouseSuite\m7_config.json (with legacy migration). */
 bool kc_m7_config_load_win(kc_m7_macro_library_t *out_lib);
+/** Like kc_m7_config_load_win, but tells a new library (KC_FILE_MISSING) from one that could not be read. */
+kc_file_state_t kc_m7_config_read_win(kc_m7_macro_library_t *out_lib);
+/** Fails instead of writing over a library file this program has not been able to read. */
 bool kc_m7_config_save_win(const kc_m7_macro_library_t *lib);
 
 /** Load/record/clear battery discharge CSV ring buffer under %APPDATA%\KeychronMouseSuite\battery_history.csv. */

@@ -71,44 +71,6 @@ void kc_gui_wide_to_utf8(const wchar_t *wide, char *out, size_t out_bytes) {
     out[0] = '\0';
 }
 
-static bool kc_gui_read_file_utf8(const wchar_t *path, char **out_buf, size_t *out_len) {
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    LARGE_INTEGER sz;
-    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (LONGLONG)KC_GUI_MAX_JSON_BYTES) {
-        CloseHandle(h);
-        return false;
-    }
-    size_t len = (size_t)sz.QuadPart;
-    char *buf = (char *)malloc(len + 1U);
-    if (!buf) {
-        CloseHandle(h);
-        return false;
-    }
-    size_t total_rd = 0U;
-    while (total_rd < len) {
-        DWORD chunk = 0U;
-        if (!ReadFile(h, buf + total_rd, (DWORD)(len - total_rd), &chunk, NULL) || chunk == 0U) {
-            CloseHandle(h);
-            free(buf);
-            return false;
-        }
-        total_rd += (size_t)chunk;
-    }
-    CloseHandle(h);
-    buf[total_rd] = '\0';
-    *out_buf = buf;
-    *out_len = total_rd;
-    return true;
-}
-
-bool kc_gui_load_library(kc_m7_macro_library_t *out_lib) {
-    return kc_m7_config_load_win(out_lib);
-}
-
 bool kc_gui_save_library(const kc_m7_macro_library_t *lib) {
     return kc_m7_config_save_win(lib);
 }
@@ -164,7 +126,7 @@ bool kc_gui_import_profile_dialog(HWND owner, kc_m7_profile_snapshot_t *out_snap
 
     char *buf = NULL;
     size_t len = 0U;
-    if (!kc_gui_read_file_utf8(file, &buf, &len)) {
+    if (kc_read_file_w(file, KC_GUI_MAX_JSON_BYTES, &buf, &len) != KC_FILE_OK) {
         kc_pop_message(owner, L"Could not read selected file.", L"Import failed", MB_OK | MB_ICONERROR);
         return false;
     }
@@ -275,7 +237,7 @@ bool kc_gui_import_macro_pack_dialog(HWND owner, kc_m7_macro_pack_t *out_pack) {
 
     char *buf = NULL;
     size_t len = 0U;
-    if (!kc_gui_read_file_utf8(file, &buf, &len)) {
+    if (kc_read_file_w(file, KC_GUI_MAX_JSON_BYTES, &buf, &len) != KC_FILE_OK) {
         kc_pop_message(owner, L"Could not read selected macro pack file.", L"Import failed", MB_OK | MB_ICONERROR);
         return false;
     }

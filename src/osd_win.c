@@ -661,7 +661,7 @@ static void kc_osd_draw_text_2x(kc_osd_t *osd,
     }
     int sw = box_w * 2;
     int sh = box_h * 2;
-    if (sw > 1024 || sh > 256) {
+    if (sw > 4096 || sh > 512) { /* 380 px wide at 500% scaling, drawn at twice the size */
         return;
     }
 

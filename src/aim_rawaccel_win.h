@@ -2,6 +2,7 @@
 #define KEYCHRON_AIM_RAWACCEL_WIN_H
 
 #include "aim_calib.h"
+#include "settings_win.h"
 
 #include <windows.h>
 #include <stdbool.h>
@@ -29,6 +30,9 @@ bool kc_ra_apply_via_writer(const wchar_t *writer_path,
                             wchar_t err[192]);
 
 bool kc_aim_load_persist(kc_aim_persist_t *out);
+/** Like kc_aim_load_persist, but tells "nothing saved yet" (KC_FILE_MISSING) from a file that could not be read. */
+kc_file_state_t kc_aim_read_persist(kc_aim_persist_t *out);
+/** Fails instead of writing over a file this program has not been able to read. */
 bool kc_aim_save_persist(const kc_aim_persist_t *st);
 
 #endif /* KEYCHRON_AIM_RAWACCEL_WIN_H */

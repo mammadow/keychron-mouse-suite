@@ -6,6 +6,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
 #include <shlobj.h>
@@ -23,6 +24,11 @@
 #define KC_CROSS_AUTH_FAIL_MAX  5U
 #define KC_CROSS_LOCKOUT_MS     60000ULL
 #define KC_CROSS_HANDSHAKE_MS   10000ULL
+#define KC_CROSS_ADDRESS_MS     15000ULL
+
+#ifndef TCP_MAXRT
+#define TCP_MAXRT 5
+#endif
 
 typedef enum kc_cross_auth_phase {
     KC_CAUTH_NONE = 0,
@@ -33,6 +39,13 @@ typedef enum kc_cross_auth_phase {
     KC_CAUTH_CHAL_SENT_RESP = 5,
     KC_CAUTH_AUTHENTICATED = 6
 } kc_cross_auth_phase_t;
+
+typedef enum kc_cross_file_tx {
+    KC_CROSS_FILE_IDLE = 0,
+    KC_CROSS_FILE_SENDING,
+    KC_CROSS_FILE_REFUSED,
+    KC_CROSS_FILE_SENT /* waiting for the answer */
+} kc_cross_file_tx_t;
 
 typedef NTSTATUS (WINAPI *kc_bcrypt_gen_random_fn)(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, ULONG);
 
@@ -117,6 +130,7 @@ struct kc_cross_engine {
     uint32_t pairing_secs_left;
     uint32_t auth_fail_count;
     ULONGLONG lockout_until_ms;
+    char repair_id[24]; /* the PC that refused our saved pairing; the next connection asks for a PIN */
 
     /* Async connect / disconnect requests processed by tcp_thread */
     bool has_pending_connect;
@@ -144,12 +158,14 @@ struct kc_cross_engine {
     DWORD last_clip_seq;
     bool has_pending_file_tx;
     wchar_t pending_file_tx[MAX_PATH];
+    kc_cross_file_tx_t file_tx;
 
     /* Active incoming file receive state (owned by tcp_thread) */
     HANDLE rx_file;
     wchar_t rx_file_path[MAX_PATH];
     uint64_t rx_file_total;
     uint64_t rx_file_done;
+    kc_cross_held_t rx_held; /* pressed here for the other PC (owned by tcp_thread) */
 
     /* Counters & status */
     uint64_t files_sent;
@@ -167,6 +183,8 @@ struct kc_cross_engine {
     int park_y;
     ULONGLONG last_edge_ms;
     ULONGLONG last_return_ms;
+    kc_cross_held_t tx_held;   /* pressed on the other PC for us */
+    uint8_t after_return[256]; /* used to come back, or held while doing so: ignored until released */
 };
 
 static kc_cross_engine_t *g_hook_eng = NULL;
@@ -306,6 +324,9 @@ bool kc_cross_config_load_win(kc_cross_config_t *out) {
         }
     }
     CloseHandle(f);
+    if (!ok) {
+        kc_cross_config_init(out);
+    }
     if (out->receive_dir[0] == '\0') {
         kc_cross_default_receive_dir(out->receive_dir);
     }
@@ -438,6 +459,8 @@ static bool kc_cross_is_handshake_msg(uint8_t msg_type) {
     return (msg_type >= KC_CROSS_MSG_HELLO && msg_type <= KC_CROSS_MSG_AUTH_OK);
 }
 
+static void kc_cross_request_disconnect_locked(kc_cross_engine_t *eng, const char *reason);
+
 static bool kc_cross_send_frame(kc_cross_engine_t *eng, uint8_t msg_type, const void *payload, uint32_t len) {
     if (!eng) {
         return false;
@@ -504,8 +527,52 @@ static bool kc_cross_send_frame(kc_cross_engine_t *eng, uint8_t msg_type, const 
     }
     kc_secure_zero(enc_key, sizeof(enc_key));
     kc_secure_zero(mac_key, sizeof(mac_key));
+    if (!ok && s != INVALID_SOCKET) {
+        /* Part of a frame may be out, so nothing sent after it could be read. */
+        EnterCriticalSection(&eng->lock);
+        if (eng->peer_sock == s) {
+            kc_cross_request_disconnect_locked(eng, "Connection lost");
+        }
+        LeaveCriticalSection(&eng->lock);
+    }
     LeaveCriticalSection(&eng->send_lock);
     return ok;
+}
+
+/* A pointer move that waits is extended instead of queued again. */
+static bool kc_cross_merge_move_locked(kc_cross_engine_t *eng, const uint8_t *move) {
+    if (eng->tx_count == 0U) {
+        return false;
+    }
+    kc_cross_tx_item_t *last = &eng->tx_q[(eng->tx_tail + KC_CROSS_TX_QUEUE_CAP - 1U) % KC_CROSS_TX_QUEUE_CAP];
+    if (last->msg_type != KC_CROSS_MSG_MOUSE_MOVE) {
+        return false;
+    }
+    int dx = kc_cross_rd_i16_le(last->data) + kc_cross_rd_i16_le(move);
+    int dy = kc_cross_rd_i16_le(last->data + 2U) + kc_cross_rd_i16_le(move + 2U);
+    if (dx < INT16_MIN || dx > INT16_MAX || dy < INT16_MIN || dy > INT16_MAX) {
+        return false;
+    }
+    kc_cross_i16_le(last->data, (int16_t)dx);
+    kc_cross_i16_le(last->data + 2U, (int16_t)dy);
+    return true;
+}
+
+/* Makes room by dropping the oldest move. Only without any does a click or key go. */
+static void kc_cross_drop_one_locked(kc_cross_engine_t *eng) {
+    size_t at = 0U;
+    for (size_t i = 0U; i < eng->tx_count; ++i) {
+        if (eng->tx_q[(eng->tx_head + i) % KC_CROSS_TX_QUEUE_CAP].msg_type == KC_CROSS_MSG_MOUSE_MOVE) {
+            at = i;
+            break;
+        }
+    }
+    for (; at > 0U; --at) {
+        eng->tx_q[(eng->tx_head + at) % KC_CROSS_TX_QUEUE_CAP] =
+            eng->tx_q[(eng->tx_head + at - 1U) % KC_CROSS_TX_QUEUE_CAP];
+    }
+    eng->tx_head = (eng->tx_head + 1U) % KC_CROSS_TX_QUEUE_CAP;
+    eng->tx_count--;
 }
 
 static void kc_cross_enqueue_small(kc_cross_engine_t *eng, uint8_t msg_type, const void *data, uint32_t len) {
@@ -513,11 +580,11 @@ static void kc_cross_enqueue_small(kc_cross_engine_t *eng, uint8_t msg_type, con
         return;
     }
     EnterCriticalSection(&eng->lock);
-    if (eng->state >= KC_CROSS_CONNECTED || msg_type == KC_CROSS_MSG_EDGE_RETURN) {
+    bool merged = msg_type == KC_CROSS_MSG_MOUSE_MOVE && len == 4U && data &&
+                  kc_cross_merge_move_locked(eng, (const uint8_t *)data);
+    if (!merged && eng->state >= KC_CROSS_CONNECTED) {
         if (eng->tx_count == KC_CROSS_TX_QUEUE_CAP) {
-            /* Drop oldest mouse move to avoid starving clicks/keys */
-            eng->tx_head = (eng->tx_head + 1U) % KC_CROSS_TX_QUEUE_CAP;
-            eng->tx_count--;
+            kc_cross_drop_one_locked(eng);
         }
         kc_cross_tx_item_t *it = &eng->tx_q[eng->tx_tail];
         it->msg_type = msg_type;
@@ -530,6 +597,28 @@ static void kc_cross_enqueue_small(kc_cross_engine_t *eng, uint8_t msg_type, con
     }
     LeaveCriticalSection(&eng->lock);
     SetEvent(eng->tx_wake);
+}
+
+/* Releases on the other PC what is still held there for us. */
+static void kc_cross_release_remote_locked(kc_cross_engine_t *eng) {
+    kc_cross_press_t press;
+    while (kc_cross_held_pop(&eng->tx_held, &press)) {
+        if (press.button != 0U) {
+            uint8_t bp[3] = {press.button, 0U, 0U};
+            kc_cross_enqueue_small(eng, KC_CROSS_MSG_MOUSE_BTN, bp, 3U);
+        } else {
+            uint8_t kp[6];
+            kc_cross_u16_le(kp, press.vk);
+            kc_cross_u16_le(kp + 2U, press.scan);
+            kp[4] = 0U;
+            kp[5] = press.ext ? 1U : 0U;
+            kc_cross_enqueue_small(eng, KC_CROSS_MSG_KEY_EVENT, kp, 6U);
+            /* Its repeats must not type here. Modifiers may go on working on this PC. */
+            if (!kc_cross_is_modifier(press.vk)) {
+                eng->after_return[press.vk] = 1U;
+            }
+        }
+    }
 }
 
 static bool kc_cross_find_trusted_token_locked(const kc_cross_engine_t *eng,
@@ -572,19 +661,23 @@ static void kc_cross_store_trusted_locked(kc_cross_engine_t *eng,
             slot = (int)i;
             break;
         }
-        if (!eng->cfg.trusted[i].peer_id[0] && host && host[0] && ip && ip[0] &&
+    }
+    /* The same PC under an older ID. Until 2.10.0 the ID changed at every start. */
+    for (size_t i = 0U; slot < 0 && i < eng->cfg.trusted_count && i < KC_CROSS_MAX_TRUSTED; ++i) {
+        if (host && host[0] && ip && ip[0] &&
             _stricmp(eng->cfg.trusted[i].name, host) == 0 &&
             _stricmp(eng->cfg.trusted[i].addr, ip) == 0) {
             slot = (int)i;
-            break;
         }
     }
     if (slot < 0) {
-        if (eng->cfg.trusted_count < KC_CROSS_MAX_TRUSTED) {
-            slot = (int)eng->cfg.trusted_count++;
-        } else {
-            slot = 0;
+        if (eng->cfg.trusted_count >= KC_CROSS_MAX_TRUSTED) {
+            /* Full: the oldest pairing goes. */
+            memmove(&eng->cfg.trusted[0], &eng->cfg.trusted[1],
+                    (KC_CROSS_MAX_TRUSTED - 1U) * sizeof(eng->cfg.trusted[0]));
+            eng->cfg.trusted_count = KC_CROSS_MAX_TRUSTED - 1U;
         }
+        slot = (int)eng->cfg.trusted_count++;
     }
     snprintf(eng->cfg.trusted[slot].peer_id, sizeof(eng->cfg.trusted[slot].peer_id), "%s",
              peer_id ? peer_id : "");
@@ -643,6 +736,8 @@ static void kc_cross_close_peer_socket_locked(kc_cross_engine_t *eng, const char
     eng->tx_head = 0U;
     eng->tx_tail = 0U;
     eng->tx_count = 0U;
+    kc_cross_release_remote_locked(eng); /* nothing can be sent any more: this only forgets them */
+    eng->file_tx = KC_CROSS_FILE_IDLE;
     for (size_t i = 0U; i < eng->peer_count; ++i) {
         eng->peers[i].connected = false;
     }
@@ -660,6 +755,16 @@ static void kc_cross_record_auth_fail_locked(kc_cross_engine_t *eng, const char 
     } else {
         kc_cross_close_peer_socket_locked(eng, reason);
     }
+}
+
+/* The other PC ended the connection when it was shown our saved pairing: it forgot this PC. */
+static const char *kc_cross_note_refused_locked(kc_cross_engine_t *eng, const char *otherwise) {
+    if (!eng->peer_is_initiator || eng->auth_phase != KC_CAUTH_CHAL_SENT_RESP ||
+        eng->conn_peer_id[0] == '\0' || eng->disconnect_requested) {
+        return otherwise;
+    }
+    snprintf(eng->repair_id, sizeof(eng->repair_id), "%s", eng->conn_peer_id);
+    return "The other PC no longer knows this one. Connect again to pair with a new PIN";
 }
 
 static void kc_cross_request_disconnect_locked(kc_cross_engine_t *eng, const char *reason) {
@@ -731,6 +836,17 @@ static bool kc_cross_detect_local_ip(char out_ip[48]) {
 
 /* ==================== Low-level GUI-Thread Input Hooks ==================== */
 
+/* A drag or a text selection must not end on the other PC. */
+static bool kc_cross_button_held(void) {
+    static const int buttons[] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};
+    for (size_t i = 0U; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
+        if ((GetAsyncKeyState(buttons[i]) & 0x8000) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static LRESULT CALLBACK kc_cross_mouse_hook(int nCode, WPARAM wParam, LPARAM lParam) {
     kc_cross_engine_t *eng = g_hook_eng;
     if (nCode == HC_ACTION && eng && lParam) {
@@ -757,7 +873,7 @@ static LRESULT CALLBACK kc_cross_mouse_hook(int nCode, WPARAM wParam, LPARAM lPa
 
         if (!active) {
             if (wParam == WM_MOUSEMOVE && dir != KC_CROSS_DIR_OFF &&
-                (now - eng->last_return_ms) > 350U) {
+                (now - eng->last_return_ms) > 350U && !kc_cross_button_held()) {
                 int vs_l = GetSystemMetrics(SM_XVIRTUALSCREEN);
                 int vs_t = GetSystemMetrics(SM_YVIRTUALSCREEN);
                 int vs_w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
@@ -788,6 +904,8 @@ static LRESULT CALLBACK kc_cross_mouse_hook(int nCode, WPARAM wParam, LPARAM lPa
                     eng->active_remote = true;
                     eng->state = KC_CROSS_REMOTE_ACTIVE;
                     eng->last_edge_ms = now;
+                    eng->receiving_remote = false;
+                    memset(eng->after_return, 0, sizeof(eng->after_return));
                     kc_cross_set_event_locked(eng, "Cursor moved to remote PC");
                     LeaveCriticalSection(&eng->lock);
 
@@ -823,7 +941,7 @@ static LRESULT CALLBACK kc_cross_mouse_hook(int nCode, WPARAM wParam, LPARAM lPa
             int vs_t = GetSystemMetrics(SM_YVIRTUALSCREEN);
             int vs_w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
             int vs_h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            if ((now - eng->last_edge_ms) > 350U && dir != KC_CROSS_DIR_OFF) {
+            if ((now - eng->last_edge_ms) > 350U && dir != KC_CROSS_DIR_OFF && eng->tx_held.buttons == 0U) {
                 if (dir == KC_CROSS_DIR_RIGHT && eng->remote_x < -8) {
                     bounced_back = true;
                     local_ret_x = vs_l + vs_w - 8;
@@ -848,6 +966,7 @@ static LRESULT CALLBACK kc_cross_mouse_hook(int nCode, WPARAM wParam, LPARAM lPa
             if (eng->remote_y >= (int)peer_h) eng->remote_y = (int)peer_h - 1;
 
             if (bounced_back) {
+                kc_cross_release_remote_locked(eng);
                 eng->active_remote = false;
                 eng->state = KC_CROSS_CONNECTED;
                 eng->last_return_ms = now;
@@ -866,7 +985,6 @@ static LRESULT CALLBACK kc_cross_mouse_hook(int nCode, WPARAM wParam, LPARAM lPa
             kc_cross_enqueue_small(eng, KC_CROSS_MSG_MOUSE_MOVE, mv, 4U);
             return 1;
         }
-        LeaveCriticalSection(&eng->lock);
 
         if (wParam == WM_LBUTTONDOWN || wParam == WM_LBUTTONUP ||
             wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP ||
@@ -880,9 +998,17 @@ static LRESULT CALLBACK kc_cross_mouse_hook(int nCode, WPARAM wParam, LPARAM lPa
             else if (wParam == WM_MBUTTONDOWN || wParam == WM_MBUTTONUP) bp[0] = 3U;
             else bp[0] = (HIWORD(ms->mouseData) == XBUTTON1) ? 4U : 5U;
             bp[1] = down ? 1U : 0U;
+            bool pressed_here = !down && (eng->tx_held.buttons & (1U << (bp[0] - 1U))) == 0U;
+            kc_cross_held_button(&eng->tx_held, bp[0], down);
+            LeaveCriticalSection(&eng->lock);
+            if (pressed_here) {
+                /* The press began on this PC, so the release belongs here too. */
+                return CallNextHookEx(eng->mouse_hook, nCode, wParam, lParam);
+            }
             kc_cross_enqueue_small(eng, KC_CROSS_MSG_MOUSE_BTN, bp, 3U);
             return 1;
         }
+        LeaveCriticalSection(&eng->lock);
         if (wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL) {
             uint8_t wp[4];
             wp[0] = (wParam == WM_MOUSEHWHEEL) ? 1U : 0U;
@@ -902,27 +1028,63 @@ static LRESULT CALLBACK kc_cross_key_hook(int nCode, WPARAM wParam, LPARAM lPara
         if ((kb->flags & LLKHF_INJECTED) != 0U) {
             return CallNextHookEx(eng->key_hook, nCode, wParam, lParam);
         }
-        EnterCriticalSection(&eng->lock);
-        bool active = (eng->state == KC_CROSS_REMOTE_ACTIVE && eng->active_remote && eng->cfg.kb_mouse_enabled);
-        LeaveCriticalSection(&eng->lock);
-        if (!active) {
-            return CallNextHookEx(eng->key_hook, nCode, wParam, lParam);
-        }
         bool down = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
-        /* Escape hatch: Pause key or Ctrl+Alt+Esc immediately returns to local PC */
-        bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-        bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-        if (down && (kb->vkCode == VK_PAUSE || (kb->vkCode == VK_ESCAPE && ctrl && alt))) {
-            kc_cross_engine_toggle_remote(eng, 0);
+        bool ext = (kb->flags & LLKHF_EXTENDED) != 0U;
+        uint16_t vk = (uint16_t)kb->vkCode;
+        EnterCriticalSection(&eng->lock);
+        if (vk < 256U && eng->after_return[vk] != 0U) {
+            if (!down) {
+                eng->after_return[vk] = 0U;
+            }
+            LeaveCriticalSection(&eng->lock);
             return 1;
         }
-        uint8_t kp[6];
-        kc_cross_u16_le(kp, (uint16_t)kb->vkCode);
-        kc_cross_u16_le(kp + 2U, (uint16_t)kb->scanCode);
-        kp[4] = down ? 1U : 0U;
-        kp[5] = ((kb->flags & LLKHF_EXTENDED) != 0U) ? 1U : 0U;
-        kc_cross_enqueue_small(eng, KC_CROSS_MSG_KEY_EVENT, kp, 6U);
-        return 1;
+        bool active = (eng->state == KC_CROSS_REMOTE_ACTIVE && eng->active_remote && eng->cfg.kb_mouse_enabled);
+        if (!active) {
+            LeaveCriticalSection(&eng->lock);
+            return CallNextHookEx(eng->key_hook, nCode, wParam, lParam);
+        }
+        /* The keys that are sent on never reach Windows here, so tx_held is asked as well. */
+        kc_cross_local_keys_t local = {
+            (GetAsyncKeyState((int)vk) & 0x8000) != 0,
+            (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0,
+            (GetAsyncKeyState(VK_MENU) & 0x8000) != 0,
+        };
+        kc_cross_route_t route = kc_cross_route_key(&eng->tx_held, &local, vk, (uint16_t)kb->scanCode, ext, down);
+        if (route >= KC_CROSS_ROUTE_RETURN && vk < 256U) {
+            eng->after_return[vk] = 1U;
+        }
+        LeaveCriticalSection(&eng->lock);
+
+        switch (route) {
+            case KC_CROSS_ROUTE_SEND: {
+                uint8_t kp[6];
+                kc_cross_u16_le(kp, vk);
+                kc_cross_u16_le(kp + 2U, (uint16_t)kb->scanCode);
+                kp[4] = down ? 1U : 0U;
+                kp[5] = ext ? 1U : 0U;
+                kc_cross_enqueue_small(eng, KC_CROSS_MSG_KEY_EVENT, kp, 6U);
+                return 1;
+            }
+            case KC_CROSS_ROUTE_RETURN:
+                kc_cross_engine_toggle_remote(eng, 0);
+                return 1;
+            case KC_CROSS_ROUTE_CLIPBOARD:
+            case KC_CROSS_ROUTE_NEXT_HOST:
+            case KC_CROSS_ROUTE_PREV_HOST:
+                /* These take longer than a hook may, so the window does them. */
+                PostMessageW(eng->notify_hwnd, WM_HOTKEY,
+                             (WPARAM)(route == KC_CROSS_ROUTE_CLIPBOARD   ? KC_CROSS_HK_CLIPBOARD
+                                      : route == KC_CROSS_ROUTE_NEXT_HOST ? KC_CROSS_HK_NEXT_HOST
+                                                                          : KC_CROSS_HK_PREV_HOST), 0);
+                return 1;
+            case KC_CROSS_ROUTE_DROP:
+                return 1;
+            case KC_CROSS_ROUTE_LOCAL:
+            default:
+                break;
+        }
+        return CallNextHookEx(eng->key_hook, nCode, wParam, lParam);
     }
     return CallNextHookEx(eng ? eng->key_hook : NULL, nCode, wParam, lParam);
 }
@@ -951,6 +1113,9 @@ static void kc_cross_update_hooks_gui(kc_cross_engine_t *eng) {
             UnhookWindowsHookEx(eng->key_hook);
             eng->key_hook = NULL;
         }
+        EnterCriticalSection(&eng->lock);
+        memset(eng->after_return, 0, sizeof(eng->after_return));
+        LeaveCriticalSection(&eng->lock);
     }
 }
 
@@ -972,6 +1137,33 @@ static void kc_cross_inject_mouse_btn(uint8_t btn, bool down) {
     SendInput(1U, &inp, sizeof(INPUT));
 }
 
+static void kc_cross_inject_key(uint16_t vk, uint16_t scan, bool ext, bool down) {
+    INPUT inp;
+    memset(&inp, 0, sizeof(inp));
+    inp.type = INPUT_KEYBOARD;
+    inp.ki.wVk = (WORD)vk;
+    inp.ki.wScan = (WORD)scan;
+    inp.ki.dwFlags = (down ? 0U : KEYEVENTF_KEYUP) | (ext ? KEYEVENTF_EXTENDEDKEY : 0U);
+    SendInput(1U, &inp, sizeof(INPUT));
+}
+
+/* Lets go of everything the other PC still holds here once it no longer controls this one:
+   it went back, the connection broke, or sharing was turned off. tcp_thread only, without the lock,
+   because SendInput may wait for the window's own hooks. */
+static void kc_cross_release_held_here(kc_cross_engine_t *eng) {
+    EnterCriticalSection(&eng->lock);
+    bool controlled = eng->receiving_remote && eng->cfg.kb_mouse_enabled;
+    LeaveCriticalSection(&eng->lock);
+    kc_cross_press_t press;
+    while (!controlled && kc_cross_held_pop(&eng->rx_held, &press)) {
+        if (press.button != 0U) {
+            kc_cross_inject_mouse_btn(press.button, false);
+        } else {
+            kc_cross_inject_key(press.vk, press.scan, press.ext, false);
+        }
+    }
+}
+
 static void kc_cross_write_motw(const wchar_t *wfull) {
     if (!wfull || !wfull[0]) {
         return;
@@ -989,6 +1181,15 @@ static void kc_cross_write_motw(const wchar_t *wfull) {
         WriteFile(h, k_motw, (DWORD)(sizeof(k_motw) - 1U), &wr, NULL);
         CloseHandle(h);
     }
+}
+
+static void kc_cross_refuse_file(kc_cross_engine_t *eng, const char *why) {
+    uint8_t no = 0U;
+    EnterCriticalSection(&eng->lock);
+    snprintf(eng->last_xfer_status, sizeof(eng->last_xfer_status), "%s", why);
+    LeaveCriticalSection(&eng->lock);
+    (void)kc_cross_send_frame(eng, KC_CROSS_MSG_FILE_ACK, &no, 1U);
+    kc_cross_notify_ui(eng);
 }
 
 static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const uint8_t *pl, uint32_t len) {
@@ -1052,6 +1253,12 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
         LeaveCriticalSection(&eng->lock);
 
         if (is_init) {
+            EnterCriticalSection(&eng->lock);
+            if (eng->repair_id[0] != '\0' && _stricmp(eng->repair_id, pid) == 0) {
+                has_tok = false; /* it refused the saved pairing, so ask for a new PIN */
+            }
+            eng->repair_id[0] = '\0';
+            LeaveCriticalSection(&eng->lock);
             if (has_tok) {
                 /* Mutual challenge: initiator proves possession of stored token over both nonces */
                 uint8_t tag[32];
@@ -1314,7 +1521,8 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
         bool should_save = false;
         EnterCriticalSection(&eng->lock);
         if (!eng->peer_is_initiator || pl[0] == 0U || len < 33U) {
-            kc_cross_record_auth_fail_locked(eng, (pl[0] == 0U) ? "Remote host rejected auth/PIN" : "Invalid server auth proof");
+            const char *why = (pl[0] == 0U) ? "Remote host rejected auth/PIN" : "Invalid server auth proof";
+            kc_cross_record_auth_fail_locked(eng, kc_cross_note_refused_locked(eng, why));
         } else {
             uint8_t expect_s[32];
             kc_cross_compute_mutual_tag(eng->pending_token, "KC-CROSS-S2C-V2",
@@ -1395,6 +1603,7 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
     }
 
     if (type == KC_CROSS_MSG_MOUSE_BTN && len >= 2U && allow_km) {
+        kc_cross_held_button(&eng->rx_held, pl[0], pl[1] != 0U);
         kc_cross_inject_mouse_btn(pl[0], pl[1] != 0U);
         return;
     }
@@ -1415,13 +1624,8 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
         uint16_t scan = kc_cross_rd_u16_le(pl + 2U);
         bool down = (pl[4] != 0U);
         bool ext = (pl[5] != 0U);
-        INPUT inp;
-        memset(&inp, 0, sizeof(inp));
-        inp.type = INPUT_KEYBOARD;
-        inp.ki.wVk = (WORD)vk;
-        inp.ki.wScan = (WORD)scan;
-        inp.ki.dwFlags = (down ? 0U : KEYEVENTF_KEYUP) | (ext ? KEYEVENTF_EXTENDEDKEY : 0U);
-        SendInput(1U, &inp, sizeof(INPUT));
+        kc_cross_held_key(&eng->rx_held, vk, scan, ext, down);
+        kc_cross_inject_key(vk, scan, ext, down);
         return;
     }
 
@@ -1441,8 +1645,10 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
         else if (side == KC_CROSS_DIR_BOTTOM) { y = t + h - 9; x = l + (int)(((uint32_t)norm * (uint32_t)w) / 10000U); }
         SetCursorPos(x, y);
         EnterCriticalSection(&eng->lock);
+        kc_cross_release_remote_locked(eng);
         eng->receiving_remote = true;
         eng->active_remote = false;
+        eng->state = KC_CROSS_CONNECTED;
         kc_cross_set_event_locked(eng, "Receiving remote input");
         LeaveCriticalSection(&eng->lock);
         kc_cross_notify_ui(eng);
@@ -1452,6 +1658,7 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
     if (type == KC_CROSS_MSG_EDGE_RETURN) {
         EnterCriticalSection(&eng->lock);
         if (eng->active_remote) {
+            kc_cross_release_remote_locked(eng);
             eng->active_remote = false;
             eng->state = KC_CROSS_CONNECTED;
             eng->last_return_ms = GetTickCount64();
@@ -1480,10 +1687,16 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
         return;
     }
 
-    if (type == KC_CROSS_MSG_FILE_BEGIN && len >= 10U && allow_file) {
+    if (type == KC_CROSS_MSG_FILE_BEGIN && !allow_file) {
+        kc_cross_refuse_file(eng, "A file was refused because file transfer is off");
+        return;
+    }
+
+    if (type == KC_CROSS_MSG_FILE_BEGIN && len >= 10U) {
         uint64_t fsz = kc_cross_rd_u64_le(pl);
         uint16_t nlen = kc_cross_rd_u16_le(pl + 8U);
         if (fsz > KC_CROSS_MAX_FILE_SIZE || (uint32_t)(10U + nlen) > len || nlen == 0U || nlen > 240U) {
+            kc_cross_refuse_file(eng, "A file was refused because of its size or name");
             return;
         }
         char raw_name[256];
@@ -1491,18 +1704,14 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
         memcpy(raw_name, pl + 10U, nlen);
         raw_name[nlen] = '\0';
         if (!kc_cross_sanitize_filename(raw_name, clean_name, sizeof(clean_name))) {
+            kc_cross_refuse_file(eng, "A file was refused because of its size or name");
             return;
         }
         if (rx_dir[0] == '\0') {
             kc_cross_default_receive_dir(rx_dir);
         }
         if (!kc_cross_ensure_dir_w(rx_dir)) {
-            uint8_t rej = 0U;
-            (void)kc_cross_send_frame(eng, KC_CROSS_MSG_FILE_ACK, &rej, 1U);
-            EnterCriticalSection(&eng->lock);
-            snprintf(eng->last_xfer_status, sizeof(eng->last_xfer_status), "Rejected file: invalid receive dir");
-            LeaveCriticalSection(&eng->lock);
-            kc_cross_notify_ui(eng);
+            kc_cross_refuse_file(eng, "A file was refused because the receive folder cannot be used");
             return;
         }
         wchar_t wdir[MAX_PATH], wname[MAX_PATH], wfull[MAX_PATH];
@@ -1512,8 +1721,7 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
         int nw1 = MultiByteToWideChar(CP_UTF8, 0U, rx_dir, -1, wdir, MAX_PATH);
         int nw2 = MultiByteToWideChar(CP_UTF8, 0U, clean_name, -1, wname, MAX_PATH);
         if (nw1 <= 0 || nw1 >= MAX_PATH || nw2 <= 0 || nw2 >= MAX_PATH) {
-            uint8_t rej = 0U;
-            (void)kc_cross_send_frame(eng, KC_CROSS_MSG_FILE_ACK, &rej, 1U);
+            kc_cross_refuse_file(eng, "A file was refused because of its size or name");
             return;
         }
 
@@ -1557,12 +1765,7 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
             }
         }
         if (!opened) {
-            uint8_t rej = 0U;
-            (void)kc_cross_send_frame(eng, KC_CROSS_MSG_FILE_ACK, &rej, 1U);
-            EnterCriticalSection(&eng->lock);
-            snprintf(eng->last_xfer_status, sizeof(eng->last_xfer_status), "Failed to create incoming file");
-            LeaveCriticalSection(&eng->lock);
-            kc_cross_notify_ui(eng);
+            kc_cross_refuse_file(eng, "A file was refused because it could not be created");
             return;
         }
         EnterCriticalSection(&eng->lock);
@@ -1582,6 +1785,7 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
                 eng->rx_file = INVALID_HANDLE_VALUE;
                 DeleteFileW(eng->rx_file_path);
                 eng->rx_file_path[0] = L'\0';
+                kc_cross_refuse_file(eng, "The incoming file could not be saved. Is the disk full?");
             }
         }
         return;
@@ -1615,10 +1819,16 @@ static void kc_cross_handle_frame(kc_cross_engine_t *eng, uint8_t type, const ui
 
     if (type == KC_CROSS_MSG_FILE_ACK && len >= 1U) {
         EnterCriticalSection(&eng->lock);
+        if (eng->file_tx == KC_CROSS_FILE_IDLE) {
+            LeaveCriticalSection(&eng->lock);
+            return;
+        }
         if (pl[0] != 0U) {
-            snprintf(eng->last_xfer_status, sizeof(eng->last_xfer_status), "File delivered cleanly");
+            snprintf(eng->last_xfer_status, sizeof(eng->last_xfer_status), "File delivered");
+            eng->file_tx = KC_CROSS_FILE_IDLE;
         } else {
-            snprintf(eng->last_xfer_status, sizeof(eng->last_xfer_status), "Peer rejected incoming file");
+            snprintf(eng->last_xfer_status, sizeof(eng->last_xfer_status), "The other PC did not accept the file");
+            eng->file_tx = (eng->file_tx == KC_CROSS_FILE_SENDING) ? KC_CROSS_FILE_REFUSED : KC_CROSS_FILE_IDLE;
         }
         LeaveCriticalSection(&eng->lock);
         kc_cross_notify_ui(eng);
@@ -1661,6 +1871,7 @@ static DWORD WINAPI kc_cross_udp_proc(LPVOID param) {
     }
 
     ULONGLONG last_bcast = 0U;
+    ULONGLONG last_address = GetTickCount64();
     while (WaitForSingleObject(eng->stop_event, 0U) != WAIT_OBJECT_0) {
         if (rx_sock == INVALID_SOCKET) {
             Sleep(500U);
@@ -1728,6 +1939,20 @@ static DWORD WINAPI kc_cross_udp_proc(LPVOID param) {
             }
         }
 
+        if ((now - last_address) >= KC_CROSS_ADDRESS_MS) {
+            /* The address on the page is typed in on the other PC, so follow network changes. */
+            char ip[48];
+            last_address = now;
+            kc_cross_detect_local_ip(ip);
+            EnterCriticalSection(&eng->lock);
+            bool moved = strcmp(eng->local_ip, ip) != 0;
+            memcpy(eng->local_ip, ip, sizeof(eng->local_ip));
+            LeaveCriticalSection(&eng->lock);
+            if (moved) {
+                kc_cross_notify_ui(eng);
+            }
+        }
+
         if ((now - last_bcast) >= 2000ULL) {
             last_bcast = now;
             kc_cross_beacon_t mine;
@@ -1784,6 +2009,11 @@ static void kc_cross_apply_sock_opts(SOCKET s) {
     setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, (const char *)&keepalive, sizeof(keepalive));
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rcv_to, sizeof(rcv_to));
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&snd_to, sizeof(snd_to));
+    /* A PC that went to sleep or lost its network must not keep the pointer for long. */
+    struct tcp_keepalive alive = {1U, 5000U, 1000U};
+    DWORD got = 0U, give_up_s = 6U;
+    WSAIoctl(s, SIO_KEEPALIVE_VALS, &alive, sizeof(alive), NULL, 0U, &got, NULL, NULL);
+    setsockopt(s, IPPROTO_TCP, TCP_MAXRT, (const char *)&give_up_s, sizeof(give_up_s));
 }
 
 static void kc_cross_perform_connect_tcp(kc_cross_engine_t *eng,
@@ -1910,6 +2140,7 @@ static DWORD WINAPI kc_cross_tcp_proc(LPVOID param) {
     LeaveCriticalSection(&eng->lock);
 
     while (WaitForSingleObject(eng->stop_event, 0U) != WAIT_OBJECT_0) {
+        kc_cross_release_held_here(eng);
         /* Handle queued GUI connect / disconnect requests exclusively on tcp_thread */
         bool do_conn = false;
         char c_ip[48] = "";
@@ -2018,7 +2249,9 @@ static DWORD WINAPI kc_cross_tcp_proc(LPVOID param) {
             if (!kc_cross_recv_all(ps, hdr, KC_CROSS_HEADER_SIZE, frame_dl)) {
                 EnterCriticalSection(&eng->lock);
                 if (eng->peer_sock == ps) {
-                    kc_cross_close_peer_socket_locked(eng, "Connection closed");
+                    char why[64];
+                    snprintf(why, sizeof(why), "%s", eng->disconnect_requested ? eng->disconnect_reason : "Connection closed");
+                    kc_cross_close_peer_socket_locked(eng, kc_cross_note_refused_locked(eng, why));
                 }
                 LeaveCriticalSection(&eng->lock);
                 kc_cross_notify_ui(eng);
@@ -2139,7 +2372,20 @@ static DWORD WINAPI kc_cross_tcp_proc(LPVOID param) {
     }
     kc_cross_close_peer_socket_locked(eng, NULL);
     LeaveCriticalSection(&eng->lock);
+    kc_cross_release_held_here(eng);
     return 0;
+}
+
+static bool kc_cross_next_input(kc_cross_engine_t *eng, kc_cross_tx_item_t *item) {
+    EnterCriticalSection(&eng->lock);
+    bool has = eng->tx_count > 0U;
+    if (has) {
+        *item = eng->tx_q[eng->tx_head];
+        eng->tx_head = (eng->tx_head + 1U) % KC_CROSS_TX_QUEUE_CAP;
+        eng->tx_count--;
+    }
+    LeaveCriticalSection(&eng->lock);
+    return has;
 }
 
 static void kc_cross_do_send_file(kc_cross_engine_t *eng, const wchar_t *wpath) {
@@ -2181,17 +2427,36 @@ static void kc_cross_do_send_file(kc_cross_engine_t *eng, const wchar_t *wpath) 
     kc_cross_u64_le(begin, (uint64_t)fsz.QuadPart);
     kc_cross_u16_le(begin + 8U, nlen);
     memcpy(begin + 10U, clean_name, nlen);
+    EnterCriticalSection(&eng->lock);
+    eng->file_tx = KC_CROSS_FILE_SENDING;
+    snprintf(eng->last_xfer_status, sizeof(eng->last_xfer_status), "Sending: %.140s", clean_name);
+    LeaveCriticalSection(&eng->lock);
+    kc_cross_notify_ui(eng);
     if (!kc_cross_send_frame(eng, KC_CROSS_MSG_FILE_BEGIN, begin, (uint32_t)(10U + nlen))) {
         CloseHandle(fh);
+        EnterCriticalSection(&eng->lock);
+        eng->file_tx = KC_CROSS_FILE_IDLE;
+        snprintf(eng->last_xfer_status, sizeof(eng->last_xfer_status), "File send interrupted");
+        LeaveCriticalSection(&eng->lock);
+        kc_cross_notify_ui(eng);
         return;
     }
 
     uint8_t *buf = (uint8_t *)malloc(KC_CROSS_FILE_CHUNK_SZ);
     bool ok = (buf != NULL);
+    bool refused = false;
     if (ok) {
         uint64_t rem = (uint64_t)fsz.QuadPart;
         while (rem > 0U) {
-            if (WaitForSingleObject(eng->stop_event, 0U) == WAIT_OBJECT_0) {
+            /* The pointer and keys go first, or they would freeze until the file is through. */
+            kc_cross_tx_item_t input;
+            while (kc_cross_next_input(eng, &input)) {
+                (void)kc_cross_send_frame(eng, input.msg_type, input.data, input.len);
+            }
+            EnterCriticalSection(&eng->lock);
+            refused = (eng->file_tx != KC_CROSS_FILE_SENDING);
+            LeaveCriticalSection(&eng->lock);
+            if (refused || WaitForSingleObject(eng->stop_event, 0U) == WAIT_OBJECT_0) {
                 ok = false;
                 break;
             }
@@ -2211,16 +2476,23 @@ static void kc_cross_do_send_file(kc_cross_engine_t *eng, const wchar_t *wpath) 
     }
     CloseHandle(fh);
 
-    if (ok && kc_cross_send_frame(eng, KC_CROSS_MSG_FILE_END, NULL, 0U)) {
-        EnterCriticalSection(&eng->lock);
+    /* The status is set first: the answer to the last frame may come at once. */
+    EnterCriticalSection(&eng->lock);
+    if (eng->file_tx == KC_CROSS_FILE_SENDING && ok) {
         eng->files_sent++;
+        eng->file_tx = KC_CROSS_FILE_SENT;
         snprintf(eng->last_xfer_status, sizeof(eng->last_xfer_status), "Sent: %.140s", clean_name);
         kc_cross_set_event_locked(eng, eng->last_xfer_status);
-        LeaveCriticalSection(&eng->lock);
     } else {
-        EnterCriticalSection(&eng->lock);
-        snprintf(eng->last_xfer_status, sizeof(eng->last_xfer_status), "File send interrupted");
-        LeaveCriticalSection(&eng->lock);
+        if (eng->file_tx == KC_CROSS_FILE_SENDING || eng->state < KC_CROSS_CONNECTED) {
+            snprintf(eng->last_xfer_status, sizeof(eng->last_xfer_status), "File send interrupted");
+        }
+        eng->file_tx = KC_CROSS_FILE_IDLE;
+    }
+    LeaveCriticalSection(&eng->lock);
+    if (!refused) {
+        /* Also after a failure, so the other PC deletes the part it has. */
+        (void)kc_cross_send_frame(eng, KC_CROSS_MSG_FILE_END, NULL, 0U);
     }
     kc_cross_notify_ui(eng);
 }
@@ -2232,18 +2504,16 @@ static DWORD WINAPI kc_cross_tx_proc(LPVOID param) {
         for (;;) {
             kc_cross_tx_item_t item;
             memset(&item, 0, sizeof(item));
-            bool has_item = false;
             char *clip = NULL;
             bool has_file = false;
             wchar_t fpath[MAX_PATH];
 
+            if (kc_cross_next_input(eng, &item)) {
+                (void)kc_cross_send_frame(eng, item.msg_type, item.data, item.len);
+                continue;
+            }
             EnterCriticalSection(&eng->lock);
-            if (eng->tx_count > 0U) {
-                item = eng->tx_q[eng->tx_head];
-                eng->tx_head = (eng->tx_head + 1U) % KC_CROSS_TX_QUEUE_CAP;
-                eng->tx_count--;
-                has_item = true;
-            } else if (eng->has_pending_clip_tx && eng->pending_clip_tx) {
+            if (eng->has_pending_clip_tx && eng->pending_clip_tx) {
                 clip = eng->pending_clip_tx;
                 eng->pending_clip_tx = NULL;
                 eng->has_pending_clip_tx = false;
@@ -2256,10 +2526,6 @@ static DWORD WINAPI kc_cross_tx_proc(LPVOID param) {
             }
             LeaveCriticalSection(&eng->lock);
 
-            if (has_item) {
-                (void)kc_cross_send_frame(eng, item.msg_type, item.data, item.len);
-                continue;
-            }
             if (clip) {
                 size_t clen = strlen(clip);
                 if (clen > 0U && clen <= KC_CROSS_MAX_CLIPBOARD) {
@@ -2285,6 +2551,26 @@ static DWORD WINAPI kc_cross_tx_proc(LPVOID param) {
 }
 
 /* ==================== Public Engine API ==================== */
+
+/* The settings, and the ID under which paired PCs know this one. */
+static bool kc_cross_load_identity(kc_cross_engine_t *eng) {
+    bool loaded = kc_cross_config_load_win(&eng->cfg);
+    if (!kc_cross_is_device_id(eng->cfg.device_id)) {
+        uint8_t id[8];
+        wchar_t path[MAX_PATH];
+        if (!kc_cross_fill_random(id, sizeof(id))) {
+            return false;
+        }
+        kc_cross_hex_encode(id, sizeof(id), eng->cfg.device_id, sizeof(eng->cfg.device_id));
+        /* Do not write over a file that is there but could not be read. */
+        if (loaded || (kc_cross_get_cfg_path(path, MAX_PATH, false) &&
+                       GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)) {
+            (void)kc_cross_config_save_win(&eng->cfg);
+        }
+    }
+    snprintf(eng->local_peer_id, sizeof(eng->local_peer_id), "%s", eng->cfg.device_id);
+    return true;
+}
 
 kc_cross_engine_t *kc_cross_engine_create(uintptr_t notify_hwnd, uint32_t notify_msg) {
     kc_cross_engine_t *eng = (kc_cross_engine_t *)calloc(1U, sizeof(kc_cross_engine_t));
@@ -2324,8 +2610,7 @@ kc_cross_engine_t *kc_cross_engine_create(uintptr_t notify_hwnd, uint32_t notify
     if (!GetComputerNameExA(ComputerNameDnsHostname, eng->local_host, &hsz) || !eng->local_host[0]) {
         snprintf(eng->local_host, sizeof(eng->local_host), "Keychron-PC");
     }
-    uint8_t id_bytes[8];
-    if (!kc_cross_fill_random(id_bytes, sizeof(id_bytes))) {
+    if (!kc_cross_load_identity(eng)) {
         CloseHandle(eng->stop_event);
         CloseHandle(eng->tx_wake);
         DeleteCriticalSection(&eng->send_lock);
@@ -2334,14 +2619,11 @@ kc_cross_engine_t *kc_cross_engine_create(uintptr_t notify_hwnd, uint32_t notify
         free(eng);
         return NULL;
     }
-    kc_cross_hex_encode(id_bytes, sizeof(id_bytes), eng->local_peer_id, sizeof(eng->local_peer_id));
     kc_cross_detect_local_ip(eng->local_ip);
     eng->screen_w = (uint16_t)GetSystemMetrics(SM_CXSCREEN);
     eng->screen_h = (uint16_t)GetSystemMetrics(SM_CYSCREEN);
     eng->local_tcp_port = (uint16_t)KC_CROSS_TCP_PORT;
     eng->last_clip_seq = GetClipboardSequenceNumber();
-
-    (void)kc_cross_config_load_win(&eng->cfg);
     kc_cross_set_event_locked(eng, "LAN discovery listening on UDP 47470 / TCP 47471");
 
     eng->tx_thread = CreateThread(NULL, 0U, kc_cross_tx_proc, eng, 0U, NULL);
@@ -2464,23 +2746,48 @@ void kc_cross_engine_apply_config(kc_cross_engine_t *eng, const kc_cross_config_
         kc_cross_default_receive_dir(copy.receive_dir);
     }
     EnterCriticalSection(&eng->lock);
+    /* The caller's copy comes from a snapshot, where the pairing keys are masked. */
+    memcpy(copy.trusted, eng->cfg.trusted, sizeof(copy.trusted));
+    copy.trusted_count = eng->cfg.trusted_count;
+    memcpy(copy.device_id, eng->cfg.device_id, sizeof(copy.device_id));
     eng->cfg = copy;
     if (!eng->cfg.kb_mouse_enabled && eng->active_remote) {
+        kc_cross_release_remote_locked(eng);
         eng->active_remote = false;
         eng->state = (eng->peer_sock != INVALID_SOCKET) ? KC_CROSS_CONNECTED : KC_CROSS_IDLE;
     }
     LeaveCriticalSection(&eng->lock);
     (void)kc_cross_config_save_win(&copy);
+    kc_secure_zero(&copy, sizeof(copy));
     kc_cross_update_hooks_gui(eng);
     kc_cross_notify_ui(eng);
 }
 
-static bool kc_cross_read_clipboard_utf8(char **out_utf8) {
+/* Password managers mark what they copy this way, so that clipboard tools leave it alone. */
+static bool kc_cross_clipboard_is_private(void) {
+    if (IsClipboardFormatAvailable(RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing")) ||
+        IsClipboardFormatAvailable(RegisterClipboardFormatW(L"Clipboard Viewer Ignore"))) {
+        return true;
+    }
+    HANDLE h = GetClipboardData(RegisterClipboardFormatW(L"CanUploadToCloudClipboard"));
+    const DWORD *allowed = (h && GlobalSize(h) >= sizeof(DWORD)) ? (const DWORD *)GlobalLock(h) : NULL;
+    bool is_private = allowed && *allowed == 0U;
+    if (allowed) {
+        GlobalUnlock(h);
+    }
+    return is_private;
+}
+
+/* False only while another program has the clipboard open. Without usable text *out_utf8 stays NULL. */
+static bool kc_cross_read_clipboard_utf8(bool automatic, char **out_utf8) {
     *out_utf8 = NULL;
-    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(NULL)) {
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        return true;
+    }
+    if (!OpenClipboard(NULL)) {
         return false;
     }
-    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    HANDLE h = (automatic && kc_cross_clipboard_is_private()) ? NULL : GetClipboardData(CF_UNICODETEXT);
     if (h) {
         const wchar_t *ws = (const wchar_t *)GlobalLock(h);
         if (ws) {
@@ -2496,36 +2803,58 @@ static bool kc_cross_read_clipboard_utf8(char **out_utf8) {
         }
     }
     CloseClipboard();
-    return (*out_utf8 != NULL);
+    return true;
 }
 
-static void kc_cross_write_clipboard_utf8(kc_cross_engine_t *eng, const char *utf8) {
-    if (!utf8) {
-        return;
-    }
+/* False only while another program has the clipboard open. */
+static bool kc_cross_write_clipboard_utf8(kc_cross_engine_t *eng, const char *utf8) {
     int wlen = MultiByteToWideChar(CP_UTF8, 0U, utf8, -1, NULL, 0);
-    if (wlen <= 0) {
-        return;
-    }
-    HWND owner = (eng && eng->notify_hwnd && IsWindow(eng->notify_hwnd)) ? eng->notify_hwnd : NULL;
-    if (!OpenClipboard(owner)) {
-        return;
-    }
-    EmptyClipboard();
-    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, (size_t)wlen * sizeof(wchar_t));
-    if (hg) {
-        wchar_t *dst = (wchar_t *)GlobalLock(hg);
-        if (dst) {
-            MultiByteToWideChar(CP_UTF8, 0U, utf8, -1, dst, wlen);
-            GlobalUnlock(hg);
-            if (!SetClipboardData(CF_UNICODETEXT, hg)) {
-                GlobalFree(hg);
-            }
-        } else {
+    HGLOBAL hg = (wlen > 0) ? GlobalAlloc(GMEM_MOVEABLE, (size_t)wlen * sizeof(wchar_t)) : NULL;
+    wchar_t *dst = hg ? (wchar_t *)GlobalLock(hg) : NULL;
+    if (!dst) {
+        if (hg) {
             GlobalFree(hg);
         }
+        return true;
+    }
+    MultiByteToWideChar(CP_UTF8, 0U, utf8, -1, dst, wlen);
+    GlobalUnlock(hg);
+    HWND owner = (eng && eng->notify_hwnd && IsWindow(eng->notify_hwnd)) ? eng->notify_hwnd : NULL;
+    if (!OpenClipboard(owner)) {
+        GlobalFree(hg);
+        return false;
+    }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_UNICODETEXT, hg)) {
+        GlobalFree(hg);
     }
     CloseClipboard();
+    return true;
+}
+
+/* False only while another program has the clipboard open. */
+static bool kc_cross_queue_clipboard(kc_cross_engine_t *eng, bool automatic) {
+    char *utf8 = NULL;
+    if (!kc_cross_read_clipboard_utf8(automatic, &utf8)) {
+        return false;
+    }
+    if (!utf8) {
+        return true;
+    }
+    EnterCriticalSection(&eng->lock);
+    bool ok = (eng->state >= KC_CROSS_CONNECTED && eng->cfg.clipboard_enabled);
+    if (ok) {
+        free(eng->pending_clip_tx);
+        eng->pending_clip_tx = utf8;
+        eng->has_pending_clip_tx = true;
+        utf8 = NULL;
+    }
+    LeaveCriticalSection(&eng->lock);
+    free(utf8);
+    if (ok) {
+        SetEvent(eng->tx_wake);
+    }
+    return true;
 }
 
 void kc_cross_engine_poll_timer(kc_cross_engine_t *eng) {
@@ -2564,15 +2893,24 @@ void kc_cross_engine_poll_timer(kc_cross_engine_t *eng) {
     LeaveCriticalSection(&eng->lock);
 
     if (rx_clip) {
-        kc_cross_write_clipboard_utf8(eng, rx_clip);
+        if (kc_cross_write_clipboard_utf8(eng, rx_clip)) {
+            eng->last_clip_seq = GetClipboardSequenceNumber();
+            need_ui = true;
+        } else {
+            /* Another program has the clipboard open: try again unless newer text came. */
+            EnterCriticalSection(&eng->lock);
+            if (!eng->has_pending_clip_rx) {
+                eng->pending_clip_rx = rx_clip;
+                eng->has_pending_clip_rx = true;
+                rx_clip = NULL;
+            }
+            LeaveCriticalSection(&eng->lock);
+        }
         free(rx_clip);
-        eng->last_clip_seq = GetClipboardSequenceNumber();
-        need_ui = true;
     } else if (auto_clip) {
         DWORD seq = GetClipboardSequenceNumber();
-        if (seq != eng->last_clip_seq) {
+        if (seq != eng->last_clip_seq && kc_cross_queue_clipboard(eng, true)) {
             eng->last_clip_seq = seq;
-            kc_cross_engine_send_clipboard_now(eng);
         }
     }
 
@@ -2669,6 +3007,9 @@ bool kc_cross_engine_remove_trusted(kc_cross_engine_t *eng, const char *name_or_
         if (_stricmp(eng->cfg.trusted[i].name, name_or_addr) == 0 ||
             _stricmp(eng->cfg.trusted[i].addr, name_or_addr) == 0 ||
             (eng->cfg.trusted[i].peer_id[0] && _stricmp(eng->cfg.trusted[i].peer_id, name_or_addr) == 0)) {
+            if (eng->state >= KC_CROSS_CONNECTED && _stricmp(eng->cfg.trusted[i].peer_id, eng->conn_peer_id) == 0) {
+                kc_cross_request_disconnect_locked(eng, "Pairing removed");
+            }
             if (i + 1U < eng->cfg.trusted_count) {
                 memmove(&eng->cfg.trusted[i], &eng->cfg.trusted[i + 1U],
                         (eng->cfg.trusted_count - i - 1U) * sizeof(eng->cfg.trusted[0]));
@@ -2699,6 +3040,9 @@ void kc_cross_engine_clear_trusted(kc_cross_engine_t *eng) {
     eng->cfg.trusted_count = 0U;
     for (size_t i = 0U; i < eng->peer_count; ++i) {
         eng->peers[i].trusted = false;
+    }
+    if (eng->state >= KC_CROSS_CONNECTED) {
+        kc_cross_request_disconnect_locked(eng, "Pairing removed");
     }
     save_cfg = eng->cfg;
     LeaveCriticalSection(&eng->lock);
@@ -2731,23 +3075,7 @@ void kc_cross_engine_send_clipboard_now(kc_cross_engine_t *eng) {
     if (!eng) {
         return;
     }
-    char *utf8 = NULL;
-    if (!kc_cross_read_clipboard_utf8(&utf8)) {
-        return;
-    }
-    EnterCriticalSection(&eng->lock);
-    bool ok = (eng->state >= KC_CROSS_CONNECTED && eng->cfg.clipboard_enabled);
-    if (ok) {
-        free(eng->pending_clip_tx);
-        eng->pending_clip_tx = utf8;
-        eng->has_pending_clip_tx = true;
-        utf8 = NULL;
-    }
-    LeaveCriticalSection(&eng->lock);
-    free(utf8);
-    if (ok) {
-        SetEvent(eng->tx_wake);
-    }
+    (void)kc_cross_queue_clipboard(eng, false);
 }
 
 void kc_cross_engine_toggle_remote(kc_cross_engine_t *eng, int force_state) {
@@ -2779,11 +3107,16 @@ void kc_cross_engine_toggle_remote(kc_cross_engine_t *eng, int force_state) {
         py = eng->park_y;
         eng->remote_x = (int)(eng->conn_peer_w ? eng->conn_peer_w / 2U : 960U);
         eng->remote_y = (int)(eng->conn_peer_h ? eng->conn_peer_h / 2U : 540U);
+        if (!eng->active_remote) {
+            memset(eng->after_return, 0, sizeof(eng->after_return));
+        }
         eng->active_remote = true;
+        eng->receiving_remote = false;
         eng->state = KC_CROSS_REMOTE_ACTIVE;
         eng->last_edge_ms = GetTickCount64();
         kc_cross_set_event_locked(eng, "Switched input to remote PC");
     } else {
+        kc_cross_release_remote_locked(eng);
         eng->active_remote = false;
         eng->state = KC_CROSS_CONNECTED;
         eng->last_return_ms = GetTickCount64();

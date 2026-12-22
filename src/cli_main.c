@@ -4,6 +4,7 @@
 #include "protocol.h"
 #include "version.h"
 
+#include <locale.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -536,6 +537,8 @@ static int kc_cli_print_rawaccel(bool json_mode) {
 int wmain(int argc, wchar_t **argv) {
     SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
     SetDllDirectoryW(L"");
+    /* Without this, printing stops at the first letter outside ASCII in a name or path. */
+    (void)setlocale(LC_CTYPE, ".UTF8");
 
     bool do_list = false;
     bool do_rawaccel = false;

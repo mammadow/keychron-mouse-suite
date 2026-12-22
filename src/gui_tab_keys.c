@@ -1462,10 +1462,10 @@ bool kc_gui_keys_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctrl
     if (id == IDC_KEY_UNLOCK_LEFT && code == BN_CLICKED) {
         bool unlock = (SendMessageW(kc_t3(app, IDC_KEY_UNLOCK_LEFT), BM_GETCHECK, 0, 0) == BST_CHECKED);
         app->library.left_click_lock = !unlock;
-        kc_gui_save_library(&app->library);
+        bool saved = kc_gui_store_library(app);
         kc_gui_perf_sync(app);
         kc_gui_keys_sync(app);
-        kc_gui_show_toast(app, KC_TOAST_INFO,
+        if (saved) kc_gui_show_toast(app, KC_TOAST_INFO,
                           unlock ? L"Left-click configuration unlocked."
                                  : L"Left-click configuration locked.");
         return true;

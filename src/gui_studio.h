@@ -1,13 +1,16 @@
 #pragma once
 #include "gui_state.h"
 #include "gui_drafts.h"
+#include "settings_win.h"
 
 /* Small versioned files in the app's data folder. The first field of a record is its version. */
-typedef enum { KC_DATA_MISSING, KC_DATA_OK, KC_DATA_BAD } kc_data_state;
+typedef enum { KC_DATA_MISSING, KC_DATA_OK, KC_DATA_BAD, KC_DATA_BUSY /* there, but it cannot be read now */ } kc_data_state;
 kc_data_state kc_data_load(const wchar_t *name, void *value, DWORD size);
 bool kc_data_save(const wchar_t *name, const void *value, DWORD size);
 /** Rename a file that cannot be read, so that saving does not overwrite it. */
 bool kc_data_set_aside(const wchar_t *name, const wchar_t *what);
+/** Act on a settings file that did not load: keep a damaged one under another name and tell the user. */
+void kc_studio_file_problem(const wchar_t *name, const wchar_t *what, kc_file_state_t state);
 
 bool kc_prompt_profile_name(kc_gui_app_t *app, uint8_t prof_idx, wchar_t io_name[KC_M7_PROFILE_NAME_CAP]);
 #define KC_HOME 8

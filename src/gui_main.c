@@ -536,6 +536,20 @@ void kc_gui_show_toast(kc_gui_app_t *app, kc_toast_kind_t kind, const wchar_t *t
     SetTimer(app->hwnd, TIMER_TOAST, app->theme.still?2600U:33U, NULL);
 }
 
+bool kc_gui_try_store_library(kc_gui_app_t *app) {
+    app->library_unsaved = !kc_gui_save_library(&app->library);
+    return !app->library_unsaved;
+}
+
+bool kc_gui_store_library(kc_gui_app_t *app) {
+    if (kc_gui_try_store_library(app)) {
+        return true;
+    }
+    kc_gui_set_status(app, L"This change could not be saved to disk. The app tries again when you close it.");
+    kc_gui_show_toast(app, KC_TOAST_WARN, L"Could not save to disk. The app tries again when you close it.");
+    return false;
+}
+
 static void kc_gui_paint_chrome(kc_gui_app_t *app, HDC hdc, int client_w, int client_h) {
     if (client_w <= 0 || client_h <= 0) {
         return;
@@ -1669,7 +1683,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             }
             if (res->kind == KC_JOB_RA_APPLY || res->kind == KC_JOB_RA_RESET) {
                 if (res->kind == KC_JOB_RA_APPLY && res->status == KC_HID_OK) {
-                    kc_aim_save_persist(&app->aim);
+                    if (!kc_aim_save_persist(&app->aim)) kc_gui_set_status(app, L"The Aim Lab results could not be saved to disk.");
                 } else if (res->status != KC_HID_OK) {
                     kc_pop_message(hwnd, res->message,
                                 (res->kind == KC_JOB_RA_RESET) ? L"RawAccel reset failed" : L"RawAccel was not updated",
@@ -1682,7 +1696,7 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             }
             if (res->kind == KC_JOB_RESET && res->status == KC_HID_OK && res->u8_arg == 0xFFU) {
                 app->library.left_click_lock = true;
-                (void)kc_gui_save_library(&app->library);
+                (void)kc_gui_store_library(app);
             }
             if (res->status == KC_HID_OK &&
                 (res->kind == KC_JOB_SWITCH_PROFILE || res->kind == KC_JOB_SET_DPI ||
@@ -1735,9 +1749,14 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
         case WM_APP_TRAY_SYNC: {
             /* A tray profile switch must not discard the macro being edited or recorded. */
             kc_m7_macro_library_t *latest = malloc(sizeof(*latest));
-            if (latest && kc_gui_load_library(latest)) {
-                latest->count = app->library.count;
-                memcpy(latest->macros, app->library.macros, sizeof(latest->macros));
+            if (latest && kc_m7_config_load_win(latest)) {
+                if (app->library_unread) { /* It could not be read at startup, so these macros are new here. */
+                    app->library_unread = false;
+                    app->selected_macro_idx = latest->count > 0U ? 0 : -1;
+                } else {
+                    latest->count = app->library.count;
+                    memcpy(latest->macros, app->library.macros, sizeof(latest->macros));
+                }
                 app->library = *latest;
             }
             free(latest);
@@ -1990,7 +2009,24 @@ static LRESULT CALLBACK kc_gui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 if (pick == 0) return 0;
                 if (pick == 2) break;
             }
+            kc_gui_macros_flush_footer(app);
+            while (app->library_unsaved && !kc_gui_try_store_library(app)) {
+                int pick = kc_pop_choose(hwnd, KC_TONE_DANGER, L"Close without saving?",
+                                         L"Your macros, profile names and app rules could not be saved. Closing now loses the "
+                                         L"changes you made to them.",
+                                         L"Try again", L"Close anyway", L"Keep open");
+                if (pick == 0) return 0;
+                if (pick == 2) break;
+            }
             break;
+        case WM_ENDSESSION: /* Windows is shutting down and ends the app without closing its window. */
+            if (wparam) {
+                (void)kc_studio_save(app);
+                kc_gui_macros_flush_footer(app);
+                (void)kc_gui_try_store_library(app);
+                (void)kc_aim_save_persist(&app->aim);
+            }
+            return 0;
         case WM_DESTROY: {
             kc_studio_destroy();
             KillTimer(hwnd, 11U);
@@ -2235,9 +2271,11 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, PWSTR cmdline, int show) {
     g_gui.dpi_draft = g_gui.dev.snap.base.dpi;
     g_gui.poll_draft = g_gui.dev.snap.base.polling;
     g_gui.sensor_draft = g_gui.dev.snap.base.sensor;
-    kc_gui_load_library(&g_gui.library);
+    kc_file_state_t library_state = kc_m7_config_read_win(&g_gui.library);
+    g_gui.library_unread = library_state == KC_FILE_BUSY;
+    kc_studio_file_problem(L"m7_config.json", L"Macros and app rules", library_state);
     g_gui.selected_macro_idx = (g_gui.library.count > 0U) ? 0 : -1;
-    kc_aim_load_persist(&g_gui.aim);
+    kc_studio_file_problem(L"m7_aim_calib.json", L"Aim Lab results", kc_aim_read_persist(&g_gui.aim));
     kc_ra_probe_status(g_gui.aim.writer_path, &g_gui.ra_status);
 
     WNDCLASSEXW pwc;

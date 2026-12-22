@@ -4,6 +4,7 @@
 #include "settings_win.h"
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -50,7 +51,9 @@ static kc_batch *const batch = &journal.batch;
 static bool backup_pending, refresh_required, retry_after_read;
 static const wchar_t *halt; /* why the batch has to stop once the write in flight returns */
 static bool uncertain[KC_M7_MAX_PROFILES][3], blocked, book_changed;
-static wchar_t notice[160];
+/* Files that could not be read, shown once the window is open. */
+static struct { wchar_t text[200], what[40]; } notice[8];
+static unsigned notices;
 /* Source of a restore and the mouse as it was before, kept while the app is open. */
 static kc_m7_profile_snapshot_t restore_from, restore_before;
 static bool restoring;
@@ -72,19 +75,16 @@ static unsigned checksum(const unsigned char *data, DWORD size) {
 kc_data_state kc_data_load(const wchar_t *name, void *value, DWORD size) {
     wchar_t path[MAX_PATH];
     if (!data_path(path, name)) return KC_DATA_BAD;
-    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) {
-        DWORD e = GetLastError();
-        return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? KC_DATA_MISSING : KC_DATA_BAD;
-    }
-    unsigned char *buf = malloc((size_t)size + 5);
-    DWORD got = 0;
+    char *buf = NULL;
+    size_t got = 0;
+    kc_file_state_t state = kc_read_file_w(path, (size_t)size + 4, &buf, &got);
+    if (state != KC_FILE_OK)
+        return state == KC_FILE_MISSING ? KC_DATA_MISSING : state == KC_FILE_BUSY ? KC_DATA_BUSY : KC_DATA_BAD;
     unsigned sum = 0;
-    bool ok = buf && ReadFile(f, buf, size + 5, &got, NULL) && got == size + 4 && !memcmp(buf, value, sizeof(unsigned));
-    CloseHandle(f);
+    bool ok = got == (size_t)size + 4 && !memcmp(buf, value, sizeof(unsigned));
     if (ok) {
         memcpy(&sum, buf + size, 4);
-        ok = sum == checksum(buf, size);
+        ok = sum == checksum((const unsigned char *)buf, size);
     }
     if (ok) memcpy(value, buf, size);
     free(buf);
@@ -101,6 +101,18 @@ bool kc_data_save(const wchar_t *name, const void *value, DWORD size) {
     free(buf);
     return ok;
 }
+static void add_notice(const wchar_t *what, const wchar_t *format, const wchar_t *name, int copy) {
+    if (notices >= ARRAYSIZE(notice)) return;
+    swprintf(notice[notices].text, ARRAYSIZE(notice[0].text), format, what, name, copy);
+    swprintf(notice[notices].what, ARRAYSIZE(notice[0].what), L"%.39ls", what);
+    ++notices;
+}
+static void busy_notice(const wchar_t *what) {
+    add_notice(what, L"%ls could not be opened, so changes are not saved. Restart this app to try again.", L"", 0);
+}
+void kc_studio_file_problem(const wchar_t *name, const wchar_t *what, kc_file_state_t state) {
+    if (state == KC_FILE_BUSY || (state == KC_FILE_BAD && !kc_data_set_aside(name, what))) busy_notice(what);
+}
 /* Keep a file this version cannot read next to the new one instead of overwriting it. */
 bool kc_data_set_aside(const wchar_t *name, const wchar_t *what) {
     wchar_t path[MAX_PATH], copy[MAX_PATH + 24];
@@ -108,7 +120,7 @@ bool kc_data_set_aside(const wchar_t *name, const wchar_t *what) {
     for (int i = 1; i < 100; i++) {
         swprintf(copy, ARRAYSIZE(copy), L"%ls.unreadable-%d", path, i);
         if (MoveFileExW(path, copy, MOVEFILE_WRITE_THROUGH)) {
-            swprintf(notice, ARRAYSIZE(notice), L"%ls could not be read. The file was kept as %.40ls.unreadable-%d.", what, name, i);
+            add_notice(what, L"%ls could not be read. The file was kept as %.40ls.unreadable-%d.", name, i);
             return true;
         }
         DWORD e = GetLastError();
@@ -568,14 +580,14 @@ static void start_batch(kc_gui_app_t *a, uint32_t parts) {
 void kc_studio_next(kc_gui_app_t *a, const kc_gui_job_result_t *r) {
     log_operation(r);
     trial_result(a, r);
-    if (notice[0]) {
-        kc_gui_set_status(a, notice);
-        kc_gui_show_toast(a, KC_TOAST_WARN, notice);
+    while (notices) { /* The newest line ends up on top, so go backwards. */
+        const wchar_t *text = notice[--notices].text;
+        kc_gui_set_status(a, text);
+        kc_gui_show_toast(a, KC_TOAST_WARN, text);
         kc_table_row *line = log_line();
-        wcscpy(line->cell[1], L"Local files");
-        wcscpy(line->cell[2], L"One file could not be read. A copy was kept.");
+        swprintf(line->cell[1], ARRAYSIZE(line->cell[1]), L"%ls", notice[notices].what);
+        wcscpy(line->cell[2], L"File could not be read");
         line->flags = KC_ROW_WARN;
-        notice[0] = 0;
     }
     if (batch->sent) {
         kc_write_outcome outcome = r->status == KC_HID_OK && r->has_state ? KC_WRITE_CONFIRMED
@@ -1385,7 +1397,7 @@ static void go_to_setting(kc_gui_app_t *a, unsigned idx) {
 void kc_studio_sidebar_mode(kc_gui_app_t *a, bool save) {
     unsigned state[2] = {1, a->sidebar_compact ? 1u : 0u};
     bool ok = save ? kc_data_save(L"sidebar-v1.bin", state, sizeof(state))
-                   : kc_data_load(L"sidebar-v1.bin", state, sizeof(state)) != KC_DATA_BAD;
+                   : kc_data_load(L"sidebar-v1.bin", state, sizeof(state)) == KC_DATA_OK;
     if (!ok && save) kc_gui_set_status(a, L"Could not save sidebar preference.");
     if (!save) a->sidebar_compact = ok && state[1] == 1;
     SetWindowTextW(GetDlgItem(a->hwnd, KC_SIDEBAR_FOLD),
@@ -1443,7 +1455,10 @@ static void load_files(void) {
         old.version = 3;
         if (kc_data_load(L"workspace-v3.bin", &old, sizeof(old)) == KC_DATA_OK) (void)kc_spaces_upgrade(&ui, &old);
     }
-    if (found == KC_DATA_BAD || !kc_spaces_repair(&ui)) {
+    if (found == KC_DATA_BUSY) {
+        blocked = true;
+        busy_notice(L"Saved workspaces");
+    } else if (found == KC_DATA_BAD || !kc_spaces_repair(&ui)) {
         blocked |= !kc_data_set_aside(L"workspace-v4.bin", L"Saved workspaces");
         kc_spaces_default(&ui);
     }
@@ -1478,11 +1493,16 @@ static void load_files(void) {
             free(old);
         }
     }
-    bool damaged = found == KC_DATA_BAD;
+    bool damaged = found == KC_DATA_BAD || found == KC_DATA_BUSY;
     for (int i = 0; i < (int)KC_M7_MAX_PROFILES; i++)
         for (int j = 0; j < 3; j++) damaged |= !kc_draft_valid(&book.slot[i][j]);
     if (damaged) {
-        if (found != KC_DATA_MISSING) blocked |= !kc_data_set_aside(L"pending-v3.bin", L"Pending drafts");
+        if (found == KC_DATA_BUSY) {
+            blocked = true;
+            busy_notice(L"Pending drafts");
+        } else if (found != KC_DATA_MISSING) {
+            blocked |= !kc_data_set_aside(L"pending-v3.bin", L"Pending drafts");
+        }
         memset(&book, 0, sizeof(book));
         book.version = 3;
         book_changed = false;
@@ -1491,7 +1511,8 @@ static void load_files(void) {
         for (int j = 0; j < 3; j++) uncertain[i][j] = book.slot[i][j].dirty != 0;
 
     journal.version = 1;
-    if (kc_data_load(L"apply-v1.bin", &journal, sizeof(journal)) == KC_DATA_BAD || !kc_batch_valid(batch)) {
+    found = kc_data_load(L"apply-v1.bin", &journal, sizeof(journal));
+    if (found == KC_DATA_BAD || !kc_batch_valid(batch)) {
         (void)kc_data_set_aside(L"apply-v1.bin", L"The last apply record");
         memset(&journal, 0, sizeof(journal));
     }
@@ -1504,7 +1525,8 @@ static void load_files(void) {
     }
 
     trial.version = 1;
-    trial_damaged = kc_data_load(TRIAL_FILE, &trial, sizeof(trial)) == KC_DATA_BAD;
+    found = kc_data_load(TRIAL_FILE, &trial, sizeof(trial));
+    trial_damaged = found == KC_DATA_BAD || found == KC_DATA_BUSY;
 }
 
 void kc_studio_create(kc_gui_app_t *a) {

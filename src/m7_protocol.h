@@ -505,6 +505,12 @@ bool kc_m7_assist_is_ignored_exe(const char *exe_name);
 /** Index of the earlier enabled rule that wins for the same app, or -1 when this rule can take effect. */
 int kc_m7_assist_covered_by(const kc_m7_assist_config_t *cfg, int index);
 bool kc_m7_assist_match_exe(const kc_m7_assist_config_t *cfg, const char *exe_name, uint8_t *out_profile);
+/**
+ * Whether Auto-Switch has to ask the mouse for a profile. last_target is the last one asked for (-1 for none)
+ * and current the one the mouse reported (-1 when unknown). That report is ignored while settling, because it
+ * can be older than the last request.
+ */
+bool kc_m7_assist_needs_switch(int last_target, int current, uint8_t target, bool settling);
 
 /* Multi-protocol adapters (kc_lite, 8k_nordic, 4k) */
 void kc_m7_adapt_req_for_proto(uint8_t *buf, size_t len, kc_mouse_proto_t proto);

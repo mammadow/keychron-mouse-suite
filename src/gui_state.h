@@ -451,6 +451,8 @@ typedef struct kc_gui_app {
 
     /* Tab 4 (Macros) state */
     kc_m7_macro_library_t library;
+    bool library_unread;  /* its file was in use at startup */
+    bool library_unsaved; /* the last change is not on disk */
     int selected_macro_idx;
     bool recording_macro;
 
@@ -497,6 +499,10 @@ bool kc_gui_confirm_left_click_change(kc_gui_app_t *app, uint8_t hw_index, bool 
 void kc_gui_show_toast(kc_gui_app_t *app, kc_toast_kind_t kind, const wchar_t *text);
 void kc_gui_hide_toast(kc_gui_app_t *app);
 void kc_gui_set_status(kc_gui_app_t *app, const wchar_t *text);
+/** Save the library and tell the user when that fails. */
+bool kc_gui_store_library(kc_gui_app_t *app);
+/** The same without a message. Closing the app asks about a change that is still not saved. */
+bool kc_gui_try_store_library(kc_gui_app_t *app);
 bool kc_gui_enqueue_job(kc_gui_app_t *app, const kc_gui_job_t *job, const wchar_t *status_msg);
 int kc_sections_layout(kc_gui_app_t *app, int page, int width);
 void kc_sections_keys_sync(kc_gui_app_t *app);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keychron_mouse_suite VERSION 2.10.0 LANGUAGES C CXX)
+project(keychron_mouse_suite VERSION 2.10.1 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -202,3 +202,20 @@ target_compile_definitions(keychron_win_tests PRIVATE
 target_link_libraries(keychron_win_tests PRIVATE keychron_win keychron_ui comdlg32)
 add_dependencies(keychron_win_tests keychron-battery keychron-mouse-gui)
 add_test(NAME win_icon_tests COMMAND keychron_win_tests)
+
+# Two copies of the real Cross-Screen engine in one process, over the loopback address.
+add_executable(keychron_cross_tests
+    tests/test_cross.c
+)
+target_compile_options(keychron_cross_tests PRIVATE ${KC_WARN_FLAGS})
+target_link_libraries(keychron_cross_tests PRIVATE keychron_win ws2_32 shell32)
+add_test(NAME cross_tests COMMAND keychron_cross_tests)
+
+# The real tray program with a simulated mouse, without its icon, banner and hooks.
+add_executable(keychron_tray_tests
+    tests/test_tray.c
+    src/osd_win.c
+)
+target_compile_options(keychron_tray_tests PRIVATE ${KC_WARN_FLAGS})
+target_link_libraries(keychron_tray_tests PRIVATE keychron_win keychron_ui shell32 user32 gdi32 advapi32 hid)
+add_test(NAME tray_tests COMMAND keychron_tray_tests)

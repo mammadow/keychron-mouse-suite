@@ -685,38 +685,60 @@ static bool kc_cfg_get_named_dir(const wchar_t *folder, wchar_t out_dir[MAX_PATH
     return true;
 }
 
-static bool kc_cfg_read_file_utf8(const wchar_t *path, char **out_buf, size_t *out_len) {
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+kc_file_state_t kc_read_file_w(const wchar_t *path, size_t max_bytes, char **out_buf, size_t *out_len) {
+    if (!path || !out_buf || !out_len) {
+        return KC_FILE_BAD;
+    }
+    *out_buf = NULL;
+    *out_len = 0U;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    /* Backup and antivirus programs lock a file for a moment after it changes. */
+    for (int attempt = 0; attempt < 15; ++attempt) {
+        h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            break;
+        }
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+            return KC_FILE_MISSING;
+        }
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) {
+            break;
+        }
+        Sleep(20U);
+    }
     if (h == INVALID_HANDLE_VALUE) {
-        return false;
+        return KC_FILE_BUSY;
     }
     LARGE_INTEGER sz;
-    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (LONGLONG)KC_CFG_MAX_JSON_BYTES) {
+    if (!GetFileSizeEx(h, &sz)) {
         CloseHandle(h);
-        return false;
+        return KC_FILE_BUSY;
+    }
+    if (sz.QuadPart <= 0 || (uint64_t)sz.QuadPart > (uint64_t)max_bytes) {
+        CloseHandle(h);
+        return KC_FILE_BAD;
     }
     size_t len = (size_t)sz.QuadPart;
     char *buf = (char *)malloc(len + 1U);
-    if (!buf) {
-        CloseHandle(h);
-        return false;
-    }
     size_t total_rd = 0U;
-    while (total_rd < len) {
+    while (buf && total_rd < len) {
         DWORD chunk = 0U;
         if (!ReadFile(h, buf + total_rd, (DWORD)(len - total_rd), &chunk, NULL) || chunk == 0U) {
-            CloseHandle(h);
-            free(buf);
-            return false;
+            break;
         }
         total_rd += (size_t)chunk;
     }
     CloseHandle(h);
-    buf[total_rd] = '\0';
+    if (!buf || total_rd < len) {
+        free(buf);
+        return KC_FILE_BUSY;
+    }
+    buf[len] = '\0';
     *out_buf = buf;
-    *out_len = total_rd;
-    return true;
+    *out_len = len;
+    return KC_FILE_OK;
 }
 
 static volatile LONG g_kc_cfg_tmp_seq = 0;
@@ -762,50 +784,63 @@ bool kc_write_file_atomic_w(const wchar_t *path, const char *data, size_t len) {
         DeleteFileW(tmp);
         return false;
     }
-    if (!MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(tmp);
-        return false;
+    /* Another program may be reading the old file at this moment. */
+    for (int attempt = 0; !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH); ++attempt) {
+        DWORD err = GetLastError();
+        if (attempt >= 10 || (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION)) {
+            DeleteFileW(tmp);
+            return false;
+        }
+        Sleep(20U);
     }
     return true;
 }
 
-bool kc_m7_config_load_win(kc_m7_macro_library_t *out_lib) {
+/* Set once the library file was read or written here, or found missing. Until then saving must not replace it. */
+static volatile LONG g_kc_library_known = 0;
+
+kc_file_state_t kc_m7_config_read_win(kc_m7_macro_library_t *out_lib) {
     if (!out_lib) {
-        return false;
+        return KC_FILE_BAD;
     }
     kc_m7_macro_library_init(out_lib);
-    wchar_t dir[MAX_PATH];
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
     if (!kc_cfg_get_named_dir(L"KeychronMouseSuite", dir, false)) {
-        return false;
+        return KC_FILE_MISSING;
     }
-    wchar_t path[MAX_PATH];
     _snwprintf(path, MAX_PATH, L"%ls\\m7_config.json", dir);
     path[MAX_PATH - 1U] = L'\0';
 
     char *buf = NULL;
     size_t len = 0U;
     bool from_legacy = false;
-    if (!kc_cfg_read_file_utf8(path, &buf, &len)) {
-        wchar_t legacy_dir[MAX_PATH];
-        if (!kc_cfg_get_named_dir(L"KeychronBatteryTray", legacy_dir, false)) {
-            return false;
-        }
-        wchar_t legacy_path[MAX_PATH];
-        _snwprintf(legacy_path, MAX_PATH, L"%ls\\m7_config.json", legacy_dir);
-        legacy_path[MAX_PATH - 1U] = L'\0';
-        if (!kc_cfg_read_file_utf8(legacy_path, &buf, &len)) {
-            return false;
-        }
-        from_legacy = true;
+    kc_file_state_t state = kc_read_file_w(path, KC_CFG_MAX_JSON_BYTES, &buf, &len);
+    if (state == KC_FILE_MISSING && kc_cfg_get_named_dir(L"KeychronBatteryTray", dir, false)) {
+        /* Versions before 2.0 kept the library in another folder. */
+        _snwprintf(path, MAX_PATH, L"%ls\\m7_config.json", dir);
+        path[MAX_PATH - 1U] = L'\0';
+        from_legacy = kc_read_file_w(path, KC_CFG_MAX_JSON_BYTES, &buf, &len) == KC_FILE_OK;
     }
-    bool ok = kc_m7_library_from_json(buf, len, out_lib);
-    free(buf);
-    if (!ok) {
-        kc_m7_macro_library_init(out_lib);
-    } else if (from_legacy) {
+    if (state == KC_FILE_OK || from_legacy) {
+        if (kc_m7_library_from_json(buf, len, out_lib)) {
+            state = KC_FILE_OK;
+        } else {
+            kc_m7_macro_library_init(out_lib);
+            state = from_legacy ? KC_FILE_MISSING : KC_FILE_BAD;
+        }
+        free(buf);
+    }
+    if (state == KC_FILE_OK || state == KC_FILE_MISSING) {
+        InterlockedExchange(&g_kc_library_known, 1);
+    }
+    if (from_legacy && state == KC_FILE_OK) {
         (void)kc_m7_config_save_win(out_lib);
     }
-    return ok;
+    return state;
+}
+
+bool kc_m7_config_load_win(kc_m7_macro_library_t *out_lib) {
+    return kc_m7_config_read_win(out_lib) == KC_FILE_OK;
 }
 
 bool kc_m7_config_save_win(const kc_m7_macro_library_t *lib) {
@@ -819,6 +854,9 @@ bool kc_m7_config_save_win(const kc_m7_macro_library_t *lib) {
     wchar_t path[MAX_PATH];
     _snwprintf(path, MAX_PATH, L"%ls\\m7_config.json", dir);
     path[MAX_PATH - 1U] = L'\0';
+    if (!g_kc_library_known && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
 
     char *buf = (char *)malloc(KC_CFG_MAX_JSON_BYTES);
     if (!buf) {
@@ -828,6 +866,9 @@ bool kc_m7_config_save_win(const kc_m7_macro_library_t *lib) {
     bool ok = kc_m7_library_to_json(lib, buf, KC_CFG_MAX_JSON_BYTES, &len) &&
               kc_write_file_atomic_w(path, buf, len);
     free(buf);
+    if (ok) {
+        InterlockedExchange(&g_kc_library_known, 1);
+    }
     return ok;
 }
 
@@ -881,7 +922,7 @@ size_t kc_batt_history_load_win(kc_batt_sample_t *out_samples, size_t cap) {
     }
     char *csv = NULL;
     size_t len = 0U;
-    bool got = kc_cfg_read_file_utf8(path, &csv, &len);
+    bool got = kc_read_file_w(path, KC_CFG_MAX_JSON_BYTES, &csv, &len) == KC_FILE_OK;
     kc_batt_history_unlock(mtx);
     if (!got || !csv) {
         return 0U;
@@ -903,20 +944,25 @@ bool kc_batt_history_record_win(const kc_batt_sample_t *sample) {
     if (!mtx) {
         return false;
     }
+    char *existing = NULL;
+    size_t existing_len = 0U;
+    if (kc_read_file_w(path, KC_CFG_MAX_JSON_BYTES, &existing, &existing_len) == KC_FILE_BUSY) {
+        kc_batt_history_unlock(mtx); /* Starting a new list now would drop the old readings. */
+        return false;
+    }
     kc_batt_sample_t *ring = (kc_batt_sample_t *)calloc(KC_BATT_HIST_MAX, sizeof(kc_batt_sample_t));
     size_t csv_cap = 65536U;
     char *csv_out = (char *)malloc(csv_cap);
     if (!ring || !csv_out) {
         free(ring);
         free(csv_out);
+        free(existing);
         kc_batt_history_unlock(mtx);
         return false;
     }
 
     size_t count = 0U;
-    char *existing = NULL;
-    size_t existing_len = 0U;
-    if (kc_cfg_read_file_utf8(path, &existing, &existing_len) && existing) {
+    if (existing) {
         count = kc_batt_history_parse_csv(existing, existing_len, ring, KC_BATT_HIST_MAX);
         free(existing);
     }
@@ -969,7 +1015,8 @@ void kc_appearance_load_win(kc_appearance_t *out) {
     wchar_t path[MAX_PATH];
     char *text = NULL;
     size_t len = 0U;
-    if (!kc_appearance_path(path, MAX_PATH, false) || !kc_cfg_read_file_utf8(path, &text, &len) || !text) {
+    if (!kc_appearance_path(path, MAX_PATH, false) ||
+        kc_read_file_w(path, KC_CFG_MAX_JSON_BYTES, &text, &len) != KC_FILE_OK) {
         return;
     }
     unsigned theme = 0U, accent = 0U;

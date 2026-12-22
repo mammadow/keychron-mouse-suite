@@ -180,11 +180,13 @@ typedef struct kc_tray_app {
     HANDLE update_thread;
 
     char profile_names[KC_M7_MAX_PROFILES][KC_M7_PROFILE_NAME_CAP];
+    bool config_loaded, config_unread; /* unread: the file could not be read, try again later */
     kc_m7_assist_config_t assist;
     HWINEVENTHOOK fg_hook;
     wchar_t pending_fg_exe[KC_M7_APP_EXE_CAP];
     char last_fg_exe[KC_M7_APP_EXE_CAP];
     int assist_last_target;
+    ULONGLONG assist_switch_ms; /* when Auto-Switch last asked for a profile */
     int pending_profile_switch;
     bool pending_profile_is_manual;
     bool pending_profile_notify_gui;
@@ -1024,7 +1026,13 @@ static void kc_tray_reload_m7_config(kc_tray_app_t *app) {
     if (!lib) {
         return;
     }
-    (void)kc_m7_config_load_win(lib);
+    kc_file_state_t state = kc_m7_config_read_win(lib);
+    app->config_unread = state == KC_FILE_BUSY || state == KC_FILE_BAD;
+    if (app->config_unread && app->config_loaded) {
+        free(lib); /* Keep the names and rules in use instead of falling back to defaults. */
+        return;
+    }
+    app->config_loaded = true;
     EnterCriticalSection(&app->state_lock);
     for (size_t i = 0U; i < KC_M7_MAX_PROFILES; ++i) {
         snprintf(app->profile_names[i], KC_M7_PROFILE_NAME_CAP, "%s", lib->profile_names[i]);
@@ -1041,14 +1049,22 @@ static void kc_tray_reload_m7_config(kc_tray_app_t *app) {
     kc_tray_update_scroll_hook(app);
 }
 
-static void kc_tray_save_assist_enabled(kc_tray_app_t *app, bool enabled) {
+static void kc_tray_post_osd(kc_tray_app_t *app, const wchar_t *title, const wchar_t *subtitle, COLORREF accent, bool force);
+
+static bool kc_tray_save_assist_enabled(kc_tray_app_t *app, bool enabled) {
     kc_m7_macro_library_t *lib = (kc_m7_macro_library_t *)calloc(1U, sizeof(kc_m7_macro_library_t));
     if (!lib) {
-        return;
+        return false;
     }
-    (void)kc_m7_config_load_win(lib);
+    /* The file also holds the macros and app rules, so save it only when all of it was read. */
+    kc_file_state_t state = kc_m7_config_read_win(lib);
     lib->assist.enabled = enabled;
-    (void)kc_m7_config_save_win(lib);
+    if ((state != KC_FILE_OK && state != KC_FILE_MISSING) || !kc_m7_config_save_win(lib)) {
+        free(lib);
+        kc_tray_post_osd(app, L"Auto-Switch not changed", L"The settings file could not be read or saved.",
+                         app->theme.warning, true);
+        return false;
+    }
     EnterCriticalSection(&app->state_lock);
     app->assist = lib->assist;
     LeaveCriticalSection(&app->state_lock);
@@ -1064,6 +1080,7 @@ static void kc_tray_save_assist_enabled(kc_tray_app_t *app, bool enabled) {
     if (gui) {
         PostMessageW(gui, WM_APP_TRAY_SYNC, 0, 0);
     }
+    return true;
 }
 
 static void kc_tray_post_osd_ex(kc_tray_app_t *app,
@@ -1315,6 +1332,18 @@ static void kc_tray_post_osd_profile(kc_tray_app_t *app,
     kc_tray_post_osd(app, title, sub, app->accent, force);
 }
 
+/** Tell the user why a change they asked for did not reach the mouse, even with the banner turned off. */
+static void kc_tray_post_failure(kc_tray_app_t *app, const wchar_t *title, kc_hid_status_t status, const wchar_t *detail) {
+    if (status == KC_HID_CANCELLED) {
+        return; /* The app is closing. */
+    }
+    const wchar_t *why = status == KC_HID_TIMEOUT     ? L"The mouse did not answer. Move it to wake it up."
+                         : status == KC_HID_NOT_FOUND ? L"No mouse is connected."
+                         : detail && detail[0]        ? detail
+                                                      : kc_hid_status_text_w(status);
+    kc_tray_post_osd(app, title, why, app->theme.warning, true);
+}
+
 static void kc_tray_queue_profile_switch(kc_tray_app_t *app, int target_prof, bool is_manual, bool notify_gui) {
     if (!app || target_prof < 0 || target_prof >= (int)KC_M7_MAX_PROFILES) {
         return;
@@ -1394,8 +1423,9 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
                 }
             } else {
                 osd_kind = KC_OSD_NONE;
-                if (!prof_manual) {
-                    PostMessageW(app->hwnd, WM_APP_ASSIST_FAIL, 0, 0);
+                PostMessageW(app->hwnd, WM_APP_ASSIST_FAIL, 0, 0);
+                if (prof_manual) {
+                    kc_tray_post_failure(app, L"Profile not changed", pst, perr);
                 }
             }
         }
@@ -1404,21 +1434,32 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
             kc_m7_hid_set_target(&m7_hid, p_vid, p_pid, p_iface);
             kc_m7_full_state_t *fst = (kc_m7_full_state_t *)calloc(1U, sizeof(kc_m7_full_state_t));
             if (fst) {
-                if (kc_m7_hid_read_all(&m7_hid, fst) == KC_HID_OK) {
+                kc_hid_status_t wst = kc_m7_hid_read_all(&m7_hid, fst);
+                if (wst != KC_HID_OK) {
+                    kc_tray_post_failure(app, rate_req > 0 ? L"Polling rate not changed" : L"DPI not changed", wst, NULL);
+                } else {
                     bool changed = false;
                     bool dpi_changed = false;
                     bool rate_changed = false;
                     wchar_t herr[192] = L"";
-                    if (dpi_stg_req >= 0 && (uint8_t)dpi_stg_req < fst->snap.base.dpi.stage_count) {
+                    if (dpi_stg_req >= (int)fst->snap.base.dpi.stage_count) {
+                        wchar_t why[64];
+                        _snwprintf(why, 64, L"This profile has %u DPI stages.", (unsigned)fst->snap.base.dpi.stage_count);
+                        why[63] = L'\0';
+                        kc_tray_post_osd(app, L"DPI not changed", why, app->theme.warning, true);
+                    } else if (dpi_stg_req >= 0) {
                         for (size_t w = 0U; w < 3U; ++w) {
                             fst->snap.base.dpi.active_stage[w] = (uint8_t)dpi_stg_req;
                             fst->snap.base.dpi.stage_y[w] = (uint8_t)dpi_stg_req;
                         }
-                        if (kc_m7_hid_set_dpi(&m7_hid, &fst->snap.base.dpi,
-                                              fst->features.dpi_separate_support,
-                                              fst->dev_info.version, herr) == KC_HID_OK) {
+                        wst = kc_m7_hid_set_dpi(&m7_hid, &fst->snap.base.dpi,
+                                                fst->features.dpi_separate_support,
+                                                fst->dev_info.version, herr);
+                        if (wst == KC_HID_OK) {
                             changed = true;
                             dpi_changed = true;
+                        } else {
+                            kc_tray_post_failure(app, L"DPI not changed", wst, herr);
                         }
                     }
                     if (dpi_req >= 50 && dpi_req <= 30000) {
@@ -1427,11 +1468,14 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
                         if (stg >= fst->snap.base.dpi.stage_count) stg = 0U;
                         fst->snap.base.dpi.values[stg] = (uint16_t)dpi_req;
                         fst->snap.base.dpi.values_y[stg] = (uint16_t)dpi_req;
-                        if (kc_m7_hid_set_dpi(&m7_hid, &fst->snap.base.dpi,
-                                              fst->features.dpi_separate_support,
-                                              fst->dev_info.version, herr) == KC_HID_OK) {
+                        wst = kc_m7_hid_set_dpi(&m7_hid, &fst->snap.base.dpi,
+                                                fst->features.dpi_separate_support,
+                                                fst->dev_info.version, herr);
+                        if (wst == KC_HID_OK) {
                             changed = true;
                             dpi_changed = true;
+                        } else {
+                            kc_tray_post_failure(app, L"DPI not changed", wst, herr);
                         }
                     }
                     if (rate_req > 0) {
@@ -1464,9 +1508,12 @@ static DWORD WINAPI kc_worker_proc(LPVOID param) {
                                     pc->active_stage[w] = (uint8_t)found;
                                 }
                             }
-                            if (kc_m7_hid_set_polling(&m7_hid, pc, sep, herr) == KC_HID_OK) {
+                            wst = kc_m7_hid_set_polling(&m7_hid, pc, sep, herr);
+                            if (wst == KC_HID_OK) {
                                 changed = true;
                                 rate_changed = true;
+                            } else {
+                                kc_tray_post_failure(app, L"Polling rate not changed", wst, herr);
                             }
                         }
                     }
@@ -2738,7 +2785,7 @@ static void kc_show_context_menu(kc_tray_app_t *app) {
 
     switch (cmd) {
         case IDM_ASSIST_TOGGLE:
-            kc_tray_save_assist_enabled(app, !app->assist.enabled);
+            (void)kc_tray_save_assist_enabled(app, !app->assist.enabled);
             break;
         case IDM_ASSIST_MANAGE:
             kc_launch_mouse_gui(app, L"--tab assist");
@@ -3074,11 +3121,12 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
         case WM_APP_IPC_ASSIST: {
             bool target_en = (wparam == 2U) ? !app->assist.enabled : (wparam != 0U);
-            kc_tray_save_assist_enabled(app, target_en);
-            kc_tray_post_osd(app,
-                             target_en ? L"Keychron Assist Enabled" : L"Keychron Assist Paused",
-                             target_en ? L"App auto-switching active" : L"Manual profile control",
-                             app->accent, false);
+            if (kc_tray_save_assist_enabled(app, target_en)) {
+                kc_tray_post_osd(app,
+                                 target_en ? L"Auto-Switch on" : L"Auto-Switch off",
+                                 target_en ? L"Profiles follow the app you use" : L"Profiles change only when you pick one",
+                                 app->accent, false);
+            }
             return 0;
         }
 
@@ -3213,6 +3261,9 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (save_prot) {
                 kc_protector_save(&prot_snap);
             }
+            if (app->config_unread) {
+                kc_tray_reload_m7_config(app);
+            }
             kc_set_raw_mouse_watch(app, arm_raw_watch);
             return 0;
         }
@@ -3309,6 +3360,7 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 bool is_ble = (app->hid_session.active_link == KC_LINK_BLE);
                 bool telem_valid = app->hid_session.telemetry.valid;
                 uint8_t cur_prof = app->hid_session.telemetry.profile_current;
+                bool settling = GetTickCount64() - app->assist_switch_ms < 3000ULL;
                 kc_m7_assist_config_t cfg_copy = app->assist;
                 LeaveCriticalSection(&app->state_lock);
                 if (app->last_fg_exe[0] != '\0' && _stricmp(app->last_fg_exe, fg_norm) == 0 &&
@@ -3332,20 +3384,18 @@ static LRESULT CALLBACK kc_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                         }
                         PostMessageW(observer,WM_APP+48,(WPARAM)matched,(LPARAM)target_prof);
                     }
-                    bool already_active = (prev_target == (int)target_prof) ||
-                                          (telem_valid && cur_prof == target_prof &&
-                                           prev_target < 0);
-                    if (observer && already_active && telem_valid && cur_prof == target_prof)
+                    bool wanted = kc_m7_assist_needs_switch(prev_target, telem_valid ? (int)cur_prof : -1,
+                                                            target_prof, settling);
+                    if (observer && !wanted && telem_valid && cur_prof == target_prof)
                         PostMessageW(observer, WM_APP + 49, target_prof, (LPARAM)cur_prof + 1);
-                    if (!already_active) {
-                        EnterCriticalSection(&app->state_lock);
-                        app->assist_last_target = (int)target_prof;
-                        LeaveCriticalSection(&app->state_lock);
+                    EnterCriticalSection(&app->state_lock);
+                    app->assist_last_target = (int)target_prof;
+                    if (wanted) {
+                        app->assist_switch_ms = GetTickCount64();
+                    }
+                    LeaveCriticalSection(&app->state_lock);
+                    if (wanted) {
                         kc_tray_queue_profile_switch(app, (int)target_prof, false, true);
-                    } else if (prev_target < 0) {
-                        EnterCriticalSection(&app->state_lock);
-                        app->assist_last_target = (int)target_prof;
-                        LeaveCriticalSection(&app->state_lock);
                     }
                 }
             }

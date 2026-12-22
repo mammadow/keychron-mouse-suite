@@ -114,7 +114,117 @@ static void verify_hicon_layout(HICON hicon,
     if (ii.hbmColor) DeleteObject(ii.hbmColor);
 }
 
+static void put_file(const wchar_t *path, const char *text) {
+    FILE *f = _wfopen(path, L"wb");
+    KC_CHECK(f != NULL);
+    KC_CHECK(fputs(text, f) >= 0);
+    KC_CHECK(fclose(f) == 0);
+}
+
+static bool file_is(const wchar_t *path, const char *text) {
+    char *got = NULL;
+    size_t len = 0U;
+    bool same = kc_read_file_w(path, 65536U, &got, &len) == KC_FILE_OK && len == strlen(text) && memcmp(got, text, len) == 0;
+    free(got);
+    return same;
+}
+
+/* A settings file that cannot be read must never be replaced by an empty one. Runs before anything else here
+ * reads or writes the library, because one good read allows saving for the rest of the process. */
+static void test_unreadable_files_are_kept(void) {
+    static const char k_damaged[] = "{\"profile_names\":[\"Work\"";
+    wchar_t old_appdata[MAX_PATH] = L"", root[MAX_PATH], dir[MAX_PATH], old_dir[MAX_PATH], path[MAX_PATH], old_path[MAX_PATH];
+    DWORD old_len = GetEnvironmentVariableW(L"APPDATA", old_appdata, MAX_PATH);
+    DWORD n = GetTempPathW(MAX_PATH, root);
+    KC_CHECK(n > 0U && n < MAX_PATH - 80U);
+    _snwprintf(root + n, MAX_PATH - n, L"kc_unreadable_%lu", (unsigned long)GetCurrentProcessId());
+    _snwprintf(dir, MAX_PATH, L"%.180ls\\KeychronMouseSuite", root);
+    _snwprintf(old_dir, MAX_PATH, L"%.180ls\\KeychronBatteryTray", root);
+    KC_CHECK(CreateDirectoryW(root, NULL) && CreateDirectoryW(dir, NULL) && CreateDirectoryW(old_dir, NULL));
+    KC_CHECK(SetEnvironmentVariableW(L"APPDATA", root));
+
+    char *text = NULL;
+    size_t len = 7U;
+    _snwprintf(path, MAX_PATH, L"%.200ls\\states.txt", dir);
+    KC_CHECK(kc_read_file_w(path, 16U, &text, &len) == KC_FILE_MISSING && text == NULL && len == 0U);
+    put_file(path, "");
+    KC_CHECK(kc_read_file_w(path, 16U, &text, &len) == KC_FILE_BAD && text == NULL);
+    put_file(path, "0123456789abcdefg");
+    KC_CHECK(kc_read_file_w(path, 16U, &text, &len) == KC_FILE_BAD && text == NULL);
+    KC_CHECK(kc_read_file_w(path, 17U, &text, &len) == KC_FILE_OK && len == 17U && text[16] == 'g' && text[17] == '\0');
+    free(text);
+    HANDLE hold = CreateFileW(path, GENERIC_READ, 0U, NULL, OPEN_EXISTING, 0U, NULL);
+    KC_CHECK(hold != INVALID_HANDLE_VALUE);
+    KC_CHECK(kc_read_file_w(path, 17U, &text, &len) == KC_FILE_BUSY && text == NULL);
+    KC_CHECK(!kc_write_file_atomic_w(path, "new", 3U)); /* nothing is left behind, checked by RemoveDirectory below */
+    CloseHandle(hold);
+    KC_CHECK(kc_write_file_atomic_w(path, "new", 3U) && file_is(path, "new"));
+    DeleteFileW(path);
+
+    /* Macros, names and app rules */
+    kc_m7_macro_library_t *lib = (kc_m7_macro_library_t *)calloc(1U, sizeof(*lib));
+    KC_CHECK(lib != NULL);
+    _snwprintf(path, MAX_PATH, L"%.200ls\\m7_config.json", dir);
+    _snwprintf(old_path, MAX_PATH, L"%.200ls\\m7_config.json", old_dir);
+    put_file(path, k_damaged);
+    kc_m7_macro_library_init(lib);
+    snprintf(lib->profile_names[0], sizeof(lib->profile_names[0]), "Legacy");
+    char *old_json = (char *)malloc(65536U);
+    KC_CHECK(old_json != NULL && kc_m7_library_to_json(lib, old_json, 65536U, &len));
+    put_file(old_path, old_json);
+    free(old_json);
+    KC_CHECK(kc_m7_config_read_win(lib) == KC_FILE_BAD);
+    KC_CHECK(strcmp(lib->profile_names[0], "Legacy") != 0); /* an old copy does not replace a newer file */
+    KC_CHECK(!kc_m7_config_save_win(lib) && file_is(path, k_damaged));
+    hold = CreateFileW(path, GENERIC_READ, 0U, NULL, OPEN_EXISTING, 0U, NULL);
+    KC_CHECK(hold != INVALID_HANDLE_VALUE);
+    KC_CHECK(kc_m7_config_read_win(lib) == KC_FILE_BUSY && !kc_m7_config_save_win(lib));
+    CloseHandle(hold);
+    KC_CHECK(file_is(path, k_damaged));
+    DeleteFileW(path);
+    KC_CHECK(kc_m7_config_read_win(lib) == KC_FILE_OK && strcmp(lib->profile_names[0], "Legacy") == 0);
+    KC_CHECK(GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES); /* copied to the new folder */
+    KC_CHECK(kc_m7_config_save_win(lib));
+    DeleteFileW(path);
+    DeleteFileW(old_path);
+    KC_CHECK(kc_m7_config_read_win(lib) == KC_FILE_MISSING && kc_m7_config_save_win(lib));
+    DeleteFileW(path);
+    free(lib);
+
+    /* Aim Lab results */
+    kc_aim_persist_t aim;
+    _snwprintf(path, MAX_PATH, L"%.200ls\\m7_aim_calib.json", dir);
+    put_file(path, "not json");
+    KC_CHECK(kc_aim_read_persist(&aim) == KC_FILE_BAD && !kc_aim_save_persist(&aim) && file_is(path, "not json"));
+    hold = CreateFileW(path, GENERIC_READ, 0U, NULL, OPEN_EXISTING, 0U, NULL);
+    KC_CHECK(hold != INVALID_HANDLE_VALUE);
+    KC_CHECK(kc_aim_read_persist(&aim) == KC_FILE_BUSY && !kc_aim_save_persist(&aim));
+    CloseHandle(hold);
+    KC_CHECK(file_is(path, "not json"));
+    DeleteFileW(path);
+    KC_CHECK(kc_aim_read_persist(&aim) == KC_FILE_MISSING && kc_aim_save_persist(&aim));
+    DeleteFileW(path);
+
+    /* Battery history */
+    kc_batt_sample_t first = {1700000000ULL, 88U, false, 2000U, false, 1U}, second = {1700003600ULL, 85U, false, 2000U, false, 1U};
+    kc_batt_sample_t got[4];
+    KC_CHECK(kc_batt_history_record_win(&first));
+    KC_CHECK(kc_batt_history_get_path_win(path, MAX_PATH, false));
+    hold = CreateFileW(path, GENERIC_READ, FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0U, NULL);
+    KC_CHECK(hold != INVALID_HANDLE_VALUE);
+    KC_CHECK(!kc_batt_history_record_win(&second));
+    CloseHandle(hold);
+    KC_CHECK(kc_batt_history_record_win(&second));
+    KC_CHECK(kc_batt_history_load_win(got, 4U) == 2U && got[0].pct == 88U && got[1].pct == 85U);
+    KC_CHECK(kc_batt_history_clear_win());
+    DeleteFileW(path);
+
+    SetEnvironmentVariableW(L"APPDATA", (old_len > 0U && old_len < MAX_PATH) ? old_appdata : NULL);
+    KC_CHECK(RemoveDirectoryW(dir) && RemoveDirectoryW(old_dir) && RemoveDirectoryW(root));
+}
+
 int main(void) {
+    test_unreadable_files_are_kept();
     int size = kc_query_tray_icon_size(NULL);
     KC_CHECK(size >= 16);
 

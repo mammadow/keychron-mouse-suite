@@ -112,82 +112,6 @@ static bool kc_ra_get_config_dir(wchar_t out_dir[MAX_PATH], bool create_dir) {
     return kc_ra_get_named_dir(L"KeychronMouseSuite", out_dir, create_dir);
 }
 
-static volatile LONG g_kc_ra_tmp_seq = 0;
-
-static bool kc_ra_write_atomic(const wchar_t *path, const char *data, size_t len) {
-    if (!path || !path[0] || !data || len == 0U || len > 0x7FFFFFFFU) return false;
-    wchar_t tmp[MAX_PATH + 64];
-    LONG seq = InterlockedIncrement(&g_kc_ra_tmp_seq);
-    int tn = _snwprintf(tmp, MAX_PATH + 64, L"%ls.%lu.%lu.%ld.tmp",
-                        path,
-                        (unsigned long)GetCurrentProcessId(),
-                        (unsigned long)GetCurrentThreadId(),
-                        (long)seq);
-    if (tn <= 0 || tn >= MAX_PATH + 64) return false;
-    tmp[MAX_PATH + 63] = L'\0';
-
-    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0U, NULL, CREATE_NEW,
-                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    size_t written = 0U;
-    BOOL ok = TRUE;
-    while (written < len) {
-        size_t rem = len - written;
-        DWORD want = (rem > 0x40000000U) ? 0x40000000U : (DWORD)rem;
-        DWORD wr = 0U;
-        if (!WriteFile(h, data + written, want, &wr, NULL) || wr == 0U) {
-            ok = FALSE;
-            break;
-        }
-        written += (size_t)wr;
-    }
-    if (ok && written == len) {
-        FlushFileBuffers(h);
-    }
-    CloseHandle(h);
-    if (!ok || written != len) {
-        DeleteFileW(tmp);
-        return false;
-    }
-    if (!MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(tmp);
-        return false;
-    }
-    return true;
-}
-
-static bool kc_ra_read_file_utf8(const wchar_t *path, char **out_buf, size_t *out_len) {
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER sz;
-    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (LONGLONG)KC_AIM_MAX_JSON_BYTES) {
-        CloseHandle(h);
-        return false;
-    }
-    size_t len = (size_t)sz.QuadPart;
-    char *buf = (char *)malloc(len + 1U);
-    if (!buf) {
-        CloseHandle(h);
-        return false;
-    }
-    size_t total_rd = 0U;
-    while (total_rd < len) {
-        DWORD chunk = 0U;
-        if (!ReadFile(h, buf + total_rd, (DWORD)(len - total_rd), &chunk, NULL) || chunk == 0U) {
-            CloseHandle(h);
-            free(buf);
-            return false;
-        }
-        total_rd += (size_t)chunk;
-    }
-    CloseHandle(h);
-    buf[total_rd] = '\0';
-    *out_buf = buf;
-    *out_len = total_rd;
-    return true;
-}
-
 void kc_ra_probe_driver_live(kc_ra_live_info_t *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
@@ -509,7 +433,7 @@ bool kc_ra_save_settings_file(const wchar_t *path,
     size_t len = 0U;
     bool ok = kc_aim_rawaccel_to_json(cfg, "Keychron M7 8K Calibrated", m7_only, devs, ndevs,
                                       buf, KC_AIM_MAX_JSON_BYTES, &len) &&
-              kc_ra_write_atomic(path, buf, len);
+              kc_write_file_atomic_w(path, buf, len);
     free(buf);
     return ok;
 }
@@ -627,38 +551,42 @@ bool kc_ra_apply_via_writer(const wchar_t *writer_path,
     return ok;
 }
 
-bool kc_aim_load_persist(kc_aim_persist_t *out) {
-    if (!out) return false;
+/* Set once the file was read or written here, or found missing. Until then saving must not replace it. */
+static volatile LONG g_kc_aim_known = 0;
+
+kc_file_state_t kc_aim_read_persist(kc_aim_persist_t *out) {
+    if (!out) return KC_FILE_BAD;
     kc_aim_persist_init(out);
 
-    wchar_t dir[MAX_PATH];
-    if (!kc_ra_get_config_dir(dir, false)) return false;
-    wchar_t path[MAX_PATH];
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!kc_ra_get_config_dir(dir, false)) return KC_FILE_MISSING;
     int pn = _snwprintf(path, MAX_PATH, L"%ls\\m7_aim_calib.json", dir);
-    if (pn <= 0 || pn >= MAX_PATH) return false;
-    path[MAX_PATH - 1U] = L'\0';
+    if (pn <= 0 || pn >= MAX_PATH) return KC_FILE_MISSING;
 
     char *buf = NULL;
     size_t len = 0U;
     bool from_legacy = false;
-    if (!kc_ra_read_file_utf8(path, &buf, &len)) {
-        wchar_t legacy_dir[MAX_PATH];
-        if (!kc_ra_get_named_dir(L"KeychronBatteryTray", legacy_dir, false)) return false;
-        wchar_t legacy_path[MAX_PATH];
-        int lpn = _snwprintf(legacy_path, MAX_PATH, L"%ls\\m7_aim_calib.json", legacy_dir);
-        if (lpn <= 0 || lpn >= MAX_PATH) return false;
-        legacy_path[MAX_PATH - 1U] = L'\0';
-        if (!kc_ra_read_file_utf8(legacy_path, &buf, &len)) return false;
-        from_legacy = true;
+    kc_file_state_t state = kc_read_file_w(path, KC_AIM_MAX_JSON_BYTES, &buf, &len);
+    if (state == KC_FILE_MISSING && kc_ra_get_named_dir(L"KeychronBatteryTray", dir, false)) {
+        pn = _snwprintf(path, MAX_PATH, L"%ls\\m7_aim_calib.json", dir);
+        from_legacy = pn > 0 && pn < MAX_PATH && kc_read_file_w(path, KC_AIM_MAX_JSON_BYTES, &buf, &len) == KC_FILE_OK;
     }
-    bool ok = kc_aim_persist_from_json(buf, len, out);
-    free(buf);
-    if (!ok) {
-        kc_aim_persist_init(out);
-    } else if (from_legacy) {
-        (void)kc_aim_save_persist(out);
+    if (state == KC_FILE_OK || from_legacy) {
+        if (kc_aim_persist_from_json(buf, len, out)) {
+            state = KC_FILE_OK;
+        } else {
+            kc_aim_persist_init(out);
+            state = from_legacy ? KC_FILE_MISSING : KC_FILE_BAD;
+        }
+        free(buf);
     }
-    return ok;
+    if (state == KC_FILE_OK || state == KC_FILE_MISSING) InterlockedExchange(&g_kc_aim_known, 1);
+    if (from_legacy && state == KC_FILE_OK) (void)kc_aim_save_persist(out);
+    return state;
+}
+
+bool kc_aim_load_persist(kc_aim_persist_t *out) {
+    return kc_aim_read_persist(out) == KC_FILE_OK;
 }
 
 bool kc_aim_save_persist(const kc_aim_persist_t *st) {
@@ -669,12 +597,14 @@ bool kc_aim_save_persist(const kc_aim_persist_t *st) {
     int pn = _snwprintf(path, MAX_PATH, L"%ls\\m7_aim_calib.json", dir);
     if (pn <= 0 || pn >= MAX_PATH) return false;
     path[MAX_PATH - 1U] = L'\0';
+    if (!g_kc_aim_known && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return false;
 
     char *buf = (char *)malloc(KC_AIM_MAX_JSON_BYTES);
     if (!buf) return false;
     size_t len = 0U;
     bool ok = kc_aim_persist_to_json(st, buf, KC_AIM_MAX_JSON_BYTES, &len) &&
-              kc_ra_write_atomic(path, buf, len);
+              kc_write_file_atomic_w(path, buf, len);
     free(buf);
+    if (ok) InterlockedExchange(&g_kc_aim_known, 1);
     return ok;
 }

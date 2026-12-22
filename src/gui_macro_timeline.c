@@ -204,7 +204,7 @@ void kc_macro_timeline_draw(const kc_gui_app_t *a, const DRAWITEMSTRUCT *dis) {
         }
         SetTextColor(mem, in && picked ? th->text_on_accent : in ? th->text_primary : th->text_secondary);
         r.left += pad;
-        DrawTextW(mem, name, -1, &r, (in ? 0U : DT_LEFT) | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(mem, name, -1, &r, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
     if (!line.count) {
         SetTextColor(mem, th->text_muted);

@@ -2036,6 +2036,14 @@ bool kc_m7_assist_match_exe(const kc_m7_assist_config_t *cfg, const char *exe_na
     return false;
 }
 
+bool kc_m7_assist_needs_switch(int last_target, int current, uint8_t target, bool settling) {
+    if (current < 0 || settling) {
+        return last_target != (int)target;
+    }
+    /* The profile button on the mouse changes the profile without a request from here. */
+    return current != (int)target || (last_target >= 0 && last_target != (int)target);
+}
+
 void kc_m7_profile_snapshot_init(kc_m7_profile_snapshot_t *snap) {
     if (!snap) {
         return;
@@ -2993,9 +3001,9 @@ bool kc_m7_profile_from_json(const char *json, size_t len, kc_m7_profile_snapsho
             if (!kc_js_i32(&js, &ang)) {
                 return false;
             } else {
-                if (ang < -30 || ang > 30) invalid |= 32;
-                if (ang < -30) ang = -30;
-                if (ang > 30) ang = 30;
+                if (ang < -90 || ang > 90) invalid |= 32;
+                if (ang < -90) ang = -90;
+                if (ang > 90) ang = 90;
                 out->base.sensor.angle = (int8_t)ang;
             }
         } else {

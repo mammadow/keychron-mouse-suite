@@ -268,6 +268,12 @@ static struct {
     trail_t trail;
 } gone; /* the macro deleted last */
 
+/* Macros are written to disk a moment after the last edit. */
+static void save_soon(kc_gui_app_t *app) {
+    app->library_unsaved = true;
+    SetTimer(app->hwnd, TIMER_SAVE, 1500, NULL);
+}
+
 /* Record the macro as it is now. Whatever changed since the last call becomes one undo step. */
 static bool note_edit(kc_gui_app_t *app) {
     const kc_m7_macro_t *m = kc_cur_macro(app);
@@ -287,13 +293,13 @@ static bool note_edit(kc_gui_app_t *app) {
     t->state[++t->at] = *m;
     t->end = t->at;
     gone.on = false;
-    SetTimer(app->hwnd, TIMER_SAVE, 1500, NULL);
+    save_soon(app);
     return true;
 }
 
 static void save_now(kc_gui_app_t *app) {
     KillTimer(app->hwnd, TIMER_SAVE);
-    if (!kc_gui_save_library(&app->library))
+    if (!kc_gui_try_store_library(app))
         kc_gui_set_status(app, L"Your macros could not be saved to disk. They stay open until you close this window.");
 }
 
@@ -1960,7 +1966,7 @@ static void undo_redo(kc_gui_app_t *app, bool redo) {
     t->at += redo ? 1 : -1;
     *m = t->state[t->at];
     unsigned first = 0, count = kc_macro_changed(&before, m, &first);
-    SetTimer(app->hwnd, TIMER_SAVE, 1500, NULL);
+    save_soon(app);
     show_name(app);
     kc_gui_macros_sync(app);
     if (count) pick_range(app, (int)first, (int)count); /* show what came back */

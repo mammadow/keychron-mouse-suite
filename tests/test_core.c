@@ -1276,10 +1276,17 @@ static void test_v220_features(void) {
 
         const char *neg_clamp = "{\"format\":\"keychron-m7-8k-profile\",\"sensor_angle\":-99}";
         KC_CHECK(kc_m7_profile_from_json(neg_clamp, strlen(neg_clamp), &snap2));
-        KC_CHECK(snap2.base.sensor.angle == (int8_t)-30);
+        KC_CHECK(snap2.base.sensor.angle == (int8_t)-90);
         const char *pos_clamp = "{\"format\":\"keychron-m7-8k-profile\",\"sensor_angle\":99}";
         KC_CHECK(kc_m7_profile_from_json(pos_clamp, strlen(pos_clamp), &snap2));
-        KC_CHECK(snap2.base.sensor.angle == (int8_t)30);
+        KC_CHECK(snap2.base.sensor.angle == (int8_t)90);
+
+        /* The whole range of the Sensor page survives a profile file. */
+        for (int angle = -90; angle <= 90; angle += 15) {
+            snap.base.sensor.angle = (int8_t)angle;
+            KC_CHECK(kc_m7_profile_to_json(&snap, pjson, sizeof(pjson), &plen));
+            KC_CHECK(kc_m7_profile_from_json(pjson, plen, &snap2) && snap2.base.sensor.angle == (int8_t)angle);
+        }
     }
 
     /* 5. Assist (Auto-Switch) normalization, ignore-list, matching & library JSON */
@@ -1293,6 +1300,16 @@ static void test_v220_features(void) {
         KC_CHECK(kc_m7_assist_is_ignored_exe("keychron-mouse-gui.exe"));
         KC_CHECK(kc_m7_assist_is_ignored_exe("SearchHost.exe"));
         KC_CHECK(!kc_m7_assist_is_ignored_exe("cs2.exe"));
+
+        /* Nothing asked for yet, or nothing known about the mouse */
+        KC_CHECK(kc_m7_assist_needs_switch(-1, -1, 2U, false) && !kc_m7_assist_needs_switch(2, -1, 2U, false));
+        KC_CHECK(kc_m7_assist_needs_switch(1, -1, 2U, false) && !kc_m7_assist_needs_switch(-1, 2, 2U, false));
+        KC_CHECK(!kc_m7_assist_needs_switch(2, 2, 2U, false) && kc_m7_assist_needs_switch(-1, 0, 2U, false));
+        /* The profile button was used after the last switch */
+        KC_CHECK(kc_m7_assist_needs_switch(2, 0, 2U, false));
+        /* The reading can be older than the last switch */
+        KC_CHECK(!kc_m7_assist_needs_switch(2, 0, 2U, true) && kc_m7_assist_needs_switch(2, 1, 1U, true));
+        KC_CHECK(kc_m7_assist_needs_switch(2, 1, 1U, false));
 
         kc_m7_assist_config_t ast;
         memset(&ast, 0, sizeof(ast));
@@ -1887,6 +1904,30 @@ static void test_v240_launcher_parity(void) {
         KC_CHECK(blen > 0U && kc_cross_parse_beacon(bstr, blen, &bout));
         KC_CHECK(strcmp(bout.host, "WORKSTATION") == 0 && bout.tcp_port == 47471U);
 
+        /* Buttons come out first and modifier keys last, each once. */
+        kc_cross_held_t held;
+        kc_cross_press_t press;
+        memset(&held, 0, sizeof(held));
+        kc_cross_held_key(&held, 0xA2U, 0x1DU, false, true); /* left Ctrl */
+        kc_cross_held_key(&held, 0x27U, 0x4DU, true, true);  /* right arrow */
+        kc_cross_held_key(&held, 0x41U, 0x1EU, false, true);
+        kc_cross_held_key(&held, 0x41U, 0x1EU, false, false);
+        kc_cross_held_button(&held, 1U, true);
+        KC_CHECK(kc_cross_held_pop(&held, &press) && press.button == 1U);
+        KC_CHECK(kc_cross_held_pop(&held, &press) && !press.button && press.vk == 0x27U && press.scan == 0x4DU && press.ext);
+        KC_CHECK(kc_cross_held_pop(&held, &press) && !press.button && press.vk == 0xA2U && !press.ext);
+        KC_CHECK(!kc_cross_held_pop(&held, &press));
+
+        /* Keys pressed before crossing are released here. The rest goes to the other PC, except the shortcuts. */
+        kc_cross_local_keys_t none = {false, false, false}, here = {true, false, false};
+        KC_CHECK(kc_cross_route_key(&held, &here, 0x41U, 0x1EU, false, false) == KC_CROSS_ROUTE_LOCAL);
+        KC_CHECK(kc_cross_route_key(&held, &none, 0x41U, 0x1EU, false, true) == KC_CROSS_ROUTE_SEND);
+        KC_CHECK(kc_cross_route_key(&held, &none, 0x13U, 0x45U, false, true) == KC_CROSS_ROUTE_RETURN); /* Pause */
+        memset(&held, 0, sizeof(held));
+        KC_CHECK(kc_cross_route_key(&held, &none, 0xA2U, 0x1DU, false, true) == KC_CROSS_ROUTE_SEND);
+        KC_CHECK(kc_cross_route_key(&held, &none, 0xA4U, 0x38U, false, true) == KC_CROSS_ROUTE_SEND);
+        KC_CHECK(kc_cross_route_key(&held, &none, 0x1BU, 0x01U, false, true) == KC_CROSS_ROUTE_RETURN); /* Esc */
+
         KC_CHECK(kc_cross_dir_opposite(KC_CROSS_DIR_RIGHT) == KC_CROSS_DIR_LEFT);
         KC_CHECK(kc_cross_check_edge_hit(KC_CROSS_DIR_RIGHT, 1919, 500, 0, 0, 1920, 1080, false, false));
         KC_CHECK(!kc_cross_check_edge_hit(KC_CROSS_DIR_RIGHT, 1919, 500, 0, 0, 1920, 1080, false, true));
@@ -1911,6 +1952,9 @@ static void test_v240_launcher_parity(void) {
         cc.trusted_count = 1U;
         snprintf(cc.trusted[0].name, sizeof(cc.trusted[0].name), "StudioPC");
         snprintf(cc.trusted[0].addr, sizeof(cc.trusted[0].addr), "192.168.1.44");
+        /* The computer keeps its ID, so that paired computers recognise it after a restart. */
+        snprintf(cc.device_id, sizeof(cc.device_id), "0123456789abcdef");
+        KC_CHECK(!kc_cross_is_device_id("") && !kc_cross_is_device_id("0123456789abcde") && !kc_cross_is_device_id("0123456789abcdeg"));
         memset(cc.trusted[0].token_hex, 'a', 64U);
         cc.trusted[0].token_hex[64] = '\0';
         char cjson[4096];
@@ -1918,6 +1962,7 @@ static void test_v240_launcher_parity(void) {
         KC_CHECK(kc_cross_config_to_json(&cc, cjson, sizeof(cjson), &cjlen));
         KC_CHECK(kc_cross_config_from_json(cjson, cjlen, &cc_rt));
         KC_CHECK(cc_rt.direction == KC_CROSS_DIR_LEFT && cc_rt.hold_ctrl_to_cross);
+        KC_CHECK(kc_cross_is_device_id(cc_rt.device_id) && strcmp(cc_rt.device_id, "0123456789abcdef") == 0);
         KC_CHECK(cc_rt.trusted_count == 1U && strcmp(cc_rt.trusted[0].name, "StudioPC") == 0);
     }
 }

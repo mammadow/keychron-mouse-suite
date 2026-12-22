@@ -585,10 +585,10 @@ bool kc_gui_assist_handle_notify(kc_gui_app_t *app, const NMHDR *nm) {
 }
 
 static void kc_t6_commit(kc_gui_app_t *app, const wchar_t *status_msg) {
-    (void)kc_gui_save_library(&app->library);
+    bool saved = kc_gui_store_library(app);
     kc_gui_notify_tray_reload();
     kc_gui_assist_sync(app);
-    if (status_msg) {
+    if (status_msg && saved) {
         kc_gui_set_status(app, status_msg);
     }
 }
@@ -801,11 +801,11 @@ bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
         ql->is_url = (_strnicmp(ql->target, "http://", 7) == 0 ||
                       _strnicmp(ql->target, "https://", 8) == 0);
         app->library.quick_launch_count++;
-        kc_gui_save_library(&app->library);
+        bool saved = kc_gui_store_library(app);
         SetWindowTextW(kc_t6(app, IDC_AST_QL_NAME), L"");
         SetWindowTextW(kc_t6(app, IDC_AST_QL_TARGET), L"");
         kc_gui_assist_sync(app);
-        kc_gui_set_status(app, L"Added Quick Launch shortcut.");
+        if (saved) kc_gui_set_status(app, L"Added Quick Launch shortcut.");
         return true;
     }
     if (id == IDC_AST_QL_LAUNCH && code == BN_CLICKED) {
@@ -828,9 +828,9 @@ bool kc_gui_assist_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ct
             app->library.quick_launch_count--;
             memset(&app->library.quick_launch[app->library.quick_launch_count], 0,
                    sizeof(app->library.quick_launch[0]));
-            kc_gui_save_library(&app->library);
+            bool saved = kc_gui_store_library(app);
             kc_gui_assist_sync(app);
-            kc_gui_set_status(app, L"Removed Quick Launch shortcut.");
+            if (saved) kc_gui_set_status(app, L"Removed Quick Launch shortcut.");
         }
         return true;
     }

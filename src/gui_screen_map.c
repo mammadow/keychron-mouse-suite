@@ -5,6 +5,7 @@
 #include "popup_win.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <windowsx.h>
 

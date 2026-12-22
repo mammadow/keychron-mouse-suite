@@ -394,6 +394,19 @@ static void kc_t7_show_link(kc_gui_app_t *app, const kc_cross_ui_snapshot_t *st)
     kc_t7_set_status(app, text);
 }
 
+/* The lists are filled again on every update, so the selected row is kept. */
+static int kc_t7_list_begin(HWND lv) {
+    int chosen = ListView_GetNextItem(lv, -1, LVNI_SELECTED);
+    ListView_DeleteAllItems(lv);
+    return chosen;
+}
+
+static void kc_t7_list_end(HWND lv, int chosen) {
+    if (chosen >= 0) {
+        ListView_SetItemState(lv, chosen, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    }
+}
+
 void kc_gui_cross_sync(kc_gui_app_t *app) {
     if (!app->tab_pages[6]) return;
     if (!app->cross) {
@@ -438,7 +451,7 @@ void kc_gui_cross_sync(kc_gui_app_t *app) {
     EnableWindow(kc_t7(app, IDC_XSCR_TOGGLE_REM), st.state >= KC_CROSS_CONNECTED && st.cfg.kb_mouse_enabled);
 
     HWND lv = kc_t7(app, IDC_XSCR_PEERS_LV);
-    ListView_DeleteAllItems(lv);
+    int chosen = kc_t7_list_begin(lv);
     for (size_t i = 0U; i < st.peer_count; ++i) {
         wchar_t ph[64], pip[48], pport[16], pst[32];
         kc_t7_utf8_to_wide(st.peers[i].host, ph, 64U);
@@ -457,6 +470,7 @@ void kc_gui_cross_sync(kc_gui_app_t *app) {
         ListView_SetItemText(lv, row, 2, pport);
         ListView_SetItemText(lv, row, 3, pst);
     }
+    kc_t7_list_end(lv, chosen);
 
     SendMessageW(kc_t7(app, IDC_XSCR_KBM_CHK), BM_SETCHECK, st.cfg.kb_mouse_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(kc_t7(app, IDC_XSCR_EDGE_CB), CB_SETCURSEL, (WPARAM)(st.cfg.direction <= 4U ? st.cfg.direction : 0U), 0);
@@ -483,7 +497,7 @@ void kc_gui_cross_sync(kc_gui_app_t *app) {
     SetWindowTextW(kc_t7(app, IDC_XSCR_DROP_LBL), drop_w);
 
     HWND tlv = kc_t7(app, IDC_XSCR_TRUST_LV);
-    ListView_DeleteAllItems(tlv);
+    chosen = kc_t7_list_begin(tlv);
     for (size_t i = 0U; i < st.cfg.trusted_count && i < KC_CROSS_MAX_TRUSTED; ++i) {
         wchar_t tn[64], ta[64], th[24];
         char short_tok[16];
@@ -500,6 +514,7 @@ void kc_gui_cross_sync(kc_gui_app_t *app) {
         ListView_SetItemText(tlv, row, 1, ta);
         ListView_SetItemText(tlv, row, 2, th);
     }
+    kc_t7_list_end(tlv, chosen);
 
     bool pair_now = st.incoming_pair || st.outgoing_pair;
     static bool s_prev_pair_vis = false;
@@ -647,11 +662,13 @@ bool kc_gui_cross_handle_command(kc_gui_app_t *app, WORD id, WORD code, HWND ctr
         HWND tlv = kc_t7(app, IDC_XSCR_TRUST_LV);
         int sel = ListView_GetNextItem(tlv, -1, LVNI_SELECTED);
         if (sel >= 0) {
-            wchar_t wn[64] = L"";
-            char name[64];
-            ListView_GetItemText(tlv, sel, 0, wn, 64);
-            kc_t7_wide_to_utf8(wn, name, sizeof(name));
-            kc_cross_engine_remove_trusted(app->cross, name);
+            kc_cross_ui_snapshot_t st;
+            kc_cross_engine_get_snapshot(app->cross, &st);
+            if (sel < (int)st.cfg.trusted_count) {
+                /* The ID, because two PCs can have the same name. */
+                const kc_cross_trusted_peer_t *tp = &st.cfg.trusted[sel];
+                kc_cross_engine_remove_trusted(app->cross, tp->peer_id[0] ? tp->peer_id : tp->name);
+            }
         }
         return true;
     }

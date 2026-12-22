@@ -681,7 +681,104 @@ bool kc_cross_sanitize_filename(const char *raw_name, char *out_name, size_t cap
     return true;
 }
 
+/* ---- Held keys ---- */
+
+enum {
+    KC_VK_PAUSE = 0x13, KC_VK_ESCAPE = 0x1B, KC_VK_SHIFT = 0x10, KC_VK_CONTROL = 0x11, KC_VK_MENU = 0x12,
+    KC_VK_LWIN = 0x5B, KC_VK_RWIN = 0x5C, KC_VK_LSHIFT = 0xA0, KC_VK_LCONTROL = 0xA2, KC_VK_RCONTROL = 0xA3,
+    KC_VK_LMENU = 0xA4, KC_VK_RMENU = 0xA5
+};
+
+bool kc_cross_is_modifier(unsigned vk) {
+    return (vk >= KC_VK_SHIFT && vk <= KC_VK_MENU) || vk == KC_VK_LWIN || vk == KC_VK_RWIN ||
+           (vk >= KC_VK_LSHIFT && vk <= KC_VK_RMENU);
+}
+
+void kc_cross_held_key(kc_cross_held_t *h, uint16_t vk, uint16_t scan, bool ext, bool down) {
+    if (!h || vk > 255U) {
+        return;
+    }
+    h->key[vk] = down ? (uint8_t)(ext ? 3U : 1U) : 0U;
+    h->scan[vk] = scan;
+}
+
+void kc_cross_held_button(kc_cross_held_t *h, uint8_t button, bool down) {
+    if (!h || button < 1U || button > 5U) {
+        return;
+    }
+    uint8_t bit = (uint8_t)(1U << (button - 1U));
+    h->buttons = down ? (uint8_t)(h->buttons | bit) : (uint8_t)(h->buttons & ~bit);
+}
+
+bool kc_cross_held_pop(kc_cross_held_t *h, kc_cross_press_t *out) {
+    if (!h || !out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    for (uint8_t b = 1U; b <= 5U; ++b) {
+        if ((h->buttons & (1U << (b - 1U))) != 0U) {
+            kc_cross_held_button(h, b, false);
+            out->button = b;
+            return true;
+        }
+    }
+    for (int modifiers = 0; modifiers < 2; ++modifiers) {
+        for (unsigned vk = 0U; vk < 256U; ++vk) {
+            if (h->key[vk] != 0U && kc_cross_is_modifier(vk) == (modifiers != 0)) {
+                out->vk = (uint16_t)vk;
+                out->scan = h->scan[vk];
+                out->ext = (h->key[vk] & 2U) != 0U;
+                h->key[vk] = 0U;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+kc_cross_route_t kc_cross_route_key(kc_cross_held_t *sent, const kc_cross_local_keys_t *local,
+                                    uint16_t vk, uint16_t scan, bool ext, bool down) {
+    if (!sent || !local || vk > 255U) {
+        return KC_CROSS_ROUTE_LOCAL;
+    }
+    bool was_sent = sent->key[vk] != 0U;
+    if (!down) {
+        kc_cross_held_key(sent, vk, scan, ext, false);
+        return was_sent ? KC_CROSS_ROUTE_SEND : KC_CROSS_ROUTE_LOCAL;
+    }
+    if (vk == KC_VK_PAUSE) {
+        return KC_CROSS_ROUTE_RETURN;
+    }
+    bool ctrl = local->ctrl || sent->key[KC_VK_CONTROL] || sent->key[KC_VK_LCONTROL] || sent->key[KC_VK_RCONTROL];
+    bool alt = local->alt || sent->key[KC_VK_MENU] || sent->key[KC_VK_LMENU] || sent->key[KC_VK_RMENU];
+    if (ctrl && alt && !was_sent) {
+        /* The same shortcuts as on this PC. Sent on, they would act on the other one. */
+        if (vk == KC_VK_ESCAPE || vk == 'S') return KC_CROSS_ROUTE_RETURN;
+        if (vk == 'C') return KC_CROSS_ROUTE_CLIPBOARD;
+        if (vk == 'R') return KC_CROSS_ROUTE_NEXT_HOST;
+        if (vk == 'L') return KC_CROSS_ROUTE_PREV_HOST;
+    }
+    if (!was_sent && local->this_key) {
+        return KC_CROSS_ROUTE_DROP; /* the repeat of a key that is held since before crossing */
+    }
+    kc_cross_held_key(sent, vk, scan, ext, true);
+    return KC_CROSS_ROUTE_SEND;
+}
+
 /* ---- Config Serialization & Parsing ---- */
+
+bool kc_cross_is_device_id(const char *id) {
+    size_t n = 0U;
+    if (!id) {
+        return false;
+    }
+    while ((id[n] >= '0' && id[n] <= '9') || (id[n] >= 'a' && id[n] <= 'f') || (id[n] >= 'A' && id[n] <= 'F')) {
+        if (++n > 16U) {
+            return false;
+        }
+    }
+    return n == 16U && id[n] == '\0';
+}
 
 void kc_cross_config_init(kc_cross_config_t *cfg) {
     if (!cfg) {
@@ -749,6 +846,10 @@ bool kc_cross_config_to_json(const kc_cross_config_t *cfg, char *out, size_t cap
     kc_cjb_str(&jb, cfg->receive_dir);
     kc_cjb_raw(&jb, ",\"auto_connect\":");
     kc_cjb_str(&jb, cfg->auto_connect_host);
+    if (kc_cross_is_device_id(cfg->device_id)) {
+        kc_cjb_raw(&jb, ",\"device_id\":");
+        kc_cjb_str(&jb, cfg->device_id);
+    }
     kc_cjb_raw(&jb, ",\"trusted\":[");
     uint8_t n = (cfg->trusted_count <= KC_CROSS_MAX_TRUSTED) ? cfg->trusted_count : KC_CROSS_MAX_TRUSTED;
     for (uint8_t i = 0U; i < n; ++i) {
@@ -948,6 +1049,9 @@ bool kc_cross_config_from_json(const char *json, size_t len, kc_cross_config_t *
             if (!kc_cjs_str(&js, out->receive_dir, sizeof(out->receive_dir))) return false;
         } else if (strcmp(key, "auto_connect") == 0) {
             if (!kc_cjs_str(&js, out->auto_connect_host, sizeof(out->auto_connect_host))) return false;
+        } else if (strcmp(key, "device_id") == 0) {
+            if (!kc_cjs_str(&js, out->device_id, sizeof(out->device_id))) return false;
+            if (!kc_cross_is_device_id(out->device_id)) out->device_id[0] = '\0';
         } else if (strcmp(key, "trusted") == 0) {
             if (!kc_cjs_consume(&js, '[')) return false;
             if (!kc_cjs_consume(&js, ']')) {
